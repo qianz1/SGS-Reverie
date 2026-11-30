@@ -328,6 +328,12 @@
       this._askTimer = null;
       // ★ 其他角色框下方的倒计时胶囊（替代「N 号位」）
       this._seatTimer = null;
+      // ★ 手牌拖动排序：按下时的起始快照（pointermove / pointerup 消费）
+      this._handDrag = null;
+      // ★ 拖动刚结束时抑制紧随其后的一次 click（避免顺带选中牌）
+      this._dragSuppressUntil = 0;
+      // ★ 联机会话（Session 构造时注入）：客机把「手牌顺序」上送权威端
+      this.netSession = null;
     }
 
     init() {
@@ -345,6 +351,17 @@
         const el = e.target.closest('.card');
         if (el && el.dataset.id) this.onCardClick(el.dataset.id);
       });
+
+      // ★ 手牌拖动排序：pointerdown 记录起点，move / up 挂在 window 上
+      //   （指针可能移出手牌区甚至角色框，挂在容器上会丢事件）。
+      //   只有真正拖动过才会改顺序；拖动后的那一次 click 由
+      //   _dragSuppressUntil 抑制，不会顺带选中 / 打出牌。
+      $('me-hand').addEventListener('pointerdown', (e) => this.onHandPointerDown(e));
+      if (typeof window !== 'undefined' && window.addEventListener) {
+        window.addEventListener('pointermove', (e) => this.onHandPointerMove(e));
+        window.addEventListener('pointerup', () => this.onHandPointerUp());
+        window.addEventListener('pointercancel', () => this.onHandPointerUp());
+      }
 
       // 窗口尺寸变化时重新计算 >8 张手牌的叠放间距
       if (typeof window !== 'undefined' && window.addEventListener) {
@@ -856,6 +873,8 @@
       // ★【称象】的「自动」含义不是摸牌，而是「到点直接发动、不询问」，
       //   默认不勾（见 SGS.SKILL_AUTO_DEFAULT_OFF）。
       if (titles.indexOf('称象') >= 0) return '称象';
+      // ★【涯角】同理：默认每次询问是否发动，勾上后不再打断响应流程。
+      if (titles.indexOf('涯角') >= 0) return '涯角';
       return '';
     }
 
@@ -1824,6 +1843,129 @@
         if (stacked) el.style.zIndex = String((boosted ? 1000 : 0) + i + 1);
         else el.style.zIndex = boosted ? '999' : '';
       });
+    }
+
+    /* ---------------- 手牌拖动排序 ---------------- */
+
+    /**
+     * ★ 此刻能不能拖动调整手牌顺序。
+     *   只有「成为需展示牌的目标」期间禁止：这时你的某张手牌正被指认 /
+     *   展示（【火攻】查看手牌、【称象】亮牌多选面板），手牌顺序一变，
+     *   被指认的那张就会错位，所以整段流程内锁定顺序。
+     *   其余场合（自己的出牌阶段、别人回合等待中）都允许整理手牌。
+     */
+    handDragAllowed() {
+      const pd = this.pending;
+      if (!pd) return true;
+      return !(pd.mode === 'peek' || pd.mode === 'reveal');
+    }
+
+    /** pointerdown：记录起点，等 pointermove 越过阈值才真正进入拖动 */
+    onHandPointerDown(e) {
+      if (!e || (e.button != null && e.button !== 0)) return;
+      if (!this.handDragAllowed()) return;
+      const t = e.target;
+      const el = (t && typeof t.closest === 'function')
+        ? t.closest('#me-hand .card') : null;
+      if (!el || !el.dataset || !el.dataset.id) return;
+      const handEl = $('me-hand');
+      if (!handEl || typeof handEl.querySelectorAll !== 'function') return;
+      const nodes = Array.prototype.slice.call(handEl.querySelectorAll('.card'));
+      if (nodes.length < 2) return;
+      const rects = nodes.map((n) => (typeof n.getBoundingClientRect === 'function'
+        ? n.getBoundingClientRect() : null));
+      if (rects.some((r) => !r)) return;
+      const index = nodes.indexOf(el);
+      if (index < 0) return;
+      this._handDrag = {
+        el: el, handEl: handEl, nodes: nodes, rects: rects,
+        index: index, toIndex: index, step: 0,
+        startX: e.clientX, startY: e.clientY, active: false
+      };
+    }
+
+    /** pointermove：横向位移超过阈值后开始拖动，实时让位 */
+    onHandPointerMove(e) {
+      const d = this._handDrag;
+      if (!d || !e) return;
+      const dx = (e.clientX || 0) - d.startX;
+      const dy = (e.clientY || 0) - d.startY;
+      if (!d.active) {
+        // 阈值 + 方向判定：竖向 / 轻微抖动都当作点击，不抢走这次点击
+        if (Math.abs(dx) < 6 || Math.abs(dx) < Math.abs(dy)) return;
+        d.active = true;
+        if (d.el.classList) d.el.classList.add('dragging');
+        if (d.el.style) d.el.style.zIndex = '1200';
+        d.step = this.handDragStep(d);
+      }
+      if (e.cancelable && typeof e.preventDefault === 'function') e.preventDefault();
+      const step = d.step || 1;
+      const to = d.index + Math.round(dx / step);
+      d.toIndex = Math.max(0, Math.min(d.nodes.length - 1, to));
+      if (d.el.style) d.el.style.transform = 'translateX(' + dx + 'px)';
+      // 让位：被跨过的牌向反方向平移一格，拖动中的牌跟着指针走
+      const shift = (i) => {
+        if (i === d.index) return 0;
+        if (d.index < d.toIndex && i > d.index && i <= d.toIndex) return -step;
+        if (d.index > d.toIndex && i >= d.toIndex && i < d.index) return step;
+        return 0;
+      };
+      d.nodes.forEach((n, i) => {
+        if (!n || !n.style || i === d.index) return;
+        const s = shift(i);
+        n.style.transform = s ? 'translateX(' + s + 'px)' : '';
+      });
+    }
+
+    /** 相邻两张牌的左边缘间距（每次拖动一格的位移） */
+    handDragStep(d) {
+      if (!d || !d.rects) return 0;
+      for (let i = 1; i < d.rects.length; i++) {
+        const diff = d.rects[i].left - d.rects[i - 1].left;
+        if (diff > 0) return diff;
+      }
+      return (d.rects[0].width || 60) + 6;
+    }
+
+    /** pointerup：落点提交（改 player.hand 顺序 → 重绘；联机时同步给权威端） */
+    onHandPointerUp() {
+      const d = this._handDrag;
+      if (!d) return;
+      this._handDrag = null;
+      if (!d.active) return;            // 没真正拖动 → 交给 click 处理
+      // 让紧随其后的一次 click 不生效：拖动排序不应该顺带选中 / 打出这张牌
+      this._dragSuppressUntil = Date.now() + 350;
+      if (d.el.classList) d.el.classList.remove('dragging');
+      if (d.el.style) { d.el.style.transform = ''; d.el.style.zIndex = ''; }
+      d.nodes.forEach((n) => {
+        if (n && n !== d.el && n.style) n.style.transform = '';
+      });
+      if (d.toIndex === d.index) return;
+      const ids = d.nodes.map((n) => (n && n.dataset ? n.dataset.id : null));
+      if (ids.some((id) => !id)) return;
+      const ordered = ids.slice();
+      ordered.splice(d.toIndex, 0, ordered.splice(d.index, 1)[0]);
+      const me = this.game && this.game.human;
+      if (!me) return;
+      this.reorderHand(me, ordered);
+      if (this.game) this.render(this.game);
+    }
+
+    /**
+     * 按 id 顺序重排某角色的手牌，并在联机客机侧把顺序上送权威端
+     * （客机的手牌数组每次快照都会被重建，不上送的话下次快照就跳回原样）。
+     * @returns {boolean} 顺序是否真的变了
+     */
+    reorderHand(player, orderedIds) {
+      if (!player || !Array.isArray(orderedIds)) return false;
+      const changed = (typeof SGS.reorderHandByIds === 'function')
+        ? SGS.reorderHandByIds(player, orderedIds) : false;
+      if (!changed) return false;
+      const s = this.netSession;
+      if (s && s.role === 'guest' && typeof s.send === 'function') {
+        try { s.send({ t: 'handOrder', seat: s.mySeat, ids: orderedIds }); } catch (e) {}
+      }
+      return true;
     }
 
     /* ---------------- 手牌自动 FLIP（render 内置） ---------------- */
@@ -3960,7 +4102,8 @@
 
       } else if (pd.mode === 'target' || pd.mode === 'targets') {
         // ★ 选目标期间技能不能中途发动，但全部技能按钮仍完整展示（灰色占位）
-        const list = [{ label: '取消选择目标', onClick: () => this.finish(null) }];
+        const list = [{ label: (pd.mode === 'target' && pd.cancelLabel) ||
+          '取消选择目标', onClick: () => this.finish(null) }];
         pushSkillButtons(list, this, pd, 'play', null, { forceDisabled: true });
         this.setActions(list, { noSkillPlaceholder: true });
 
@@ -4410,6 +4553,8 @@
     /* ---------------- 手牌点击分发 ---------------- */
 
     onCardClick(id) {
+      // ★ 刚拖动排序完：这一次 click 只是 pointerup 的尾巴，不能当成选牌
+      if (this._dragSuppressUntil && Date.now() < this._dragSuppressUntil) return;
       const pd = this.pending;
       // 目标选择 / 目标牌区选牌时，玩家自己的手牌不参与交互
       if (!pd || pd.mode === 'target' || pd.mode === 'targets' ||
@@ -5243,11 +5388,20 @@
       });
     }
 
-    /** 选择目标角色：返回被点选的 player，或 null（取消，牌不消耗） */
-    waitTarget(user, card, targets, game) {
+    /**
+     * 选择目标角色：返回被点选的 player，或 null（取消，牌不消耗）
+     * opts.hint 可覆盖默认引导文案（【涯角】把牌交给谁这类「非出牌」的选择）；
+     * opts.cancelLabel 可改取消按钮文案（同样取消 = 放弃这次选择）。
+     */
+    waitTarget(user, card, targets, game, opts) {
+      opts = opts || {};
       return new Promise((resolve) => {
-        this.pending = { mode: 'target', player: user, card, targets, game, resolve };
-        this.setHint('【' + card.name + '】请选择目标：点击高亮的角色卡（1v1 也需选择），或取消。');
+        this.pending = {
+          mode: 'target', player: user, card, targets, game, resolve,
+          cancelLabel: opts.cancelLabel || null
+        };
+        this.setHint(opts.hint || ('【' + card.name +
+          '】请选择目标：点击高亮的角色卡（1v1 也需选择），或取消。'));
         this.refreshActions();
         this.render(game);
       });

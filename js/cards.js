@@ -615,6 +615,25 @@
     },
 
     /**
+     * ★ 牌的「类别」：基本牌 / 锦囊牌 / 装备牌（不是牌型）。
+     *   【涯角】比较的正是两张牌的类别是否相同，因此这里只认 CARD_DEFS 的
+     *   category 三值，并给手工构造的测试牌做兜底：
+     *     · 缺 category 时按牌型推断（杀/闪/桃/酒 → basic，装备 → equip，
+     *       其余按 trick）；
+     *     · 【杀】家族（含火杀 / 雷杀，可能带 convertTo 改写 type）一律 basic。
+     * @param {object|string} card 牌实例，或直接传牌型字符串
+     * @returns {string} 'basic' | 'trick' | 'equip'
+     */
+    categoryOf(card) {
+      const type = (card && typeof card === 'object') ? card.type : card;
+      const def = CARD_DEFS[type];
+      if (def && def.category) return def.category;
+      if (this.isSha(type) || this.isBasic(type)) return 'basic';
+      if (type === 'equip') return 'equip';
+      return 'trick';
+    },
+
+    /**
      * ★ 点数的数值：A=1、2~10、J=11、Q=12、K=13。
      *   【称象】这类「点数和不超过 13 / 恰好 13」的技能按它计算。
      *   牌面 rank 一直是字符串（RANKS），非法值按 0 处理，不会算出 NaN。

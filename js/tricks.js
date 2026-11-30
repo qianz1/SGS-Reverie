@@ -209,6 +209,8 @@
         if (!res.virtual && c) {
           await game.presentCard(c, t, { dest: 'showcase', asName: res.viaSkill ? needName : null });
           await game.discardConsumed(t, c);
+          // ★【涯角】：回合外打出【闪】/【杀】后触发（牌已离手进弃牌堆）
+          await game.noteCardPlayed(t, c, 'play');
         }
         const txt = res.virtual
           ? (res.virtualText || ('发动【' + (res.sourceName || '技能') +
@@ -279,6 +281,8 @@
       if (!res.virtual && c) {
         await game.presentCard(c, cur, { dest: 'showcase', asName: res.viaSkill ? '杀' : null });
         await game.discardConsumed(cur, c);
+        // ★【涯角】：回合外打出【杀】响应【决斗】后触发
+        await game.noteCardPlayed(cur, c, 'play');
       }
       const txt = res.virtual
         ? (res.virtualText || ('发动【' + (res.sourceName || '技能') + '】视为打出【杀】'))
@@ -527,6 +531,8 @@
           dest: 'showcase', asName: res.viaSkill ? '杀' : null
         });
         await game.discardConsumed(target, sha);
+        // ★【涯角】：回合外被【借刀杀人】迫使使用【杀】后触发
+        await game.noteCardPlayed(target, sha, 'use');
       }
       log(target.name + ' 对 ' + other.name + ' 使用【杀】（【借刀杀人】）。', 'sha');
       await game.useSha(target, sha, false, other, { consumed: true });

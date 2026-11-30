@@ -569,6 +569,8 @@
       opts = opts || {};
       this.role = 'host';
       this.ui = opts.ui;
+      // ★ 与 Session 基类一致：UI 侧反查当前会话（手牌排序等本地偏好的同步入口）
+      if (this.ui) this.ui.netSession = this;
       this.cfg = opts.cfg || {};
       this.room = String(opts.room || '');
       this.onState = opts.onState || function () {};
@@ -773,6 +775,17 @@
         const seat = this.assign.seatOfSlot[slot.slot];
         const rui = seat != null ? this.remoteBySeat[seat] : null;
         if (rui) rui.onAct(frame.id, frame.value);
+        return;
+      }
+      // ★ 客机拖动整理了手牌顺序：房主是唯一权威，改完推一份快照回去。
+      //   只是顺序偏好，不涉及牌面 / 张数，因此不需要额外校验。
+      if (frame.t === 'handOrder') {
+        if (!slot || !this.assign || !this.game) return;
+        const seat = this.assign.seatOfSlot[slot.slot];
+        const p = (this.game.players || []).find(
+          (x) => x && String(x.seat) === String(seat));
+        if (!p || typeof SGS.reorderHandByIds !== 'function') return;
+        if (SGS.reorderHandByIds(p, frame.ids)) this.pushSnapshot(true);
         return;
       }
     }
@@ -1157,6 +1170,7 @@
         this.ui.onLog = null;
         this.ui.onAskOwner = null;
         this.ui._netHost = false;
+        if (this.ui.netSession === this) this.ui.netSession = null;
       }
       RoomUI.closeAll();
     }

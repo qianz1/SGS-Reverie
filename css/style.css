@@ -1315,6 +1315,20 @@ body input, body textarea, body [contenteditable="true"] {
 .card.dim { opacity: .48; cursor: default; }
 .card.dim:hover { transform: none; }
 
+/* ================= 手牌拖动排序 =================
+   按住手牌左右拖动可调整顺序（ui.js 的 onHandPointerDown / Move / Up）。
+   · touch-action:pan-y 把横向手势交给 JS，纵向仍留给浏览器；
+   · 拖动中的牌取消过渡并抬到最上层，跟手移动；
+   · 其它牌由 JS 写 inline transform 让位，这里不再加过渡（否则会拖影）。 */
+.hand .card { touch-action: pan-y; }
+.hand .card.dragging {
+  transition: none;
+  cursor: grabbing;
+  z-index: 1200 !important;
+  box-shadow: 0 14px 26px rgba(0,0,0,.6), 0 0 0 2px var(--gold);
+  pointer-events: none;   /* 拖动中不触发 hover 上浮，避免与位移叠加 */
+}
+
 /* ================= 图片 UI（加载失败自动回退） =================
    命名规则见 js/core.js 的 SGS.characterImageFile 注释与 js/cards.js 的 CARD_DEFS[].image。
    ui.js 只对「预探测成功」的图片输出 <img> 并加 has-art 类；

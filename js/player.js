@@ -37,6 +37,45 @@
     onPlayCard(game, player, current, previous) {
       return undefined;
     },
+    /**
+     * ★ 自己使用的【杀】被其他角色的【闪】抵消后触发（【咆哮】累计加伤）。
+     * 由 Game.useSha() 在「闪生效且这次杀没有造成伤害」之后调用。
+     * 注意参数顺序：经 player.hook() 分发，第一个参数恒为玩家本人。
+     */
+    onShaDodged(player, game, target, res) {
+      return undefined;
+    },
+    /**
+     * ★【杀】造成伤害时追加的伤害点数（在【古锭刀】同一时点结算）。
+     * 返回正数表示加伤并已被消耗；【咆哮】在这里把累计的 +1 一次性用完。
+     */
+    consumeShaDamageBonus(player, game, target) {
+      return 0;
+    },
+    /**
+     * ★【杀】是否无视距离限制（【诈降】：本阶段使用红色【杀】无距离限制）。
+     * 由 Game.listTargets() 计算【杀】的合法距离时询问；
+     * 返回 true → 这张【杀】可以指定全场任意角色。
+     */
+    shaIgnoreDistance(player, game, card, asType) {
+      return false;
+    },
+    /**
+     * ★这张【杀】是否「不能被【闪】响应」（【诈降】的红色【杀】）。
+     * Game.useSha() 在询问【闪】之前先问；返回 true 直接命中，
+     * 连【八卦阵】这类虚拟【闪】也不再询问。
+     */
+    shaNoDodge(player, game, target, card) {
+      return false;
+    },
+    /**
+     * ★ 回合外「使用或打出手牌」后触发（【涯角】）。
+     * how = 'use'（使用）| 'play'（打出）；只在 game.actor !== player 时调用，
+     * 且调用时这张牌已经离手、进了弃牌堆。
+     */
+    onCardPlayedOutOfTurn(game, player, card, how) {
+      return undefined;
+    },
     /** 每次受到伤害后触发，count = 本回合第几次（【矢北】第一次回血、此后每次失血） */
     onDamaged(game, player, count, info) {
       return undefined;
@@ -103,6 +142,9 @@
       this.shaUsed = 0;      // 本回合已使用的【杀】次数
       this.jiuUsed = false;  // 本回合是否已用【酒】（出牌阶段每回合限一次）
       this.jiuBuff = false;  // 本回合下一张【杀】伤害 +1（用酒后置位，出杀后消耗）
+      // ★【咆哮】：本回合【杀】被【闪】抵消的次数 = 下一次【杀】伤害的追加点数
+      //   （可叠加、无上限；命中造成伤害时一次性消耗，回合开始清零）
+      this.paoxiaoStack = 0;
       // 延时锦囊造成的阶段跳过标记（只在当前回合有效，由 Game.phasePrepare 重置）
       this.skipDraw = false;
       this.skipPlay = false;
@@ -125,6 +167,10 @@
       this.turnDamageCount = 0;      // 【矢北】本回合受到伤害的次数（所有角色每回合重置）
       this.shibeiHealed = false;     // 【矢北】旧版状态字段，现规则不需要，保留兼容
       this.jianmieUsed = false;      // 【翦灭】出牌阶段限一次
+      // ★【苦肉】/【诈降】（黄盖）：出牌阶段限一次 / 本阶段的红杀强化
+      this.kurouUsed = false;        // 【苦肉】本回合是否已发动
+      this.zhaXiangActive = false;   // 【诈降】本阶段红杀强化是否生效
+      this.zhaXiangExtraSha = 0;     // 【诈降】本阶段追加的【杀】次数上限
       // ★ 涅槃这类「局中获得」的技能：只改本玩家专属视图，不动 char.skill
       this.acquiredSkills = [];      // 已获得的派生技能名（联机快照也用它同步）
       this.usedSkillActions = {};    // 限定技等一次性技能：{ 技能名: true }
@@ -309,6 +355,7 @@
       this.shaUsed = 0;
       this.jiuUsed = false;
       this.jiuBuff = false;
+      this.paoxiaoStack = 0;
       // ★ 角色技能的每回合状态（渐营 / 藏拙 / 矢北）
       this.playLog = [];
       this.trickUsedThisTurn = false;
@@ -316,9 +363,43 @@
       this.turnDamageCount = 0;
       this.shibeiHealed = false;
       this.jianmieUsed = false;
+      this.kurouUsed = false;
+      this.zhaXiangActive = false;
+      this.zhaXiangExtraSha = 0;
     }
   }
 
   SGS.Player = Player;
   SGS.DEFAULT_HOOKS = DEFAULT_HOOKS;
+
+  /**
+   * ★ 按 id 顺序重排某角色的手牌（手牌拖动排序 / 联机顺序同步共用）。
+   * 只调整「参与排序的牌」在数组中的相对位置，不直接覆盖整个 hand：
+   * 这样「正在飞出手牌区」的牌（UI 的 _departing）仍留在原位置，
+   * 不会被排序打乱成突然插到新位置。
+   * @param {Player} player
+   * @param {string[]} orderedIds 新顺序（只含手里还在的牌）
+   * @returns {boolean} 顺序是否真的发生了变化
+   */
+  SGS.reorderHandByIds = function (player, orderedIds) {
+    if (!player || !Array.isArray(player.hand) || !Array.isArray(orderedIds)) return false;
+    const hand = player.hand;
+    const map = {};
+    hand.forEach((c) => { if (c && c.id != null) map[String(c.id)] = c; });
+    const order = [];
+    orderedIds.forEach((id) => {
+      const key = String(id);
+      if (map[key] && order.indexOf(key) < 0) order.push(key);
+    });
+    if (order.length < 2) return false;
+    const slots = [];
+    hand.forEach((c, i) => { if (c && map[String(c.id)] && order.indexOf(String(c.id)) >= 0) slots.push(i); });
+    if (slots.length !== order.length) return false;
+    let changed = false;
+    slots.forEach((slotIndex, k) => {
+      const next = map[order[k]];
+      if (hand[slotIndex] !== next) { changed = true; hand[slotIndex] = next; }
+    });
+    return changed;
+  };
 })(typeof window !== 'undefined' ? window : globalThis);

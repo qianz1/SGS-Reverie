@@ -247,6 +247,12 @@
       //   这里会自动放宽。顺手牵羊的「距离 1」不受武器影响。
       if (SGS.Cards.isSha(asType || card.type)) {
         maxD = SGS.Equipment ? SGS.Equipment.attackRange(user) : 1;
+        // ★【诈降】：本阶段使用红色【杀】无距离限制 —— 由角色技能判断，
+        //   命中时把距离上限放开为无限（武器范围仍照常算，只是不再限制）。
+        if (typeof user.hook === 'function' &&
+            user.hook('shaIgnoreDistance', this, card, asType || card.type)) {
+          maxD = Infinity;
+        }
       }
       // ★ 同一角色判定区不能同时有两张同类延时锦囊：从目标列表源头排除
       const delayedDup = (type === 'lebusishu' || type === 'bingliangcunduan' ||
@@ -491,6 +497,58 @@
       return gained;
     }
 
+    /**
+     * ★「失去体力」的唯一入口（与「受到伤害」严格区分）。
+     * 【苦肉】/【绝情】/【矢北】这类效果都用这里，保证：
+     *   · 不吃【藤甲】火焰加伤、【白银狮子】减伤 —— 失去体力不是伤害；
+     *   · 不触发「受到伤害后」钩子（onDamaged），也不做铁索属性传导；
+     *   · 触发「失去体力后」钩子（【诈降】）；
+     *   · 照常做【伤逝】的「手牌数 < X」复查与濒死 / 阵亡结算。
+     * 一次失去多点体力只结算一次 onHpLost（与「失去1点体力后」的官方口径一致）。
+     * @param {object} target 失去体力的角色
+     * @param {number} amount 点数（默认 1）
+     * @param {object} opts   { reason, source }：reason 只用于日志文案
+     * @returns {Promise<number>} 实际失去的点数
+     */
+    async loseHp(target, amount, opts) {
+      opts = opts || {};
+      amount = amount || 1;
+      if (!target || target.dead || amount <= 0) return 0;
+      const before = target.hp;
+      target.hp -= amount;
+      const lost = before - target.hp;
+      // 失去体力不是伤害：音效走「自残」轨，数值飘字照常显示，便于察觉
+      this.playDamageSound('normal', amount, { sound: 'self' });
+      if (SGS.log) {
+        SGS.log(target.name + ' 失去 ' + amount + ' 点体力' +
+          (opts.reason ? '（【' + opts.reason + '】）' : '') + '，体力 ' +
+          Math.max(0, target.hp) + '/' + target.maxHp + '。', 'dmg');
+      }
+      if (this.ui && typeof this.ui.shakeHero === 'function') {
+        this.ui.shakeHero(target, amount, 'normal');
+      }
+      // ★【伤逝】复查「手牌数 < X」：体力变小 → X 变大，与伤害同一时机
+      await this.checkHandBelowX(target, { direct: true });
+      this.ui.render(this);
+      await SGS.sleep(280);
+      // ★「失去体力后」：黄盖【诈降】等锁定技在这里自动结算
+      if (target.skill && typeof target.skill.onHpLost === 'function') {
+        await target.skill.onHpLost(this, target, amount,
+          { reason: opts.reason || null, source: opts.source || null });
+      }
+      if (target.hp <= 0) await this.brink(target);
+      if (target.hp <= 0 && !this.over) {
+        await this.onDeath(target);
+        if (this.teamMode) {
+          // ★ 2v2：只有「一个阵营全灭」才结束对局
+          if (this.wipedTeam()) this.gameOver(opts.source || null);
+        } else {
+          this.gameOver(opts.source || null);
+        }
+      }
+      return lost;
+    }
+
     async presentCard(card, fromPlayer, opts) {
       opts = opts || {};
       // ★ 若这张实体牌此刻装备在身上（技能把装备区的「牌」当素材使用/打出），
@@ -719,6 +777,49 @@
     /** ★【火计】改写的火攻规则已移到 tricks.resolveHuogong()，
      *   旧的「观看牌堆顶 / 控顶排序 / 代替弃置」设计取消，两个钩子一并移除。
      */
+
+    /**
+     * ★ 回合外「使用或打出一张手牌」的统一通知点（【涯角】）。
+     * 与 noteUsedCard 的分工：
+     *   · noteUsedCard 只在「自己的出牌阶段」记 playLog（渐营 / 藏拙）；
+     *   · 这里专门处理**回合外**的使用 / 打出（响应【闪】/【杀】、
+     *     【无懈可击】、濒死自救、借刀杀人被迫出杀…），此时 actor 不是自己。
+     * 调用时机：牌已经离手并进弃牌堆之后，因此「弃置攻击范围内包含你的
+     * 角色区域里的一张牌」不会误把刚打出的那张牌当成合法素材。
+     * 只在手牌里打出的牌才触发（技能描述写的是「手牌」）；装备区的牌
+     * 经技能转化使用时不走这里 —— 目前赵云的四条转化都只涉及基本牌。
+     * @param {object} player 使用者
+     * @param {object} card   实际打出的实体牌
+     * @param {string} how    'use' = 使用，'play' = 打出
+     */
+    async noteCardPlayed(player, card, how) {
+      if (!player || !card || !this.players) return;
+      // 回合内不触发：涯角的时机是「回合外」
+      if (this.actor === player) return;
+      if (player.dead || this.over) return;
+      // 只认手牌：装备区 / 判定区的牌离场不算「使用或打出手牌」
+      if (SGS.Zones && typeof SGS.Zones.find === 'function') {
+        const entry = SGS.Zones.find(player, card.id);
+        // 已经离手（正常情况）→ 无从判断来源，按调用方语义信任；
+        // 仍在装备区 / 判定区 → 不是手牌，直接跳过。
+        if (entry && entry.zone !== 'hand') return;
+      }
+      const hook = player.skill && player.skill.onCardPlayedOutOfTurn;
+      if (typeof hook !== 'function') return;
+      // 防重入：涯角自己不会再「使用或打出」牌，但给出牌 / 弃牌的过程
+      // 可能触发别的结算，这里仍加一道闸，保证一次出牌只结算一次涯角。
+      if (player._yajiaoBusy) return;
+      player._yajiaoBusy = true;
+      try {
+        await hook(this, player, card, how || 'use');
+      } catch (e) {
+        if (typeof console !== 'undefined' && console.warn) {
+          try { console.warn('[yajiao] 回合外出牌钩子异常', e); } catch (e2) { /* 忽略 */ }
+        }
+      } finally {
+        player._yajiaoBusy = false;
+      }
+    }
 
     /**
      * 开局发牌。
@@ -1162,6 +1263,19 @@
             skillName: SGS.skillNameFor(p, 'play')
           });
         }
+        // ★【龙胆】桃 → 酒（「使用」而非「打出」）：与真【酒】完全同一套结算，
+        //   出牌阶段每回合仍限一次；飞牌 / 离手 / 进弃牌堆都用这张实体牌。
+        if (conv.to === 'jiu') {
+          if (p.jiuUsed) {
+            if (SGS.log) SGS.log('本回合已经使用过【酒】了。', 'warn');
+            return false;
+          }
+          this.playCardVoice(p, card, 'jiu');
+          await this.useJiu(p, card, {
+            asName: '酒', skillName: SGS.skillNameFor(p, 'play')
+          });
+          return true;
+        }
         // ★【渐营】：出牌阶段限一次，将一张牌当「任意一张基本牌」使用。
         //   先让玩家从六种基本牌里选一种，再统一走 useConvertedBasic()。
         if (conv.to === 'basic') {
@@ -1377,12 +1491,17 @@
       opts = opts || {};
       const real = opts.realCard || card;
       await this.noteUsedCard(p, real, { suit: opts.suit, asType: opts.asType || 'jiu' });
-      await this.presentCard(real, p, { dest: 'showcase' });
+      await this.presentCard(real, p, { dest: 'showcase', asName: opts.asName || null });
       await this.discardConsumed(p, real);
       p.jiuUsed = true;
       p.jiuBuff = true;
       if (SGS.log) {
-        SGS.log(p.name + ' 使用【酒】，本回合下一张【杀】伤害 +1。', 'sys');
+        // ★【龙胆】把【桃】当【酒】使用：日志要写出技能名（日志兜底会据此
+        //   播技能大字 / 语音），否则会被当成普通的「使用【酒】」。
+        SGS.log(opts.skillName
+          ? p.name + ' 发动【' + opts.skillName + '】，将【' + real.name +
+            '】当【酒】使用，本回合下一张【杀】伤害 +1。'
+          : p.name + ' 使用【酒】，本回合下一张【杀】伤害 +1。', 'sys');
       }
       this.ui.render(this);
       await SGS.sleep(220);
@@ -1734,15 +1853,34 @@
 
     /** ★【古锭刀】锁定技：目标没有手牌时，这次【杀】伤害 +1 */
     shaDamageAmount(attacker, target, dmg) {
+      let out = dmg;
       if (SGS.Equipment && SGS.Equipment.hasGudingdao(attacker) &&
           (!target.hand || !target.hand.length)) {
         if (SGS.log) {
           SGS.log(attacker.name + ' 发动【古锭刀】，因 ' + target.name +
             ' 没有手牌，此【杀】伤害 +1。', 'sha');
         }
-        return dmg + 1;
+        out += 1;
       }
-      return dmg;
+      // ★【咆哮】：本回合每被【闪】抵消一次，下一次【杀】造成伤害时 +1
+      //   （可叠加、无上限）。与【古锭刀】同一时点结算，两者可以叠加。
+      //   由角色文件的 consumeShaDamageBonus 钩子返回追加点数并就地消耗，
+      //   张飞以外的角色缺省返回 0，行为完全不变。
+      if (attacker && typeof attacker.hook === 'function') {
+        const extra = attacker.hook('consumeShaDamageBonus', this, target) || 0;
+        if (extra > 0) {
+          out += extra;
+          if (SGS.log) {
+            SGS.log(attacker.name + '【咆哮】：本回合被【闪】抵消 ' + extra +
+              ' 次，此【杀】伤害 +' + extra + '。', 'sha');
+          }
+          if (typeof this.announceSkill === 'function') {
+            this.announceSkill(attacker,
+              (attacker.skill && attacker.skill.name) || '咆哮');
+          }
+        }
+      }
+      return out;
     }
 
     /**
@@ -2106,6 +2244,10 @@
             attacker.hook('shaLimit', 1) === Infinity) {
           this.announceSkill(attacker, attacker.skill.name);
         }
+        // ★【涯角】：回合外使用【杀】（借刀杀人等）同样触发；
+        //   借刀那条路径的杀由 tricks.js 先消耗再以 consumed:true 进来，
+        //   会在那边单独通知，这里不会被重复调用。
+        await this.noteCardPlayed(attacker, real, 'use');
       }
       if (!opts.noShaCount) attacker.shaUsed++;
 
@@ -2193,8 +2335,19 @@
         return true;
       }
 
-      const res = await this.askShan(target,
-        converted ? convertedName : displayName, { armorNegated });
+      // ★【诈降】：红色【杀】「不能被【闪】响应」—— 直接跳过询问【闪】，
+      //   连【八卦阵】这类虚拟【闪】也不问；防具挡杀（仁王盾 / 藤甲）仍在
+      //   上面照常结算，不受影响。
+      const noDodge = !!(attacker.hook &&
+        attacker.hook('shaNoDodge', this, target, effCard));
+      let res = null;
+      if (noDodge) {
+        this.ui.render(this);
+        await SGS.sleep(200);
+      } else {
+        res = await this.askShan(target,
+          converted ? convertedName : displayName, { armorNegated });
+      }
       if (res) {
         const shan = res.card;
         // ★ 八卦阵 / 丈八蛇矛判定成功是「虚拟响应」：没有实体牌，不移除手牌、
@@ -2202,6 +2355,8 @@
         if (!res.virtual && shan) {
           await this.presentCard(shan, target, { asName: res.viaSkill ? '闪' : null });
           await this.discardConsumed(target, shan);
+          // ★【涯角】：回合外打出【闪】也要触发（这张闪已经离手进弃牌堆）
+          await this.noteCardPlayed(target, shan, 'play');
         }
         const shanText = res.virtual
           ? (res.virtualText || ('发动【' + (res.sourceName || '技能') + '】视为打出【闪】'))
@@ -2212,6 +2367,16 @@
         this.ui.render(this);
         await SGS.sleep(240);
 
+        // ★【咆哮】：「被【闪】抵消后」先累计 +1，再让【青龙偃月刀】追加的那张
+        //   【杀】（本回合「下一次使用的杀」）立刻吃到这层加成。
+        //   【青龙偃月刀】与【贯石斧】同为武器、互斥，因此「装备着贯石斧」时
+        //   一定是「杀仍可能造成伤害」的分支 —— 那时要等 revived 判定后再算，
+        //   避免「贯石斧救回来仍算被抵消」这种错判。
+        const hasGuanshi = !!(SGS.Equipment && SGS.Equipment.hasGuanshi(attacker));
+        if (!hasGuanshi && attacker && typeof attacker.hook === 'function') {
+          await attacker.hook('onShaDodged', this, target, res);
+        }
+
         // ★【青龙偃月刀】：询问是否继续用一张【杀】（玩家从手牌区选牌）。
         //   追加的杀不占常规出杀次数，会正常再次索要【闪】并结算伤害。
         await this.qinglongFollow(attacker, target, displayName);
@@ -2219,8 +2384,7 @@
         // ★【贯石斧】：杀被【闪】抵消后，可弃置两张牌（手牌 / 装备区），
         //   使这次杀仍然造成伤害。弃牌逐张飞入展示区标「贯石斧弃置」。
         let revived = false;
-        if (SGS.Equipment && SGS.Equipment.hasGuanshi(attacker) &&
-            SGS.Zones.disposable(attacker).length >= 2) {
+        if (hasGuanshi && SGS.Zones.disposable(attacker).length >= 2) {
           const yes = await this.askOptional(attacker, {
             name: '贯石斧',
             desc: '【贯石斧】：是否弃置两张牌，使这张【' + displayName + '】仍然造成伤害？',
@@ -2257,9 +2421,20 @@
         if (revived) {
           await this.damage(target, attacker, dmg,
             dmgType, { armorNegated, sha: true });
+        } else if (hasGuanshi && attacker && typeof attacker.hook === 'function') {
+          // ★【咆哮】：「被其他角色使用【闪】抵消后」累计 +1。
+          //   走到这里说明贯石斧没发动 / 牌不够，这次杀确实被抵消了。
+          //   没装贯石斧的情形已在上面（青龙之前）累计过，不会重复。
+          await attacker.hook('onShaDodged', this, target, res);
         }
       } else {
-        if (SGS.log) SGS.log(target.name + ' 没有打出【闪】。', 'warn');
+        // ★【诈降】的红杀根本不允许响应：此时写「没有打出【闪】」会让人
+        //   误以为目标是有闪没出，改为说明无法响应。
+        if (SGS.log) {
+          SGS.log(target.name + (noDodge
+            ? ' 无法使用【闪】响应这张【' + displayName + '】。'
+            : ' 没有打出【闪】。'), noDodge ? 'sha' : 'warn');
+        }
 
         // ★【寒冰剑】：这次杀将要造成伤害时，若目标「有牌」（手牌 + 装备区，
         //   **不含判定区**），可防止此伤害，改为依次弃置其两张牌（只有一张
@@ -2538,6 +2713,9 @@
           asName: used.asName || null
         });
         await this.discardConsumed(used.player, used.card);
+        // ★【涯角】：回合外使用【无懈可击】（真牌或转化）也要触发。
+        //   无懈链是「使用」而不是「打出」。
+        await this.noteCardPlayed(used.player, used.card, 'use');
         negated = !negated;
         start = used.player;   // 无懈打无懈：从刚使用无懈的人起重新问一圈
         lastWuXie = used.player;
@@ -2796,6 +2974,14 @@
       //     所以 1 血 2 牌受 1 点伤害 → 先摸到 3 张，再进入濒死自救。
       await this.checkHandBelowX(target, { direct: true });
 
+      // ★【绝情】把整次伤害改成「失去体力」：按规则同样要触发
+      //   「失去体力后」的锁定技（【诈降】），否则绝情打黄盖就成了漏触发。
+      //   仍然不进入下面的 onDamaged 分支（那不是「受到伤害」）。
+      if (asLoss && target.skill && typeof target.skill.onHpLost === 'function') {
+        await target.skill.onHpLost(this, target, total,
+          { reason: '绝情', source: source });
+      }
+
       this.ui.render(this);
       await SGS.sleep(320);
 
@@ -2977,6 +3163,9 @@
         await this.presentCard(card, target, { dest: 'showcase', asName: asName });
         await this.discardConsumed(target, card);
         this.healPlayer(target, 1);
+        // ★【涯角】：回合外濒死自救使用【桃】/【酒】也触发（先回血再亮牌，
+        //   避免弹窗期间角色还停在 0 体力）
+        await this.noteCardPlayed(target, card, 'use');
         if (SGS.log) {
           const head = skillName
             ? target.name + ' 发动【' + skillName + '】，将【' + card.name + '】当【桃】自救'
@@ -3076,6 +3265,8 @@
           });
           await this.discardConsumed(p, used.card);
           this.healPlayer(target, 1);
+          // ★【涯角】：回合外对别人使用【桃】救援同样触发（牌已离手，先结算回血）
+          await this.noteCardPlayed(p, used.card, 'use');
           if (SGS.log) {
             const head = used.skillName
               ? p.name + ' 发动【' + used.skillName + '】，将【' +
@@ -3167,6 +3358,11 @@
     // ⑥ 结束阶段：酒加成只在本回合有效，过期作废；展示区留到回合真正结束再清
     phaseEnd(p) {
       p.jiuBuff = false;
+      // ★【咆哮】：「你本回合下一次使用【杀】」——回合结束就失效，不带到下个回合
+      p.paoxiaoStack = 0;
+      // ★【诈降】：「你本阶段」的红杀强化 / 出杀次数加成，出牌阶段结束即失效
+      p.zhaXiangActive = false;
+      p.zhaXiangExtraSha = 0;
       if (SGS.log) SGS.log(p.name + '【结束阶段】结束。');
     }
 

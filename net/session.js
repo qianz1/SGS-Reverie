@@ -368,6 +368,9 @@
     constructor(opts) {
       opts = opts || {};
       this.ui = opts.ui;
+      // ★ 反查入口：UI 侧（手牌拖动排序等纯表现层的「本地偏好」）需要知道
+      //   当前会话，才能把顺序同步给权威端。
+      if (this.ui) this.ui.netSession = this;
       this.role = opts.role === 'host' ? 'host' : 'guest';
       this.cfg = opts.cfg || Config.load();
       this.room = opts.room || '';
@@ -610,6 +613,9 @@
         case 'ask': this.onAsk(m); break;
         case 'askAbort': this.onAskAbort(m); break;
         case 'act': this.onActFrame(m); break;
+        // ★ 客机整理手牌顺序：只是表现层偏好，主机改完顺序后推一份快照回去，
+        //   两端的手牌顺序就一致了（否则客机下次快照会被覆盖成原顺序）。
+        case 'handOrder': this.onHandOrder(m); break;
         case 'log': this.onLogFrame(m); break;
         // ★ 2v2 读秒：谁正在被询问（房主下发，客机据此点亮红色描边）
         case 'askOwner': this.onAskOwnerFrame(m); break;
@@ -621,6 +627,23 @@
     }
     onChar() {} onInit() {} onSnap() {} onAsk() {} onFxFrame() {}
     onActFrame() {} onOver() {} onAskAbort() {}
+
+    /**
+     * ★ 客机调整手牌顺序：主机（唯一权威）按 ids 重排该座位的手牌，
+     *   然后立刻推一份快照，两端顺序保持一致。
+     *   座位优先取帧里的 seat（2v2 客机自带座位号），1v1 回退到 remoteSeat。
+     *   纯顺序调整，不涉及牌面 / 手牌数量，因此不需要其它校验。
+     */
+    onHandOrder(m) {
+      if (this.role !== 'host' || !this.game || !m || !Array.isArray(m.ids)) return;
+      const seat = (m.seat != null) ? m.seat : this.remoteSeat;
+      const p = (this.game.players || []).find(
+        (x) => x && String(x.seat) === String(seat));
+      if (!p) return;
+      if (typeof SGS.reorderHandByIds !== 'function') return;
+      if (!SGS.reorderHandByIds(p, m.ids)) return;
+      if (typeof this.pushSnapshot === 'function') this.pushSnapshot(true);
+    }
     onLogFrame(m) {
       try { if (this.ui && typeof this.ui.log === 'function') this.ui.log(m.m, m.c); }
       catch (e) {}
@@ -670,6 +693,7 @@
       (this._fxQueue || []).forEach((r) => { if (r.timer) clearTimeout(r.timer); });
       this._fxQueue = [];
       this.ui.onRender = null; this.ui.onLog = null;
+      if (this.ui.netSession === this) this.ui.netSession = null;
       if (NetUI) {
         NetUI.linkSuffix = '';
         if (NetUI.hideWait) { try { NetUI.hideWait(); } catch (e) {} }
