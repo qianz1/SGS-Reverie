@@ -102,7 +102,15 @@
   /** 角色技能中文名 → 文件名里的拼音段。装备技能不列入（无对应语音）。 */
   const SKILL_PINYIN = {
     '咆哮': 'PaoXiao',
+    '替身': 'TiShen',
     '龙胆': 'LongDan',
+    '涯角': 'YaJiao',
+    '无双': 'WuShuang',
+    '利驭': 'LiYu',
+    '离间': 'LiJian',
+    '闭月': 'BiYue',
+    '苦肉': 'KuRou',
+    '诈降': 'ZhaXiang',
     '绝境': 'JueJing',
     '龙魂': 'LongHun',
     '渐营': 'JianYing',

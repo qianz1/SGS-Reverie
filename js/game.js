@@ -279,11 +279,11 @@
      * 动画自行播放不阻塞后续结算，因此可与【顺手牵羊】面板叠加显示。
      * @returns {Promise<object|null>} null = 玩家取消（牌不消耗）
      */
-    async selectTarget(user, card, targets) {
+    async selectTarget(user, card, targets, opts) {
       if (!targets || !targets.length) return null;
       let target;
       if (SGS.isDecider(user)) {
-        target = await this.ui.waitTarget(user, card, targets, this);
+        target = await this.ui.waitTarget(user, card, targets, this, opts);
       } else {
         // AI 对「可选自己也可选别人」的牌（火攻）优先打对手；
         // ★ 2v2：绝不指向队友 —— 先在非队友里挑，都不可选时才退回原列表；
@@ -326,14 +326,37 @@
      *  - chain                → 一次点 1~2 名（可含自己），向每名目标各画一条线
      * @returns {Promise<Array>} 目标数组；空数组 = 玩家取消 / 无合法目标（牌不消耗）
      */
+    /**
+     * ★ 两名角色之间的两条黄线（【借刀杀人】/【离间】共用）：
+     *   第一条「发起者 → 第一人」走默认轨道，第二条「第一人 → 第二人」走
+     *   平行轨道（lane:1），避免 1v1 或近距时两条线完全重叠看不见。
+     */
+    async showTwoTargetLines(user, first, second) {
+      if (!this.ui || typeof this.ui.showTargetLine !== 'function') return;
+      if (first && first !== user) {
+        this.ui.showTargetLine(user, first);
+        await SGS.sleep(user && user.isHuman ? 300 : 100);
+      }
+      if (second && second !== first) {
+        this.ui.showTargetLine(first, second, { lane: 1 });
+        await SGS.sleep(user && user.isHuman ? 300 : 100);
+      }
+    }
+
     async selectTargets(user, card, targets) {
       const mode = SGS.Cards.targetOf(card.type).mode;
       if (mode === 'self') return targets && targets.length ? targets : [user];
       if (mode === 'borrow') {
         let picks = null;
         if (SGS.isDecider(user)) {
-          if (this.ui && typeof this.ui.waitTargets === 'function') {
-            picks = await this.ui.waitTargets(user, card, targets, this, 2);
+          // ★ 与【铁索连环】共用同一套多人点选界面：一次点两名 → 点【确认】。
+          //   pickSpec='borrow' 让界面在选完第一人后，把候选换成
+          //   其【杀】的攻击范围（含使用者自己），语义与旧版两步点选一致。
+          if (this.ui && typeof this.ui.waitChainTargets === 'function') {
+            picks = await this.ui.waitChainTargets(user, card, targets, this, 2, 2,
+              '【' + card.name + '】请点选两名角色：先点持有武器的角色，' +
+              '再点其攻击范围内的【杀】目标（可点你自己的角色框），最后点【确认】。',
+              { pickSpec: { kind: 'borrow' } });
           }
         } else if (targets.length) {
           // ★ 2v2：优先借敌人的刀；【杀】目标优先挑「被借刀者的队友」
@@ -355,15 +378,17 @@
         }
         if (!picks || picks.length < 2) return [];
         const [target, other] = picks;
-        if (this.ui && typeof this.ui.showTargetLine === 'function') {
-          if (target !== user) {
-            this.ui.showTargetLine(user, target);
-            await SGS.sleep(user.isHuman ? 300 : 100);
+        // ★ 复核：第二名必须真的在第一人的【杀】范围内（联机 / 假界面的
+        //   选择器可能只做了「点两个」而没有这一步约束），不合格就按取消处理。
+        const legal = this.listTargets(target, { type: 'sha' }, 'sha');
+        if (legal.indexOf(other) < 0) {
+          if (SGS.log) {
+            SGS.log(other.name + ' 不在 ' + target.name +
+              ' 的【杀】范围内，【借刀杀人】取消。', 'warn');
           }
-          // ★ 第二条走平行轨道，避免 1v1 下与第一条完全重叠而看不见
-          this.ui.showTargetLine(target, other, { lane: 1 });
-          await SGS.sleep(user.isHuman ? 300 : 100);
+          return [];
         }
+        await this.showTwoTargetLines(user, target, other);
         return [target, other];
       }
       if (mode === 'chain') {
@@ -1951,10 +1976,13 @@
         ids = await this.ui.waitTrickCard(this, user, target,
           { name: name, type: opts.type || 'hanbing' },
           {
-            excludeDelayed: true, need: n,
+            // ★ includeDelayed：技能写明「区域里的一张牌」时，判定区的牌也能选
+            //   （【利驭】）；寒冰剑 / 麒麟弓这类不含判定区的保持原样。
+            excludeDelayed: !opts.includeDelayed, need: n,
             horseOnly: !!opts.horseOnly,
             hint: opts.hint || ('【' + name + '】请一次点选 ' + n +
-              ' 张手牌或装备牌（点击顺序 = 弃牌顺序）。')
+              (opts.includeDelayed ? ' 张牌（手牌 / 装备 / 判定区）' : ' 张手牌或装备牌') +
+              '（点击顺序 = 弃牌顺序）。')
           });
       } else if (useHandPick) {
         ids = await this.ui.waitPick(target, this, {
@@ -1970,7 +1998,8 @@
       // ★ 候选池必须先按规则收窄（【麒麟弓】只要坐骑），不能相信 UI / AI
       //   返回的 id：返回了手牌等非坐骑牌时直接忽略，绝不能误弃。
       const poolOf = () => {
-        let pool = SGS.Zones.disposable(target);
+        let pool = opts.includeDelayed
+          ? SGS.Zones.list(target) : SGS.Zones.disposable(target);
         if (opts.horseOnly) {
           pool = pool.filter((e) => e.zone === 'equip' &&
             (e.zoneKey === 'horsePlus' || e.zoneKey === 'horseMinus'));
@@ -2340,33 +2369,60 @@
       //   上面照常结算，不受影响。
       const noDodge = !!(attacker.hook &&
         attacker.hook('shaNoDodge', this, target, effCard));
-      let res = null;
-      if (noDodge) {
-        this.ui.render(this);
-        await SGS.sleep(200);
-      } else {
-        res = await this.askShan(target,
+      // ★【无双】：目标需要连续打出 N 张【闪】才算抵消（缺省 1 张）。
+      //   逐张询问、逐张结算（每张都独立触发【八卦阵】/【涯角】/牌语音），
+      //   中途任一张打不出 → 这张【杀】命中。
+      const needShan = noDodge ? 0 : Math.max(1,
+        (attacker && typeof attacker.hook === 'function'
+          ? attacker.hook('shaShanCount', this, target, effCard) : 1) || 1);
+      const shanResponses = [];
+      for (let i = 0; i < needShan; i++) {
+        const r = await this.askShan(target,
           converted ? convertedName : displayName, { armorNegated });
-      }
-      if (res) {
-        const shan = res.card;
+        if (!r) break;
+        const shan = r.card;
         // ★ 八卦阵 / 丈八蛇矛判定成功是「虚拟响应」：没有实体牌，不移除手牌、
         //   不弃置，判定牌本身已在 Judge.run() 里进弃牌堆。
-        if (!res.virtual && shan) {
-          await this.presentCard(shan, target, { asName: res.viaSkill ? '闪' : null });
+        if (!r.virtual && shan) {
+          await this.presentCard(shan, target, { asName: r.viaSkill ? '闪' : null });
           await this.discardConsumed(target, shan);
           // ★【涯角】：回合外打出【闪】也要触发（这张闪已经离手进弃牌堆）
           await this.noteCardPlayed(target, shan, 'play');
         }
-        const shanText = res.virtual
-          ? (res.virtualText || ('发动【' + (res.sourceName || '技能') + '】视为打出【闪】'))
-          : res.viaSkill
+        const shanText = r.virtual
+          ? (r.virtualText || ('发动【' + (r.sourceName || '技能') + '】视为打出【闪】'))
+          : r.viaSkill
             ? '发动【' + SGS.skillNameFor(target, 'respond') + '】将【' + shan.name + '】当【闪】打出'
             : '打出【闪】';
-        if (SGS.log) SGS.log(target.name + ' ' + shanText + '，抵消了这次【' + displayName + '】。', 'shan');
+        if (SGS.log) {
+          SGS.log(target.name + ' ' + shanText +
+            (needShan > 1
+              ? '（第 ' + (i + 1) + '/' + needShan + ' 张）' +
+                (i + 1 < needShan
+                  ? '，还需再打出 ' + (needShan - i - 1) + ' 张【闪】。'
+                  : '，抵消了这次【' + displayName + '】。')
+              : '，抵消了这次【' + displayName + '】。'), 'shan');
+        }
         this.ui.render(this);
         await SGS.sleep(240);
-
+        shanResponses.push(r);
+      }
+      const res = shanResponses.length
+        ? shanResponses[shanResponses.length - 1] : null;
+      // 只有「打够了张数」才算被抵消；只出得起一张的【无双】照样命中。
+      const dodged = needShan > 0 && shanResponses.length >= needShan;
+      // ★【无双】追加条款：「每回合限一次，若其未使用或打出【杀】或【闪】，
+      //   此【杀】对其造成的伤害 +1」。目标一张【闪】都没打出过才成立；
+      //   加成只在**真的即将造成伤害**时向角色技能索取（被【闪】抵消 /
+      //   被【寒冰剑】防止伤害时不会白白消耗掉本回合的那一次）。
+      const wushuangBonus = () => {
+        if (shanResponses.length || !attacker ||
+            typeof attacker.hook !== 'function') return 0;
+        return attacker.hook('extraDamageOncePerTurn', this, target, 'sha') || 0;
+      };
+      // ★ 是否真的造成了伤害（寒冰剑防止 / 被闪抵消都不算），供【利驭】判定
+      let dealt = false;
+      if (dodged) {
         // ★【咆哮】：「被【闪】抵消后」先累计 +1，再让【青龙偃月刀】追加的那张
         //   【杀】（本回合「下一次使用的杀」）立刻吃到这层加成。
         //   【青龙偃月刀】与【贯石斧】同为武器、互斥，因此「装备着贯石斧」时
@@ -2419,8 +2475,9 @@
           }
         }
         if (revived) {
-          await this.damage(target, attacker, dmg,
+          await this.damage(target, attacker, dmg + wushuangBonus(),
             dmgType, { armorNegated, sha: true });
+          dealt = true;
         } else if (hasGuanshi && attacker && typeof attacker.hook === 'function') {
           // ★【咆哮】：「被其他角色使用【闪】抵消后」累计 +1。
           //   走到这里说明贯石斧没发动 / 牌不够，这次杀确实被抵消了。
@@ -2430,10 +2487,15 @@
       } else {
         // ★【诈降】的红杀根本不允许响应：此时写「没有打出【闪】」会让人
         //   误以为目标是有闪没出，改为说明无法响应。
+        // ★【无双】只打出一张【闪】就再也拿不出来：写清「不够张数」。
         if (SGS.log) {
+          const shortOf = needShan > 1 && shanResponses.length > 0;
           SGS.log(target.name + (noDodge
             ? ' 无法使用【闪】响应这张【' + displayName + '】。'
-            : ' 没有打出【闪】。'), noDodge ? 'sha' : 'warn');
+            : shortOf
+              ? ' 只打出 ' + shanResponses.length + '/' + needShan +
+                ' 张【闪】，不足以抵消这次【' + displayName + '】。'
+              : ' 没有打出【闪】。'), noDodge ? 'sha' : 'warn');
         }
 
         // ★【寒冰剑】：这次杀将要造成伤害时，若目标「有牌」（手牌 + 装备区，
@@ -2472,9 +2534,19 @@
             });
             if (yes) await this.qilinDiscard(attacker, target);
           }
-          await this.damage(target, attacker, dmg,
+          await this.damage(target, attacker, dmg + wushuangBonus(),
             dmgType, { armorNegated, sha: true });
+          dealt = true;
         }
+      }
+
+      // ★【利驭】：使用【杀】对一名其他角色**造成伤害后**（寒冰剑防止、
+      //   被【闪】完全抵消都不算），由使用者角色技能接管后续（获得其区域
+      //   一张牌等）。目标已阵亡时跳过 —— 阵亡结算已经清空其区域。
+      if (dealt && !this.over && target && !target.dead &&
+          attacker && typeof attacker.hook === 'function') {
+        await attacker.hook('onShaHit', this, target,
+          { dmg: dmg, dmgType: dmgType, card: real });
       }
 
       // ★【方天画戟】：同一张【杀】对其余目标依次结算（牌已弃、次数已计）
@@ -3356,13 +3428,17 @@
     }
 
     // ⑥ 结束阶段：酒加成只在本回合有效，过期作废；展示区留到回合真正结束再清
-    phaseEnd(p) {
+    async phaseEnd(p) {
       p.jiuBuff = false;
       // ★【咆哮】：「你本回合下一次使用【杀】」——回合结束就失效，不带到下个回合
       p.paoxiaoStack = 0;
       // ★【诈降】：「你本阶段」的红杀强化 / 出杀次数加成，出牌阶段结束即失效
       p.zhaXiangActive = false;
       p.zhaXiangExtraSha = 0;
+      // ★ 结束阶段主动技（【闭月】：结束阶段摸一张 / 没手牌时摸两张）
+      if (p && typeof p.hook === 'function' && !p.dead) {
+        await p.hook('onEnd', this);
+      }
       if (SGS.log) SGS.log(p.name + '【结束阶段】结束。');
     }
 

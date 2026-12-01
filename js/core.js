@@ -44,7 +44,7 @@
    *   响应都要选「给谁 / 拆谁」的技能，默认应由玩家自己决定 ——
    *   顶栏勾选框默认不勾，到点先问「是否发动」。
    */
-  SGS.SKILL_AUTO_DEFAULT_OFF = ['称象', '涯角'];
+  SGS.SKILL_AUTO_DEFAULT_OFF = ['称象', '涯角', '利驭'];
 
   /** 该技能是否处于「自动发动」状态（未设置过按技能自己的默认值） */
   SGS.skillAutoEnabled = function (name) {
@@ -262,15 +262,17 @@
   };
 
   /** 这个一次性技能此刻能否发动（每局一次的状态记在 player.usedSkillActions） */
-  SGS.canUseSkillAction = function (player, name, scene) {
+  SGS.canUseSkillAction = function (player, name, scene, game) {
     const action = SGS.findSkillAction(player, name, scene);
     if (!action) return false;
     // once!==false 的是限定技（每局一次）；翦灭这类「出牌阶段限一次」
     // 自己用 usable 判断本回合状态，不写进 usedSkillActions。
     if (action.once !== false &&
         player && player.usedSkillActions && player.usedSkillActions[name]) return false;
+    // ★ 第 4 个参数 game 可选：个别技能的可发动性要看场上局势
+    //   （【离间】至少需要两名男性角色），拿不到对局信息时技能自己容错。
     if (typeof action.usable === 'function' &&
-        !action.usable(player, scene || 'play')) return false;
+        !action.usable(player, scene || 'play', game)) return false;
     return true;
   };
 

@@ -269,30 +269,54 @@
   async function resolveDuel(game, user, target, wxCtx) {
     if (game.isEffectNegated(wxCtx, target)) return;
     let cur = target, other = user;
+    // ★ 本场【决斗】里每名角色打出过几张【杀】（【无双】追加条款要用：
+    //   「若其未使用或打出【杀】或【闪】」→ 这一手一张【杀】都没出过）
+    const shaPlayed = new Map();
     let guard = 0;
     while (guard++ < 40) {
-      const res = await game.askRespond(cur, 'sha', '决斗');
-      if (!res) {
-        log(cur.name + ' 无法再打出【杀】，受到 ' + other.name + ' 造成的 1 点伤害。', 'warn');
-        await game.damage(cur, other, 1);
+      // ★【无双】：与无双角色【决斗】的一方，每次需要连续打出 2 张【杀】。
+      //   张数由「上一手打出杀的一方」（other，也就是本轮的对手）的技能钩子
+      //   决定，缺省 1 张 —— 无双只约束对手，不会让技能持有者自己多出杀。
+      const need = Math.max(1, (other && typeof other.hook === 'function'
+        ? other.hook('duelRespondCount', game, cur) : 1) || 1);
+      let failed = false;
+      for (let k = 0; k < need; k++) {
+        const res = await game.askRespond(cur, 'sha', '决斗');
+        if (!res) { failed = true; break; }
+        const c = res.card;
+        if (!res.virtual && c) {
+          await game.presentCard(c, cur, { dest: 'showcase', asName: res.viaSkill ? '杀' : null });
+          await game.discardConsumed(cur, c);
+          // ★【涯角】：回合外打出【杀】响应【决斗】后触发
+          await game.noteCardPlayed(cur, c, 'play');
+        }
+        const txt = res.virtual
+          ? (res.virtualText || ('发动【' + (res.sourceName || '技能') + '】视为打出【杀】'))
+          : res.viaSkill
+            ? '发动【' + (SGS.skillNameFor(cur, 'respond') || cur.skill.name) +
+              '】将【' + c.name + '】当【杀】打出'
+            : '打出【杀】';
+        shaPlayed.set(cur, (shaPlayed.get(cur) || 0) + 1);
+        log(cur.name + ' ' + txt + ' 响应【决斗】' +
+          (need > 1 ? '（第 ' + (k + 1) + '/' + need + ' 张）' : '') + '。', 'sha');
+        game.ui.render(game);
+        await SGS.sleep(200);
+      }
+      if (failed) {
+        // ★【无双】追加条款：「每回合限一次，若其未使用或打出【杀】或【闪】，
+        //   此【决斗】对其造成的伤害 +1」。只算「打到『对手』身上」的那一下，
+        //   吕布自己被决斗打掉血时不享受加成（加成挂在造成伤害的一方身上）。
+        let bonus = 0;
+        if (!shaPlayed.get(cur) && other && typeof other.hook === 'function') {
+          bonus = other.hook('extraDamageOncePerTurn', game, cur, 'duel') || 0;
+        }
+        const amount = 1 + bonus;
+        log(cur.name + (need > 1
+          ? ' 无法再打出足够的【杀】（需要 ' + need + ' 张），受到 '
+          : ' 无法再打出【杀】，受到 ') + other.name + ' 造成的 ' + amount + ' 点伤害。', 'warn');
+        await game.damage(cur, other, amount);
         return;
       }
-      const c = res.card;
-      if (!res.virtual && c) {
-        await game.presentCard(c, cur, { dest: 'showcase', asName: res.viaSkill ? '杀' : null });
-        await game.discardConsumed(cur, c);
-        // ★【涯角】：回合外打出【杀】响应【决斗】后触发
-        await game.noteCardPlayed(cur, c, 'play');
-      }
-      const txt = res.virtual
-        ? (res.virtualText || ('发动【' + (res.sourceName || '技能') + '】视为打出【杀】'))
-        : res.viaSkill
-          ? '发动【' + (SGS.skillNameFor(cur, 'respond') || cur.skill.name) +
-            '】将【' + c.name + '】当【杀】打出'
-          : '打出【杀】';
-      log(cur.name + ' ' + txt + ' 响应【决斗】。', 'sha');
-      game.ui.render(game);
-      await SGS.sleep(200);
       const tmp = cur; cur = other; other = tmp;
     }
   }

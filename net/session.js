@@ -133,7 +133,7 @@
   // waitXxx 的「决策者」参数下标。绝大多数是第 0 个，少数第一个是 game。
   const WAIT_INDEX = {
     waitPlay: 0, waitRespond: 0, waitDiscard: 0, waitPick: 0, waitBrink: 0,
-    waitTarget: 0, waitTargets: 0, waitWugu: 1, waitPeekHand: 0,
+    waitTarget: 0, waitWugu: 1, waitPeekHand: 0,
     waitChainTargets: 0, waitChoice: 0, waitTrickCard: 1,
     // ★【称象】亮牌多选：签名 (game, player, cards, opts) → 决策者是第 1 个参数。
     //   不加这条时远端玩家的称象会弹在主机屏幕上（主机替他选），客机永远等不到。
@@ -351,13 +351,13 @@
    * 超时兜底值：尽量贴近「玩家什么都没做」时规则层能接受的形状。
    *   waitPlay    → 结束出牌
    *   waitDiscard → 空数组（规则层会再兜一层）
-   *   waitTargets / waitChainTargets → 空数组
+   *   waitChainTargets → 空数组
    *   其余（询问是否发动 / 打出 / 选牌）→ null = 放弃
    */
   function fallbackAct(method, args) {
     if (method === 'waitPlay') return { type: 'end' };
-    if (method === 'waitDiscard' || method === 'waitTargets' ||
-        method === 'waitChainTargets' || method === 'waitReveal') return [];
+    if (method === 'waitDiscard' || method === 'waitChainTargets' ||
+        method === 'waitReveal') return [];
     if (method === 'waitWugu') return null;
     return null;
   }

@@ -53,6 +53,46 @@
       return 0;
     },
     /**
+     * ★这张【杀】需要目标打出几张【闪】才算抵消（【无双】：2 张）。
+     * 由 Game.useSha() 询问，缺省 1 张；逐张询问、逐张结算。
+     */
+    shaShanCount(player, game, target, card) {
+      return 1;
+    },
+    /**
+     * ★与这名角色【决斗】时，对手每次需要连续打出几张【杀】（【无双】：2 张）。
+     * 由 Tricks.resolveDuel() 在每一轮开始时询问「上一手出杀的一方」，
+     * 缺省 1 张；只约束对手，不会让技能持有者自己多出杀。
+     */
+    duelRespondCount(player, game, responder) {
+      return 1;
+    },
+    /**
+     * ★「每回合限一次」的额外伤害点数（【无双】：对手这一手没打出【杀】/【闪】时 +1）。
+     * 调用方已经判断过「其未使用或打出【杀】或【闪】」，角色技能只负责
+     * 「每回合限一次」的记账：返回 1 = 这次吃到加成并已记在本回合名下。
+     * ★ 只在真的即将造成伤害时调用 —— 被【闪】抵消、被【寒冰剑】防止伤害
+     *   都不会消耗这一回合的一次。
+     * @param {string} kind 'sha'（【杀】）| 'duel'（【决斗】）
+     */
+    extraDamageOncePerTurn(player, game, target, kind) {
+      return 0;
+    },
+    /**
+     * ★自己使用的【杀】对一名其他角色**造成了伤害**后触发（【利驭】）。
+     * 被【闪】完全抵消、被【寒冰剑】防止伤害都不会触发；目标已阵亡也不触发。
+     */
+    onShaHit(player, game, target, info) {
+      return undefined;
+    },
+    /**
+     * ★结束阶段（【闭月】）：Game.phaseEnd() 里 await 调用，可以挂载摸牌等
+     * 需要动画的流程；此时展示区尚未清空、回合尚未交给下家。
+     */
+    onEnd(game, player) {
+      return undefined;
+    },
+    /**
      * ★【杀】是否无视距离限制（【诈降】：本阶段使用红色【杀】无距离限制）。
      * 由 Game.listTargets() 计算【杀】的合法距离时询问；
      * 返回 true → 这张【杀】可以指定全场任意角色。
@@ -168,6 +208,7 @@
       this.shibeiHealed = false;     // 【矢北】旧版状态字段，现规则不需要，保留兼容
       this.jianmieUsed = false;      // 【翦灭】出牌阶段限一次
       // ★【苦肉】/【诈降】（黄盖）：出牌阶段限一次 / 本阶段的红杀强化
+      this.lijianUsed = false;       // 【离间】出牌阶段限一次
       this.kurouUsed = false;        // 【苦肉】本回合是否已发动
       this.zhaXiangActive = false;   // 【诈降】本阶段红杀强化是否生效
       this.zhaXiangExtraSha = 0;     // 【诈降】本阶段追加的【杀】次数上限
@@ -363,6 +404,7 @@
       this.turnDamageCount = 0;
       this.shibeiHealed = false;
       this.jianmieUsed = false;
+      this.lijianUsed = false;
       this.kurouUsed = false;
       this.zhaXiangActive = false;
       this.zhaXiangExtraSha = 0;

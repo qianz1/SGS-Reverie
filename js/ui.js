@@ -168,7 +168,7 @@
    *   可发动还要同时满足：有场景匹配的转化方向、conversionUsable 通过、
    *   手里 / 装备区真有能转成该方向的牌。
    */
-  function skillButtonStates(player, scene, need, noShaCount) {
+  function skillButtonStates(player, scene, need, noShaCount, game) {
     const sk = player && player.skill;
     if (!sk) return [];
     // ★「牌」= 手牌 + 装备区（不含判定区）：装备栏里的素材也要算进来
@@ -183,7 +183,9 @@
           (typeof player.canUseAsType !== 'function' || player.canUseAsType(h, c.to)))
       );
       // ★ 一次性主动技（【涅槃】）：不依赖手牌素材，只要本局没用过就点亮
-      const action = SGS.canUseSkillAction(player, name, scene);
+      // ★ game 一并下发：少数技能的可发动性依赖场上局势（【离间】需要
+      //   至少两名男性角色），没有对局信息时技能自己按「可行」处理。
+      const action = SGS.canUseSkillAction(player, name, scene, game);
       return { name: name, enabled: canConvert || action, action: action };
     });
   }
@@ -195,7 +197,7 @@
    */
   function pushSkillButtons(list, ui, pd, scene, need, opts) {
     opts = opts || {};
-    const states = skillButtonStates(pd.player, scene, need, opts.noShaCount);
+    const states = skillButtonStates(pd.player, scene, need, opts.noShaCount, pd.game);
     states.forEach((st) => {
       if (st.enabled && !opts.forceDisabled) {
         // 「可以」类主动技 → 选牌转化；一次性主动技（涅槃）→ 直接发动
@@ -294,7 +296,6 @@
     waitDiscard: { mode: 'discard', at: 0 },
     waitPick: { mode: 'pick', at: 0, info: (a) => ({ name: (a[2] || {}).name }) },
     waitTarget: { mode: 'target', at: 0 },
-    waitTargets: { mode: 'targets', at: 0 },
     waitChainTargets: { mode: 'chainTargets', at: 0 },
     waitTrickCard: { mode: 'trick', at: 1 },
     waitWugu: { mode: 'wugu', at: 1 },
@@ -394,8 +395,7 @@
           group: () => this.seatFrameIds().map((x) => $(x)),
           guard: () => {
             const mode = this.pending && this.pending.mode;
-            return mode === 'target' || mode === 'targets' ||
-              mode === 'chainTargets';
+            return mode === 'target' || mode === 'chainTargets';
           }
         });
       });
@@ -408,7 +408,7 @@
           // ★ 选目标期间点击手牌数仍算「点这张角色卡」：不能吞掉事件，
           //   否则队友框的选目标区域会被这块小数字挖掉一个洞。
           const mode = this.pending && this.pending.mode;
-          if (mode === 'target' || mode === 'targets' || mode === 'chainTargets') return;
+          if (mode === 'target' || mode === 'chainTargets') return;
           if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
           this.onTeamCountClick(id.replace('-area', ''));
         });
@@ -875,6 +875,11 @@
       if (titles.indexOf('称象') >= 0) return '称象';
       // ★【涯角】同理：默认每次询问是否发动，勾上后不再打断响应流程。
       if (titles.indexOf('涯角') >= 0) return '涯角';
+      // ★【利驭】：拿到装备牌会让对手指定一个人来跟自己【决斗】，
+      //   未必划算 —— 默认每次询问，勾上后自动发动。
+      if (titles.indexOf('利驭') >= 0) return '利驭';
+      // ★【闭月】：结束阶段摸牌，默认自动（只是摸牌，不会吃亏）。
+      if (titles.indexOf('闭月') >= 0) return '闭月';
       return '';
     }
 
@@ -912,7 +917,7 @@
       if (name) {
         // 伤逝 / 渐营的效果是「自动摸牌」，称象是「到点自动发动」——
         // 标签按技能区分，玩家一眼能看出勾了会怎样。
-        const isDraw = name === '伤逝' || name === '渐营';
+        const isDraw = name === '伤逝' || name === '渐营' || name === '闭月';
         if (skillLabel) {
           skillLabel.textContent = name + (isDraw ? '自动摸牌' : '自动发动');
         }
@@ -1395,7 +1400,6 @@
         case 'choice': return it.name || '选择';
         case 'discard': return '弃牌';
         case 'target':
-        case 'targets':
         case 'chainTargets': return '选目标';
         case 'pick':
         case 'trick':
@@ -1605,22 +1609,18 @@
           this.finish(t || null);
           return;
         }
-        case 'targets': {
-          // 借刀杀人：随机一名目标 + 其攻击范围内随机一名
-          const first = pickOne(pd.targets);
-          if (!first) { this.finish(null); return; }
-          const seconds = (g && typeof g.listTargets === 'function')
-            ? g.listTargets(first, { type: 'sha' }, 'sha') : [];
-          const second = pickOne(seconds);
-          this.finish(second ? [first, second] : null);
-          return;
-        }
         case 'chainTargets': {
-          const pool = (pd.targets || []).slice();
-          const n = Math.max(pd.min || 1, Math.min(pd.max || 2, pool.length));
+          // ★ 超时兜底：按「当前这一步的候选」一步步随机点（借刀杀人第二人
+          //   必须在第一人的【杀】范围内，不能瞎选），够 min 个就交付。
+          const need = Math.max(pd.min || 1,
+            Math.min(pd.max || 2, (pd.targets || []).length));
           const picks = [];
-          while (picks.length < n && pool.length) {
-            picks.push(pool.splice(Math.floor(Math.random() * pool.length), 1)[0]);
+          let guard = 0;
+          while (picks.length < need && guard++ < 12) {
+            const pool = this.chainCandidates(Object.assign({}, pd, { picked: picks }))
+              .filter((p) => picks.indexOf(p) < 0);
+            if (!pool.length) break;
+            picks.push(pool[Math.floor(Math.random() * pool.length)]);
           }
           this.finish(picks.length >= (pd.min || 1) ? picks : null);
           return;
@@ -2845,16 +2845,13 @@
       });
 
       // 目标选择：只有合法目标角色卡会高亮可点。
-      // ★ 借刀杀人的「一次选两名」：第一次高亮有武器的目标；选定后
-      //   立刻改为高亮该目标的【杀】合法目标（含使用者自己的角色框）。
+      // ★ 多人点选（铁索连环 / 借刀杀人 / 离间）：高亮当前这一步的候选；
+      //   借刀选定第一人后立刻改为高亮其【杀】的合法目标（含使用者自己）。
       let targetable = [];
       if (pd && pd.mode === 'target') {
         targetable = pd.targets || [];
-      } else if (pd && pd.mode === 'targets' && pd.game) {
-        if (!pd.picked || !pd.picked.length) targetable = pd.targets || [];
-        else targetable = pd.game.listTargets(pd.picked[0], { type: 'sha' }, 'sha');
       } else if (pd && pd.mode === 'chainTargets') {
-        targetable = pd.targets || [];   // ★ 铁索：所有角色（含自己）都高亮
+        targetable = this.chainCandidates(pd);
       }
       game.players.forEach((p) => {
         const el = this.heroEl(p);
@@ -2867,7 +2864,7 @@
       this.markPickedTargets(pd, game.players);
       // ★ 目标选择期间角色介绍一律不弹（连 hover 也由 CSS 压住），
       //   并清掉上一步点击残留的 info-open，避免浮层盖住目标高亮。
-      const selecting = !!pd && (pd.mode === 'target' || pd.mode === 'targets' ||
+      const selecting = !!pd && (pd.mode === 'target' ||
         pd.mode === 'chainTargets');
       const app = $('app');
       if (app && app.classList) app.classList.toggle('selecting-target', selecting);
@@ -2891,7 +2888,7 @@
       // 玩家手牌：出牌 / 技能选牌 / 响应选闪 / 弃牌共用同一套高亮与刚选中动画。
       // justPicked 只标记本次新选中的那张，避免每次重绘时已选卡牌一起重播动画。
       const nonHandMode = !!pd &&
-        (pd.mode === 'target' || pd.mode === 'targets' ||
+        (pd.mode === 'target' ||
          pd.mode === 'trick' || pd.mode === 'optional' ||
          pd.mode === 'wugu' || pd.mode === 'peek' || pd.mode === 'reveal' ||
          pd.mode === 'chainTargets' ||
@@ -4100,9 +4097,9 @@
         list.push({ label: '不出【' + needName + '】', onClick: () => this.finish(null) });
         this.setActions(list, { noSkillPlaceholder: true });
 
-      } else if (pd.mode === 'target' || pd.mode === 'targets') {
+      } else if (pd.mode === 'target') {
         // ★ 选目标期间技能不能中途发动，但全部技能按钮仍完整展示（灰色占位）
-        const list = [{ label: (pd.mode === 'target' && pd.cancelLabel) ||
+        const list = [{ label: pd.cancelLabel ||
           '取消选择目标', onClick: () => this.finish(null) }];
         pushSkillButtons(list, this, pd, 'play', null, { forceDisabled: true });
         this.setActions(list, { noSkillPlaceholder: true });
@@ -4140,7 +4137,8 @@
         const n = (pd.picked || []).length;
         const list = [
           {
-            label: '确认（' + n + '/' + pd.min + '~' + pd.max + '）',
+            label: '确认（' + n + '/' +
+              ((pd.min || 1) === (pd.max || 2) ? pd.max : (pd.min + '~' + pd.max)) + '）',
             cls: 'primary',
             disabled: n < (pd.min || 1),
             onClick: () => this.confirmChainTargets()
@@ -4557,7 +4555,7 @@
       if (this._dragSuppressUntil && Date.now() < this._dragSuppressUntil) return;
       const pd = this.pending;
       // 目标选择 / 目标牌区选牌时，玩家自己的手牌不参与交互
-      if (!pd || pd.mode === 'target' || pd.mode === 'targets' ||
+      if (!pd || pd.mode === 'target' ||
           pd.mode === 'trick' || pd.mode === 'wugu' || pd.mode === 'peek' ||
           pd.mode === 'chainTargets' || pd.mode === 'choice') return;
       const card = pd.player.hand.find((c) => c.id === id);
@@ -4729,7 +4727,7 @@
      *   每次 render 都整体重算，因此减选 / 取消会即时清掉。
      */
     markPickedTargets(pd, players) {
-      const picked = (pd && (pd.mode === 'targets' || pd.mode === 'chainTargets') &&
+      const picked = (pd && pd.mode === 'chainTargets' &&
         Array.isArray(pd.picked)) ? pd.picked : [];
       (players || []).forEach((p) => {
         const el = this.heroEl(p);
@@ -4826,38 +4824,16 @@
     /** 点击角色卡确定目标；只有合法目标会被接受 */
     onHeroClick(key) {
       const pd = this.pending;
-      if (!pd || (pd.mode !== 'target' && pd.mode !== 'targets' &&
-                  pd.mode !== 'chainTargets')) return;
+      if (!pd || (pd.mode !== 'target' && pd.mode !== 'chainTargets')) return;
       const g = pd.game;
       // data-player → 角色：按 uiKey 反查（1v1 的 me / ai，2v2 再加 p2 / p3）
       const p = this.playerByUiKey(key, g);
       if (!p) return;
 
-      // ★ 借刀杀人：一次点两名，点击顺序决定「借刀目标 →【杀】目标」
-      if (pd.mode === 'targets') {
-        const picked = Array.isArray(pd.picked) ? pd.picked : [];
-        if (picked.length >= (pd.need || 2)) return;
-        const allowed = picked.length === 0
-          ? (pd.targets || [])
-          : g.listTargets(picked[0], { type: 'sha' }, 'sha');
-        if (allowed.indexOf(p) < 0) {
-          this.log('这不是【' + pd.card.name + '】当前可选的合法目标。', 'warn');
-          return;
-        }
-        picked.push(p);
-        pd.picked = picked;
-        this.render(g);
-        if (picked.length >= (pd.need || 2)) {
-          this.finish(picked.slice());
-        } else {
-          this.setHint('已选借刀目标【' + p.name + '】，再点【杀】的目标（可点你自己的角色框）。');
-        }
-        return;
-      }
-
-      // ★ 铁索连环：一次点 1~2 名角色，点击顺序即目标顺序；可再点已选者取消
+      // ★ 铁索连环 / 借刀杀人 / 离间：一次点 1~N 名角色，点击顺序即目标顺序；
+      //   可再点已选者取消。借刀杀人的候选会随第一人变化（见 chainCandidates）。
       if (pd.mode === 'chainTargets') {
-        if ((pd.targets || []).indexOf(p) < 0) return;
+        if (this.chainCandidates(pd).indexOf(p) < 0) return;
         const picked = Array.isArray(pd.picked) ? pd.picked : [];
         const i = picked.indexOf(p);
         if (i >= 0) picked.splice(i, 1);
@@ -5408,25 +5384,6 @@
     }
 
     /**
-     * ★ 一次选择多名目标角色（借刀杀人）：先点「装备武器的目标」，
-     * 再点其攻击范围内的「【杀】目标」（可以是使用者自己）。
-     * 两次点击都在同一个交互里完成，按点击顺序返回 player 数组。
-     */
-    waitTargets(user, card, targets, game, need) {
-      need = need || 2;
-      return new Promise((resolve) => {
-        this.pending = {
-          mode: 'targets', player: user, card, targets, game, resolve,
-          need: need, picked: []
-        };
-        this.setHint('【' + card.name + '】请依次点击 ' + need +
-          ' 名角色：先选目标，再点【杀】的目标（可点你自己的角色框）。');
-        this.refreshActions();
-        this.render(game);
-      });
-    }
-
-    /**
      * ★ 五谷丰登：一次亮出所有牌并打开面板，全程不关闭、每人依次选牌。
      * 被拿走的牌仍留在面板里，标注「已被 XX 拿走」且不可再选。
      */
@@ -5803,13 +5760,42 @@
      * ★ 铁索连环目标选择：一次点 1~2 名角色（可含自己），点击顺序即目标顺序，
      *   再点已选者可取消；点操作区【确认】结束后返回 player 数组。
      */
-    waitChainTargets(user, card, targets, game, min, max, hint) {
+    /**
+     * ★ 多人点选（mode='chainTargets'）当前这一步可以点哪些角色。
+     *   铁索连环直接用 pd.targets；带 pickSpec 的技能按自己的规则收窄：
+     *   · borrow（借刀杀人）：选完第一人后，候选换成其【杀】的攻击范围
+     *     （含使用者自己），与旧版「先点借刀目标、再点【杀】目标」完全一致；
+     *   · male（离间）：候选恒为男性角色，靠点选切换保证两人不同。
+     * 写成「纯函数 + 可序列化的 pickSpec」，联机时 pickSpec 能原样传给客机，
+     * 不必把函数塞进 ask 帧。
+     */
+    chainCandidates(pd) {
+      if (!pd) return [];
+      const picked = Array.isArray(pd.picked) ? pd.picked : [];
+      const spec = pd.pickSpec || null;
+      const g = pd.game;
+      if (spec && spec.kind === 'borrow' && picked.length && g &&
+          typeof g.listTargets === 'function') {
+        return g.listTargets(picked[0], { type: 'sha' }, 'sha');
+      }
+      if (spec && spec.kind === 'male') {
+        return (pd.targets || []).filter((p) => p && p.gender === 'male');
+      }
+      return pd.targets || [];
+    }
+
+    waitChainTargets(user, card, targets, game, min, max, hint, opts) {
+      opts = opts || {};
       min = min || 1;
       max = max || 2;
       return new Promise((resolve) => {
         this.pending = {
           mode: 'chainTargets', player: user, card, targets, game, resolve,
-          min: min, max: max, picked: []
+          min: min, max: max, picked: [],
+          // ★ pickSpec：可序列化的「候选怎么算」描述（联机也能传过去）。
+          //   { kind: 'borrow' } → 选完第一人后，候选换成其【杀】的攻击范围；
+          //   { kind: 'male' }   → 候选恒为男性角色（离间）。
+          pickSpec: opts.pickSpec || null
         };
         this.setHint(hint || ('【' + card.name + '】请点击 ' + min + '~' + max +
           ' 名角色（可以点你自己的角色框），再点【确认】。'));
