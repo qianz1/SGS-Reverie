@@ -62,6 +62,20 @@
     }
 
     /**
+     * ★ 敌方阵营里有没有「改判」角色（司马懿【鬼才】）？
+     *   【闪电】的判定牌一旦能被对手改写，就等于给自己埋雷 ——
+     *   判定区里的闪电会一直传，迟早轮到自己吃 ♠2~9 的 3 点雷电伤害。
+     *   判定：角色技能自带 modifyJudge，或全局注册了改判 modifier。
+     */
+    hasEnemyJudgeHack(player) {
+      if (SGS.Judge && SGS.Judge.modifiers && SGS.Judge.modifiers.length) return true;
+      const canModify = (p) => !!(SGS.Judge && typeof SGS.Judge.canModifyJudge === 'function')
+        ? SGS.Judge.canModifyJudge(p)
+        : !!(p && p.skill && typeof p.skill.modifyJudge === 'function');
+      return this.enemiesOf(player).some(canModify);
+    }
+
+    /**
      * ★ 濒死求桃：只有队友才救（敌人不会浪费【桃】）。
      *   返回实体【桃】；没有 / 不是队友 → null。
      */
@@ -82,10 +96,14 @@
       const g = this.game;
 
       // 0) 一次性主动技（【涅槃】）：角色文件自己决定时机，规则层走统一入口
+      //    ★ aiLast：这类技能会「弃光三个区域的牌」再重来（【涅槃】），
+      //      先把能用的牌都用掉才划算 —— 记下来，留到出牌阶段末尾再发动。
+      let deferredAction = null;
       for (const action of SGS.availableSkillActions(player, 'play')) {
         const name = typeof action.aiChoice === 'function'
           ? action.aiChoice(g, player, 'play') : action.name;
         if (name !== action.name) continue;
+        if (action.aiLast) { deferredAction = name; break; }
         await g.useSkillAction(player, name, 'play');
         if (g.over) return;
         break;   // 一回合只考虑一次，避免新获得的技能把循环带飞
@@ -285,6 +303,13 @@
           }
         }
       }
+
+      // 10) 末尾一次性主动技（【涅槃】）：牌都打完了再弃光重来，
+      //     否则刚摸到的三张会跟着被弃掉。
+      if (deferredAction && !g.over && !player.dead &&
+          SGS.canUseSkillAction(player, deferredAction, 'play')) {
+        await g.useSkillAction(player, deferredAction, 'play');
+      }
     }
 
     /**
@@ -338,6 +363,9 @@
         .filter((c) => team || !(c.type === 'taoyuan' && player.hp >= player.maxHp))
         // ★ 2v2：按阵营筛掉「会亏队友」的锦囊
         .filter((c) => !team || this.trickWorthForTeam(game, player, c))
+        // ★ 敌方有司马懿（【鬼才】可改判）时绝不使用【闪电】：
+        //   判定牌能被改成 ♠2~9，电死的是自己。
+        .filter((c) => !(c.type === 'shandian' && this.hasEnemyJudgeHack(player)))
         // ★【渐营】：能接上「上一张牌」花色 / 点数的锦囊优先，先把摸牌链跑起来
         .sort((a, b) => {
           const ja = this.jianyingHit(player, a) ? 0 : 1;
@@ -360,6 +388,14 @@
         'lebusishu', 'bingliangcunduan'];
       if (single.indexOf(card.type) >= 0) {
         const targets = game.listTargets(player, card);
+        // ★（AI 优化）队友判定区有牌（乐不思蜀 / 兵粮寸断 / 闪电）时，
+        //   顺手牵羊 / 过河拆桥值得**对队友**用：帮他清掉负面判定牌。
+        //   这是「拆队友」唯一的例外，其余情况仍然只打敌人。
+        if (card.type === 'shunshou' || card.type === 'guohe') {
+          const canClearMate = targets.some((t) =>
+            this.isTeammate(player, t) && (t.delayed || []).length > 0);
+          if (canClearMate) return true;
+        }
         return targets.some((t) => this.isEnemy(player, t));
       }
       if (card.type === 'wanjian' || card.type === 'nanman') {
@@ -670,6 +706,12 @@
         // 属性杀比普通杀略优先保留（rank 越大越先弃）：火杀能破【藤甲】
         huosha: 1.8, leisha: 1.8
       };
+      // ★ 敌方有司马懿（【鬼才】可改判）时，手里的【闪电】就是「自伤牌」：
+      //   迟早会落到自己判定区，判定牌还能被对手改成 ♠2~9 劈自己 3 点。
+      //   这种局里它比【闪】还没用，弃牌阶段第一个扔。
+      const lightningTrap = this.hasEnemyJudgeHack(player);
+      const rankOf = (c) => (lightningTrap && c && c.type === 'shandian')
+        ? 9 : (rank[c && c.type] ?? 1);
       // ★【藏拙】：本回合未用锦囊时锦囊牌不计入手牌上限，AI 弃牌应优先
       //   从「计入上限」的牌里挑 —— 否则弃了免计牌，有效张数不变，主循环
       //   会再问一次，白白多弃牌。
@@ -684,13 +726,27 @@
         return typeof player.canUseAsType === 'function' &&
           !!player.canUseAsType(c, 'tao');
       };
+      // ★ 队友只剩 1 点体力时，手里**唯一**的那张【桃】是留给他的救命牌：
+      //   自己血还够（>1）就绝不能在弃牌阶段丢掉。这里单独提一档，
+      //   排到所有牌的最后（比其它同为 0 档的锦囊更靠后）。
+      const mateAtOne = (this.alliesOf(player) || []).some((m) => m && m.hp === 1);
+      const taoInHand = (player.hand || []).filter((c) => c && c.type === 'tao').length;
+      const keepTaoForMate = mateAtOne && taoInHand === 1 && player.hp > 1;
+      const taoTie = (c) => (keepTaoForMate && c && c.type === 'tao') ? 1 : 0;
       const scored = player.hand.slice();
       scored.sort((a, b) => {
         const ea = exempt(a) ? 1 : 0, eb = exempt(b) ? 1 : 0;
         if (ea !== eb) return ea - eb;   // 非免计牌在前，优先弃它
+        const ka = taoTie(a), kb = taoTie(b);
+        if (ka !== kb) return ka - kb;   // 救队友的桃排到最后
         const sa = savesLife(a) ? 1 : 0, sb = savesLife(b) ? 1 : 0;
         if (sa !== sb) return sa - sb;   // 能当桃的排后面（最后才弃）
-        return (rank[b.type] ?? 1) - (rank[a.type] ?? 1);
+        const ra = rankOf(a), rb = rankOf(b);
+        if (ra !== rb) return rb - ra;
+        // 同档（多为 0 档的锦囊）：真【桃】再往后挪一格，避免与锦囊并列时
+        // 因为数组顺序被先弃掉
+        const ta = a.type === 'tao' ? 1 : 0, tb = b.type === 'tao' ? 1 : 0;
+        return ta - tb;
       });
       return scored.slice(0, n).map((c) => c.id);
     }

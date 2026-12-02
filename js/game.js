@@ -290,7 +290,18 @@
         //   同阵营优先打残血的那个（更像人）。
         const others = targets.filter((p) => p !== user);
         let pool = others.length ? others : targets;
-        if (this.teamMode) {
+        // ★（AI 优化）顺手牵羊 / 过河拆桥：队友判定区有牌时**优先**帮他拆掉
+        //   乐不思蜀 / 兵粮寸断 / 闪电（这是唯一该对队友用这两张牌的情况）。
+        const isSteal = card.type === 'shunshou' || card.type === 'guohe';
+        const clearMate = (isSteal && this.teamMode)
+          ? pool.find((p) => this.isTeammate(user, p) &&
+            (p.delayed || []).length > 0)
+          : null;
+        if (clearMate) {
+          // 只拆队友判定区那一张，不再走「挑残血敌人」的兜底
+          target = clearMate;
+          pool = [clearMate];
+        } else if (this.teamMode) {
           const foes = pool.filter((p) => !this.isTeammate(user, p));
           if (foes.length) pool = foes;
           else if (this.ai && typeof this.ai.harmfulTrick === 'function' &&
@@ -304,7 +315,7 @@
         }
         pool = pool.slice().sort((a, b) =>
           (a.hp || 0) - (b.hp || 0) || (b.maxHp || 0) - (a.maxHp || 0));
-        target = pool[0] || targets[0];
+        target = target || pool[0] || targets[0];
         await SGS.sleep(60);
       }
       if (!target) return null;
@@ -1220,6 +1231,14 @@
       // ① 丈八蛇矛：两张手牌当【杀】使用（由装备区武器栏点击触发，
       //    不是技能按钮，因此单独走一条分支，不要求 act.card）
       if (act.zhangba) return await this.useZhangbaSha(p, act.cards);
+      // ★ 只带了一张牌（【龙魂】选了 1 张）也归一化成单张转化，走原路径
+      if (!act.card && Array.isArray(act.cards) && act.cards.length === 1) {
+        act = Object.assign({}, act, { card: act.cards[0] });
+      }
+      // ★ 两张同花色转化（【龙魂】）：与单张一样必须先点技能按钮
+      if (act.viaSkill && Array.isArray(act.cards) && act.cards.length > 1) {
+        return await this.usePairConversion(p, act);
+      }
       // ★ 一次性主动技（【涅槃】）：右下技能按钮回传 {type:'skillAction', name, scene}
       if (act.type === 'skillAction') {
         return await this.useSkillAction(p, act.name, act.scene || 'play');
@@ -1688,6 +1707,18 @@
      * @returns {Promise<boolean>} 是否实际回复了体力
      */
     async onEquipmentLost(player, card) {
+      // ★【枭姬】等「失去装备区里的一张牌后」技能：与白银狮子共用这一入口，
+      //   所以「被拆 / 被牵 / 被弃 / 被替换」四条路径都会触发，无需各处埋点。
+      if (player && typeof player.hook === 'function') {
+        try {
+          await player.hook('onEquipLost', this, card);
+        } catch (e) {
+          // 技能异常绝不影响装备 / 伤害结算
+          if (typeof console !== 'undefined' && console.warn) {
+            try { console.warn('[equip] 失去装备钩子异常', e); } catch (e2) { /* 忽略 */ }
+          }
+        }
+      }
       const heal = (SGS.Equipment && card) ? SGS.Equipment.loseHealOf(card) : 0;
       if (!heal) return false;
       if (player.hp >= player.maxHp) {
@@ -1785,6 +1816,207 @@
       }
       return await this.useSha(p, asSha, true, null,
         { consumed: true, equipConvert: true });
+    }
+
+    /**
+     * ★★ 两张同花色转化（【神赵云·龙魂】「至多两张花色相同的牌」）。
+     *   act = { cards:[c1,c2], conversion, scene }（由 ui.confirmSkill 回传）
+     * 规则：
+     *   · 两张必须同花色、都能按 conv 转化，素材可以是手牌或装备区；
+     *   · 两张红色（♥♥ / ♦♦）→ 这张牌的**回复值 / 伤害值 +1**；
+     *   · 两张黑色（♣♣ / ♠♠）→ **弃置当前回合角色一张牌**。
+     *
+     * 两张牌一次性飞入展示区并进弃牌堆（装备区的牌照常结算「失去装备」），
+     * 之后按 conv.to 走既有结算：
+     *   tao → 回复 1(+1) 点；sha → 构造「当作牌」交给 useSha()，
+     *   convertTo='huosha' 走火焰伤害、damageBonus 走 +1。
+     *
+     * opts：
+     *   chosenTarget  已选好的目标（青龙偃月刀追加杀）
+     *   noShaCount    追加杀不占本回合出杀次数
+     * @returns {Promise<boolean>} 是否成功使用
+     */
+    async usePairConversion(p, act, opts) {
+      opts = opts || {};
+      const cards = (act && act.cards) || [];
+      const conv = act && act.conversion;
+      const scene = (act && act.scene) || 'play';
+      if (!p || !conv || cards.length !== 2 || cards[0].id === cards[1].id ||
+          (conv.maxCards || 1) < 2 ||
+          (conv.scenes || ['play']).indexOf(scene) < 0) {
+        return false;
+      }
+      // 使用前的合法性：不通过就一张牌都不消耗
+      if (conv.to === 'tao' && scene !== 'brink' && p.hp >= p.maxHp) {
+        if (SGS.log) SGS.log('体力已满，不能使用【桃】。', 'warn');
+        return false;
+      }
+      if (conv.to === 'sha' && !opts.noShaCount && !p.canPlaySha()) {
+        if (SGS.log) SGS.log('本回合【杀】的使用次数已用完。', 'warn');
+        return false;
+      }
+      const pair = await this.takePairCards(p, cards, conv, scene);
+      if (!pair) return false;
+
+      if (conv.to === 'tao') {
+        await this.noteUsedCard(p, pair.real[0], { asType: 'tao' });
+        this.healPlayer(p, 1 + (pair.red ? 1 : 0));
+        if (SGS.log) {
+          SGS.log(p.name + ' 回复至 ' + p.hp + '/' + p.maxHp + '。', 'heal');
+        }
+        this.ui.render(this);
+        await SGS.sleep(220);
+        return true;
+      }
+
+      if (conv.to === 'sha') {
+        // 「当作牌」只用于选目标 / 防具判定；颜色按素材（两红 / 两黑）
+        const asSha = {
+          id: SGS.uid('longhun'), type: 'sha', name: '杀', category: 'basic',
+          damageType: 'normal', color: pair.red ? 'red' : 'black',
+          suit: pair.suit, rank: '', image: null, equip: null
+        };
+        return await this.useSha(p, asSha, true, opts.chosenTarget || null, {
+          consumed: true,
+          convertTo: conv.asType || null,
+          damageBonus: pair.red ? 1 : 0,
+          noShaCount: !!opts.noShaCount,
+          skillName: pair.skillName
+        });
+      }
+
+      if (SGS.log) SGS.log('这张牌不能在此阶段发动该转化。', 'warn');
+      return false;
+    }
+
+    /**
+     * ★ 校验 + 消耗「两张同花色转化」的素材（【龙魂】使用 / 打出共用）。
+     *   校验：两张都还在原区域（手牌或装备区）、同花色、都符合 conv 的
+     *   转化方向（角色钩子 canUseAsType 复核）；任一项不通过 → 返回 null，
+     *   且**一张牌都不消耗**。
+     *   通过后：两张一起飞入展示区 → 逐张离手进弃牌堆 → 两张黑色时立刻
+     *   弃置当前回合角色一张牌。
+     * @param {object} conv  转化项（scenes / from / to / asType / maxCards）
+     * @param {string} scene 'play' / 'respond' / 'brink' / 'wuxie'
+     * @returns {Promise<?{real:Array, suit:string, red:boolean,
+     *                     asName:string, asType:string, skillName:string}>}
+     */
+    async takePairCards(player, cards, conv, scene) {
+      if (!player || !conv || !Array.isArray(cards) || cards.length !== 2 ||
+          cards[0].id === cards[1].id || (conv.maxCards || 1) < 2 ||
+          (conv.scenes || ['play']).indexOf(scene) < 0) return null;
+      const entries = cards.map((c) => this.conversionCardEntry(player, c.id));
+      if (entries.some((e) => !e)) return null;
+      const real = entries.map((e) => e.card);
+      const suit = real[0].suit;
+      if (!real.every((c) => c.suit === suit) ||
+          !real.every((c) => SGS.Cards.matchesFrom(c, conv.from)) ||
+          !real.every((c) => typeof player.canUseAsType !== 'function' ||
+            player.canUseAsType(c, conv.to))) return null;
+
+      const asType = conv.asType || conv.to;
+      const asName = SGS.Cards.nameOf(asType);
+      const red = !!(SGS.Judge && SGS.Judge.isRed && SGS.Judge.isRed(real[0]));
+      const skillName = conv.skill || SGS.skillNameFor(player, scene) || '技能';
+
+      await this.presentCards(real, player, { dest: 'showcase', asName: asName });
+      for (const c of real) await this.discardConsumed(player, c);
+      this.ui.render(this);
+      if (SGS.log) {
+        SGS.log(player.name + ' 发动【' + skillName + '】，将两张' +
+          (red ? '红' : '黑') + '色牌当【' + asName + '】' +
+          (scene === 'play' ? '使用' : '打出') +
+          (red ? '（此牌回复值 / 伤害值 +1）' : '（弃置当前回合角色一张牌）') + '。', 'sys');
+      }
+      // ★ 两张黑色：立刻弃置当前回合角色一张牌（在后续伤害 / 回复结算之前）
+      if (!red) await this.pairBlackDiscard(player);
+      return {
+        real: real, suit: suit, red: red,
+        asName: asName, asType: asType, skillName: skillName
+      };
+    }
+
+    /**
+     * ★ 两张同花色「打出」（【龙魂】响应【杀】/【万箭齐发】/【南蛮入侵】）：
+     *   消耗两张素材后返回一个**虚拟响应**（不带实体牌），下游不会重复弃牌。
+     *   两张黑牌时，takePairCards 已经结算「弃置当前回合角色一张牌」。
+     * @param {string} [need] 本次索要的牌型；不符直接拒绝
+     */
+    async pairRespond(player, pick, need) {
+      const conv = pick && pick.conversion;
+      if (!conv || (need && conv.to !== need)) return null;
+      const pair = await this.takePairCards(player, pick.cards, conv, 'respond');
+      if (!pair) {
+        if (SGS.log) {
+          SGS.log('【' + (conv.skill || '技能') +
+            '】需要两张花色相同、且都能转化的牌。', 'warn');
+        }
+        return null;
+      }
+      this.playCardVoice(player, pair.real[0], pair.asType);
+      return {
+        card: null, viaSkill: true, virtual: true,
+        sourceName: pair.skillName,
+        virtualText: '发动【' + pair.skillName + '】将两张' +
+          (pair.red ? '红' : '黑') + '色牌当【' + pair.asName + '】打出'
+      };
+    }
+
+    /**
+     * ★ 濒死自救：两张同花色当【桃】（【龙魂】♥♥）—— 回复 1(+1) 点。
+     *   takePairCards 里已经把两张牌离手 / 弃置并结算了黑牌效果。
+     * @returns {Promise<boolean>} 是否成功发动
+     */
+    async pairBrink(target, used) {
+      const conv = used && used.conversion;
+      const pair = await this.takePairCards(target, used && used.cards, conv, 'brink');
+      if (!pair) return false;
+      this.healPlayer(target, 1 + (pair.red ? 1 : 0));
+      if (SGS.log) {
+        SGS.log(target.name + ' 回复至 ' + Math.max(0, target.hp) + '/' +
+          target.maxHp + '。', 'heal');
+      }
+      this.ui.render(this);
+      await SGS.sleep(220);
+      return true;
+    }
+
+    /**
+     * 【龙魂】两张黑色牌的追加效果：弃置**当前回合角色**一张牌。
+     * 由龙魂持有者选择（AI 走 pickDisposables 的自动决策）；
+     * 当前回合角色可能就是他自己。判定区的牌不算「一张牌」。
+     */
+    async pairBlackDiscard(user) {
+      const actor = this.actor || user;
+      if (!actor || actor.dead) return 0;
+      const pool = (SGS.Zones && typeof SGS.Zones.disposable === 'function')
+        ? SGS.Zones.disposable(actor) : [];
+      if (!pool.length) {
+        if (SGS.log) SGS.log('【龙魂】：' + actor.name + ' 没有可弃置的牌。', 'sys');
+        return 0;
+      }
+      const entries = await this.pickDisposables(user, actor, 1, {
+        name: '龙魂', type: 'longhun',
+        hint: '【龙魂】：请弃置当前回合角色 ' + actor.name + ' 的一张牌' +
+          '（手牌 / 装备区）。'
+      });
+      const entry = entries && entries[0];
+      if (!entry) return 0;
+      await this.presentCard(entry.card, actor, {
+        from: 'hero', dest: 'showcase', note: '龙魂弃置'
+      });
+      this.deck.discard(entry.card);
+      if (SGS.log) {
+        SGS.log(user.name + '【龙魂】弃置了 ' + actor.name + ' 的【' +
+          (entry.zone === 'equip' && SGS.Zones.zoneText
+            ? SGS.Zones.zoneText(entry) + '·' : '') + entry.card.name + '】。', 'sys');
+      }
+      this.ui.render(this);
+      await SGS.sleep(200);
+      if (entry.zone === 'equip' && typeof this.onEquipmentLost === 'function') {
+        await this.onEquipmentLost(actor, entry.card);
+      }
+      return 1;
     }
 
     /**
@@ -2025,6 +2257,107 @@
     }
 
     /**
+     * ★「获得某角色区域里的一张牌」（【反馈】等技能共用）。
+     * 选牌面板由 pickDisposables 弹出（手牌 / 装备区；includeDelayed 时才含
+     * 判定区），选中的牌飞向获得者手牌区并加入 hand；装备区的牌照常结算
+     * 「失去装备」。
+     * @returns {Promise<?object>} 被获得的 SGS.Zones 条目（取消时为 null）
+     */
+    async gainCardFrom(user, target, opts) {
+      opts = opts || {};
+      if (!user || !target) return null;
+      const pool = (SGS.Zones && typeof SGS.Zones.disposable === 'function')
+        ? SGS.Zones.disposable(target) : [];
+      if (!pool.length) {
+        if (SGS.log) SGS.log(target.name + ' 没有可获得的牌。', 'warn');
+        return null;
+      }
+      const entries = await this.pickDisposables(user, target, 1, {
+        name: opts.name || '获得牌', type: opts.type || 'gain',
+        includeDelayed: !!opts.includeDelayed,
+        hint: opts.hint || ('【' + (opts.name || '获得牌') + '】：请选择要获得的 ' +
+          target.name + ' 的一张牌。')
+      });
+      const entry = entries && entries[0];
+      if (!entry) return null;
+      await this.presentCard(entry.card, target, {
+        from: 'hero',
+        dest: user.isHuman ? 'hand' : 'ai-hero',
+        toPlayer: user,
+        faceDown: user.isHuman ? false : !entry.faceUp,
+        onArrive: () => {
+          user.hand.push(entry.card);
+          this.ui.render(this);
+        }
+      });
+      if (SGS.log) {
+        SGS.log(user.name + ' 获得 ' + target.name + ' 的【' +
+          SGS.Zones.zoneText(entry) + '·' + entry.card.name + '】，加入手牌。', 'sys');
+      }
+      if (entry.zone === 'equip' && typeof this.onEquipmentLost === 'function') {
+        await this.onEquipmentLost(target, entry.card);
+      }
+      this.ui.render(this);
+      return entry;
+    }
+
+    /**
+     * ★ 把 from 的一张装备牌**置入** target 的装备区（【结姻】）。
+     * 素材来源有两处：
+     *   · from 手里的装备牌（牌不在 target 手里，所以飞牌起点是 from）；
+     *   · ★ from **自己装备区里**的装备牌 —— 置入目标装备区即「失去装备」，
+     *     落地后照常走 onEquipmentLost()（【枭姬】摸两张 / 【白银狮子】回血）。
+     * 与 useEquip() 的区别：牌不在 target 手里，落地后才从 from 原区域移除、
+     * 装到 target 的槽位。同槽旧装备照常飞入展示区 → 弃牌堆，并结算「失去装备」。
+     */
+    async giveEquipTo(from, target, card) {
+      if (!from || !target || !card || !SGS.Equipment) return false;
+      const slot = SGS.Equipment.slotOf(card);
+      if (!slot) return false;
+      // 先判断来源区域（移除之后 Zones 就查不到了）
+      const srcEntry = (SGS.Zones && typeof SGS.Zones.find === 'function')
+        ? SGS.Zones.find(from, card.id) : null;
+      if (!srcEntry) return false;                 // 牌不在自己区域里 → 非法
+      const fromEquip = srcEntry.zone === 'equip';
+      const old = (target.equips && target.equips[slot]) || null;
+      await this.presentCard(card, from, {
+        dest: 'equip', slot: slot, toPlayer: target,
+        onArrive: () => {
+          from.removeCard(card.id);
+          target.equip(card);
+          this.ui.render(this);
+        }
+      });
+      // 假界面 / 无 onArrive 回调时兜底：牌还在原区域就补一次
+      const stillThere = (from.hand || []).some((c) => c.id === card.id) ||
+        (SGS.Equipment.allCards(from) || []).some((c) => c.id === card.id);
+      if (stillThere) {
+        from.removeCard(card.id);
+        target.equip(card);
+      }
+      if (old && old.id !== card.id) {
+        await this.presentCard(old, target, {
+          from: 'equip', slot: slot, dest: 'showcase', note: '替换弃置'
+        });
+        this.deck.discard(old);
+      }
+      if (SGS.log) {
+        SGS.log(from.name + ' 将' + (fromEquip ? '装备区里的' : '手牌中的') +
+          '【' + card.name + '】置入 ' + target.name + ' 的装备区' +
+          (old ? '，替换下的【' + old.name + '】进入弃牌堆' : '') + '。',
+          'equip');
+      }
+      this.ui.render(this);
+      await SGS.sleep(200);
+      if (old && old.id !== card.id) await this.onEquipmentLost(target, old);
+      // ★ 素材来自自己装备区 = 自己失去装备区里的一张牌（【枭姬】/【白银狮子】）
+      if (fromEquip && typeof this.onEquipmentLost === 'function') {
+        await this.onEquipmentLost(from, card);
+      }
+      return true;
+    }
+
+    /**
      * ★ 找一条「把这张牌当【杀】使用/打出」的明确转化规则。
      *   只认 conversions 里 to==='sha' 的条目（龙魂 ♦→火杀、龙胆 闪→杀），
      *   刻意不认渐营那种 to==='basic' 的「六选一」，因为它需要另一套选牌 UI，
@@ -2130,6 +2463,13 @@
           skillNoShaCount: true
         });
         if (!pick) return false;
+        // ★ 两张同花色（【龙魂】♦♦）：追加的这张杀照样吃到「伤害 +1」
+        if (typeof pick === 'object' && Array.isArray(pick.cards) &&
+            pick.cards.length > 1) {
+          return await this.usePairConversion(attacker,
+            { cards: pick.cards, conversion: pick.conversion, scene: 'play' },
+            { chosenTarget: target, noShaCount: true });
+        }
         if (typeof pick === 'object' && pick.card) {
           // 技能按钮路径：confirmSkill 回传 {card, viaSkill, conversion, scene}
           // ★ 按 conversion.to 复核：渐营 to='basic' 用 canUseAsType(c,'basic')，
@@ -2294,7 +2634,10 @@
 
       // ★【酒】加成：只作用于「本回合下一张【杀】」，不论命中与否都立即消耗。
       //   濒死用酒自救不经过这里，因此不会被误当作伤害加成。
-      const dmg = attacker.jiuBuff ? 2 : 1;
+      // ★ opts.damageBonus：【龙魂】两张红色牌转化出的【杀】伤害 +1（一次性，
+      //   与【酒】可叠加）。
+      const jiuBonus = attacker.jiuBuff ? 1 : 0;
+      const dmg = 1 + jiuBonus + (opts.damageBonus || 0);
       attacker.jiuBuff = false;
       const baseType = convertTo
         ? SGS.Cards.damageTypeOf({ type: convertTo })
@@ -2343,7 +2686,14 @@
           ? attacker.name + ' 发动【' + (opts.skillName || SGS.skillNameFor(attacker, 'play')) +
             '】，将【' + card.name + '】当【' + convertedName + '】对 ' + target.name + ' 使用'
           : attacker.name + ' 对 ' + target.name + ' 使用【' + displayName + '】';
-      if (SGS.log) SGS.log(actionText + (dmg > 1 ? '（【酒】效果，伤害 +1）' : '') +
+      const bonusText = [
+        jiuBonus ? '【酒】效果，伤害 +1' : '',
+        (opts.damageBonus || 0)
+          ? '【' + (opts.skillName || SGS.skillNameFor(attacker, 'play') || '技能') +
+            '】伤害 +' + opts.damageBonus
+          : ''
+      ].filter(Boolean).join('，');
+      if (SGS.log) SGS.log(actionText + (bonusText ? '（' + bonusText + '）' : '') +
         (dmgType === 'normal' ? '' : '（' + dmgName + '伤害）') +
         (armorNegated ? '（【青釭剑】无视防具）' : '') + '。', 'sha');
       this.ui.render(this);
@@ -2722,6 +3072,16 @@
       if (choice.viaSkill) {
         // 技能按钮 / AI 回传的转化对象：{ card, viaSkill:true, conversion, scene:'wuxie' }
         const conv = choice.conversion;
+        // ★ 两张同花色（【龙魂】♠♠）：一次性消耗两张，返回带 cards 的响应，
+        //   由 askWuXie() 跳过「再展示 / 再弃置」（素材已在 takePairCards 处理）。
+        if (Array.isArray(choice.cards) && choice.cards.length > 1) {
+          const pair = await this.takePairCards(player, choice.cards, conv, 'wuxie');
+          if (!pair) return null;
+          return {
+            player: player, card: null, cards: pair.real, pair: pair,
+            asName: '无懈可击', skillName: pair.skillName
+          };
+        }
         card = choice.card;
         if (!card || !conv ||
             (conv.scenes || []).indexOf('wuxie') < 0 ||
@@ -2776,25 +3136,36 @@
         if (!used) break;
         // ★ 使用（或转化使用）【无懈可击】的牌语音。与角色技能语音是两条
         //   独立链路：看破/龙魂播技能音，这里播牌音，不是重复触发。
-        this.playCardVoice(used.player, used.card, 'wuxiekeji');
-        // ★ 展示区小字：转化出的【无懈可击】只留一个「当作【无懈可击】」，
-        //   真牌仍标「无懈可击」；不再同时叠两个 .as-label 造成重叠。
-        await this.presentCard(used.card, used.player, {
-          dest: 'showcase',
-          note: used.asName ? null : '无懈可击',
-          asName: used.asName || null
-        });
-        await this.discardConsumed(used.player, used.card);
-        // ★【涯角】：回合外使用【无懈可击】（真牌或转化）也要触发。
-        //   无懈链是「使用」而不是「打出」。
-        await this.noteCardPlayed(used.player, used.card, 'use');
+        this.playCardVoice(used.player, (used.cards && used.cards[0]) || used.card,
+          'wuxiekeji');
+        if (used.cards && used.cards.length > 1) {
+          // ★ 两张同花色（【龙魂】♠♠）：素材已在 takePairCards 里一并
+          //   飞入展示区 / 离手 / 弃置，这里不能再 present + discard 一遍。
+          //   文案（含技能名）统一由下面的 head 输出。
+          this.ui.render(this);
+        } else {
+          // ★ 展示区小字：转化出的【无懈可击】只留一个「当作【无懈可击】」，
+          //   真牌仍标「无懈可击」；不再同时叠两个 .as-label 造成重叠。
+          await this.presentCard(used.card, used.player, {
+            dest: 'showcase',
+            note: used.asName ? null : '无懈可击',
+            asName: used.asName || null
+          });
+          await this.discardConsumed(used.player, used.card);
+          // ★【涯角】：回合外使用【无懈可击】（真牌或转化）也要触发。
+          //   无懈链是「使用」而不是「打出」。
+          await this.noteCardPlayed(used.player, used.card, 'use');
+        }
         negated = !negated;
         start = used.player;   // 无懈打无懈：从刚使用无懈的人起重新问一圈
         lastWuXie = used.player;
         if (SGS.log) {
+          const srcName = (used.cards && used.cards.length > 1)
+            ? '两张' + (used.cards[0] && used.cards[0].suit || '') + '牌'
+            : '【' + (used.card && used.card.name) + '】';
           const head = used.skillName
-            ? used.player.name + ' 发动【' + used.skillName + '】，将【' +
-              used.card.name + '】当【无懈可击】使用'
+            ? used.player.name + ' 发动【' + used.skillName + '】，将' +
+              srcName + '当【无懈可击】使用'
             : used.player.name + ' 使用【无懈可击】';
           SGS.log(head +
             (negated ? '，抵消了对 ' + target.name + ' 的效果' : '，抵消了上一张【无懈可击】') +
@@ -2952,6 +3323,11 @@
         //   玩家点武器栏选了两张手牌 → 在这里移手 / 弃置并返回虚拟响应。
         if (res.zhangba && need === 'sha') {
           return await this.zhangbaRespond(target, res.cards);
+        }
+        // ★ 两张同花色（【龙魂】）：素材已在 takePairCards 里飞牌 / 离手 /
+        //   弃置，这里只返回虚拟响应，下游不会再弃一次牌。
+        if (Array.isArray(res.cards) && res.cards.length > 1) {
+          return await this.pairRespond(target, res, need);
         }
         return res.card
           ? {
@@ -3206,6 +3582,11 @@
         // 一次性主动技：发动后体力通常已回到 3，循环条件自然结束。
         if (used.type === 'skillAction') {
           await this.useSkillAction(target, used.name, used.scene || 'brink');
+          continue;
+        }
+        // ★ 两张同花色当【桃】（【龙魂】♥♥）：回复 2 点（两张红牌 +1）
+        if (used.viaSkill && Array.isArray(used.cards) && used.cards.length > 1) {
+          if (!await this.pairBrink(target, used)) break;
           continue;
         }
 

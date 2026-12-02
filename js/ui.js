@@ -857,30 +857,37 @@
       const sk = $('opt-skill-auto');
       if (sk && sk.addEventListener) {
         sk.addEventListener('change', () => {
-          const name = this._autoSkillName;
-          if (!name || !SGS.Options) return;
+          // ★ 一个角色可能有多个「可以」技能（司马懿 反馈 / 鬼才）：
+          //   勾选框一次同步全部，避免只放开一个、另一个仍然反复打断。
+          const names = (this._autoSkillNames && this._autoSkillNames.length)
+            ? this._autoSkillNames
+            : (this._autoSkillName ? [this._autoSkillName] : []);
+          if (!names.length || !SGS.Options) return;
           if (!SGS.Options.skillAuto) SGS.Options.skillAuto = {};
-          SGS.Options.skillAuto[name] = !!sk.checked;
+          names.forEach((n) => { SGS.Options.skillAuto[n] = !!sk.checked; });
         });
       }
     }
 
-    /** 当前真人角色是否带「自动摸牌」类技能 → 返回技能名（无则空串） */
-    autoSkillNameOf(player) {
+    /**
+     * 当前真人角色所有「触发时可以自动发动」的技能名（按展示顺序）。
+     * 一个角色可能有多个（司马懿 反馈 / 鬼才），顶栏勾选框一次同步全部。
+     */
+    autoSkillNamesOf(player) {
       const titles = String((player && player.skill && player.skill.titles) || '');
-      if (titles.indexOf('伤逝') >= 0) return '伤逝';
-      if (titles.indexOf('渐营') >= 0) return '渐营';
-      // ★【称象】的「自动」含义不是摸牌，而是「到点直接发动、不询问」，
-      //   默认不勾（见 SGS.SKILL_AUTO_DEFAULT_OFF）。
-      if (titles.indexOf('称象') >= 0) return '称象';
-      // ★【涯角】同理：默认每次询问是否发动，勾上后不再打断响应流程。
-      if (titles.indexOf('涯角') >= 0) return '涯角';
-      // ★【利驭】：拿到装备牌会让对手指定一个人来跟自己【决斗】，
-      //   未必划算 —— 默认每次询问，勾上后自动发动。
-      if (titles.indexOf('利驭') >= 0) return '利驭';
-      // ★【闭月】：结束阶段摸牌，默认自动（只是摸牌，不会吃亏）。
-      if (titles.indexOf('闭月') >= 0) return '闭月';
-      return '';
+      const all = [
+        // 伤逝 / 渐营 / 闭月：到点自动摸牌，勾选语义是「自动摸牌」
+        '伤逝', '渐营', '闭月',
+        // 称象 / 涯角 / 利驭 / 反馈 / 鬼才：默认不勾（到点询问是否发动）
+        '称象', '涯角', '利驭', '反馈', '鬼才'
+      ];
+      return all.filter((n) => titles.indexOf(n) >= 0);
+    }
+
+    /** 当前真人角色是否带「自动摸牌」类技能 → 返回首个技能名（无则空串） */
+    autoSkillNameOf(player) {
+      const names = this.autoSkillNamesOf(player);
+      return names.length ? names[0] : '';
     }
 
     /**
@@ -893,16 +900,18 @@
      */
     syncOptions(game) {
       const human = game && game.human;
-      const name = this.autoSkillNameOf(human);
+      const names = this.autoSkillNamesOf(human);
+      const name = names.length ? names[0] : '';
       // ★ AI 托管只给单机：主机（_netHost）/ 客机（_netView）一律隐藏。
       //   联机是两台机器各操作各的角色，本地 AI 替真人打完会让对手干等。
       const netPlay = !!(this._netHost || this._netView);
-      const sig = [netPlay, name,
+      const sig = [netPlay, names.join('+'),
         !!(SGS.Options && SGS.Options.autoTakeover),
-        name ? SGS.skillAutoEnabled(name) : ''].join('|');
+        names.length ? names.every((n) => SGS.skillAutoEnabled(n)) : ''].join('|');
       if (sig === this._optSig) return;
       this._optSig = sig;
       this._autoSkillName = name;
+      this._autoSkillNames = names.slice();
 
       const takeoverWrap = $('opt-takeover-wrap');
       if (takeoverWrap && takeoverWrap.classList) {
@@ -915,17 +924,21 @@
         skillWrap.classList.toggle('hidden', !name);
       }
       if (name) {
-        // 伤逝 / 渐营的效果是「自动摸牌」，称象是「到点自动发动」——
+        // 伤逝 / 渐营 / 闭月的效果是「自动摸牌」，其余是「到点自动发动」——
         // 标签按技能区分，玩家一眼能看出勾了会怎样。
         const isDraw = name === '伤逝' || name === '渐营' || name === '闭月';
+        const label = names.join(' / ');
         if (skillLabel) {
-          skillLabel.textContent = name + (isDraw ? '自动摸牌' : '自动发动');
+          skillLabel.textContent = label + (isDraw ? '自动摸牌' : '自动发动');
         }
         if (skillWrap && skillWrap.setAttribute) {
           skillWrap.setAttribute('title', '勾选：达成条件时自动' +
-            (isDraw ? '摸牌' : '发动') + '；取消：询问是否发动【' + name + '】');
+            (isDraw ? '摸牌' : '发动') + '；取消：询问是否发动【' + label + '】');
         }
-        if (skillBox) skillBox.checked = SGS.skillAutoEnabled(name);
+        if (skillBox) {
+          // ★ 多个技能共用一格勾选框：全部开启才算「已勾」
+          skillBox.checked = names.every((n) => SGS.skillAutoEnabled(n));
+        }
       }
     }
 
@@ -1076,8 +1089,8 @@
         ? document.querySelector('.start-sub') : null;
       if (subEl) {
         subEl.textContent = this._pickMode === '2v2'
-          ? '其余三名角色由 AI 或联机队友执掌 \u00A0·\u00A0 一四号位 VS 二三号位'
-          : '另一位武将由 AI 或联机对手执掌 \u00A0·\u00A0 体力先归零的一方落败';
+          ? '其余三名角色由 AI 或联机队友执掌 \u00A0·\u00A0 四人双阵营·协同作战'
+          : '另一位武将由 AI 或联机对手执掌 \u00A0·\u00A0 先阵亡的一方落败';
       }
       this._pickChars = Object.keys(SGS.Characters)
         .map((k) => SGS.Characters[k]);
@@ -1374,9 +1387,20 @@
       return !!(this._netHost || this._netView);
     }
 
-    /** 各类交互的秒数：出牌阶段 15s（每用一张牌 / 一个技能都会重开一轮），其余 8s */
+    /**
+     * 各类交互的秒数：
+     *   · play     出牌阶段 15s（每用一张牌 / 一个技能都会重开一轮）
+     *   · discard  弃牌阶段 12s（要一张张权衡留哪张，8s 太赶）
+     *   · pick / trick / choice / optional
+     *              技能发动过程中的选牌 / 二选一 12s
+     *              （三陈弃牌、称象选牌、顺手牵羊选牌、仁心是否发动…）
+     *   · 其余（响应闪杀 / 濒死求桃 / 无懈 / 选目标）保持 8s
+     */
     askSecondsFor(mode) {
-      return mode === 'play' ? 15 : 8;
+      if (mode === 'play') return 15;
+      if (mode === 'discard' || mode === 'pick' || mode === 'trick' ||
+          mode === 'choice' || mode === 'optional') return 12;
+      return 8;
     }
 
     /**
@@ -2289,10 +2313,13 @@
         mine.innerHTML = SGS.EQUIP_SLOTS.map((s) => {
           const c = me.equips && me.equips[s.key];
           const inPick = pickEquip && !!c && equipSelected.indexOf(c.id) >= 0;
-          const skillConv = skillEquip && c
+          const skillConv = skillEquip && c &&
+            (!pd.conversion || (pd.conversion.maxCards || 1) <= 1 ||
+             SGS.Cards.matchesFrom(c, pd.conversion.from))
             ? findConversion(me, c, pd.scene, pd.respondNeed, pd.skillName) : null;
-          const skillPicked = !!skillEquip && !!c && !!pd.card &&
-            pd.card.id === c.id;
+          const skillPicked = !!skillEquip && !!c &&
+            ((Array.isArray(pd.cards) && pd.cards.some((x) => x.id === c.id)) ||
+             (!!pd.card && pd.card.id === c.id));
           const canClick = s.key === 'weapon' && zhangbaReady &&
             c && SGS.Equipment.weaponFlag(me, 'zhangba');
           return '<div class="equip-slot' + (c ? ' equipped' : '') +
@@ -2929,7 +2956,7 @@
         selected: selected.indexOf(c.id) >= 0,
         justPicked: c.id === justPicked,
         dim: baseDim ||
-          (skillMode && !findConversion(pd.player, c, pd.scene, pd.respondNeed, pd.skillName)) ||
+          (skillMode && !this.skillCardUsable(pd, c)) ||
           (respondMode && !SGS.Cards.matchesRespond(c, respondNeed)) ||
           (pickMode && pd.pickFilter && !pd.pickFilter(c)) ||
           (brinkMode && !(pd.saves || []).some((s) => s.id === c.id)) ||
@@ -2968,6 +2995,9 @@
 
       // 顶栏开关显隐（角色确定 / 联机视角变化后才会真正改 DOM）
       this.syncOptions(game);
+      // ★ 五谷丰登面板的层级仲裁：本机正在处理别的交互时先收起面板，
+      //   否则它（z-index 16）会盖住目标牌区面板（z-index 15），全部点不动。
+      this.syncWuguLayer();
     }
 
     /* ---------------- 中央展示区（最多 5 张，死亡弃置不受上限） ---------------- */
@@ -4214,15 +4244,20 @@
 
       } else if (pd.mode === 'skill') {
         const conv = pd.conversion;
+        const picked = Array.isArray(pd.cards) ? pd.cards.length
+          : (pd.card ? 1 : 0);
         // ★ 转化的【杀】同样受出杀次数限制、【桃】满血不可用：
         //   与出牌阶段【使用】按钮共用同一套判断，避免「点进去确认时才被拒」。
         //   响应 / 无懈场景打出的【杀】不算「使用」，不受次数限制。
-        const usable = conversionUsable(pd.player, conv, pd.scene, !!pd.noShaCount);
+        const usable = picked > 0 &&
+          conversionUsable(pd.player, conv, pd.scene, !!pd.noShaCount);
         // 确认发动与「使用【杀】」同处手牌上方操作区；右下仍完整展示
         // 全部技能，但这次转化进行中不能中途改发动，统一灰色占位。
+        // ★ 两张同花色转化时按钮标出张数，避免「选了 2 张却没确认感」。
         const list = [
           {
-            label: pd.skillName || skillButtonName(pd.skill, pd.scene),
+            label: (pd.skillName || skillButtonName(pd.skill, pd.scene)) +
+              (picked > 1 ? '（' + picked + '张）' : ''),
             cls: 'primary',
             disabled: !usable,
             onClick: () => this.confirmSkill()
@@ -4369,6 +4404,7 @@
       pd.mode = 'skill';
       pd.selected = null;
       pd.card = null;
+      pd.cards = [];
       pd.conversion = null;
 
       // 可转化的牌在技能选牌模式下会高亮、其余置灰；引导里列出全部方向，
@@ -4382,7 +4418,11 @@
       //   全部方向都标了 handOnly（如【破竹】）→ 只说「一张手牌」；
       //   其余技能描述写「一张牌」→ 手牌 + 装备区都能选，明确写出来。
       const handOnly = dirs.length > 0 && dirs.every((c) => c.handOnly);
-      const srcText = handOnly ? '一张手牌' : '一张牌（手牌或装备区）';
+      // ★ 至多两张同花色（【龙魂】）：文案写「同花色的 1~2 张牌」
+      const multi = dirs.some((c) => (c.maxCards || 1) > 1);
+      const srcText = handOnly
+        ? (multi ? '至多两张同花色的手牌' : '一张手牌')
+        : (multi ? '至多两张同花色的牌（手牌或装备区）' : '一张牌（手牌或装备区）');
       this.setHint('点选' + srcText + '发动「' + btnName + '」' +
         (dirText ? '（' + dirText + '）' : '') +
         '，再点上方操作区的「' + btnName + '」确认。');
@@ -4390,22 +4430,104 @@
       this.render(pd.game);
     }
 
+    /**
+     * ★ 技能选牌模式下点一张牌（手牌 / 装备区共用同一套规则）。
+     *   · 缺省 maxCards=1：老行为 —— 点一张选中，再点同一张取消。
+     *   · maxCards>1（【龙魂】「至多两张花色相同」）：
+     *       点已选的牌 → 取消它；
+     *       还没选 → 选中这张；
+     *       花色不同 → 整批换成这张重新开始；
+     *       已满额 → 拒绝（由调用方提示）。
+     * @returns {'ok'|'full'}
+     */
+    skillPickCard(pd, card, conv) {
+      const max = (conv && conv.maxCards) || 1;
+      if (max <= 1) {
+        const same = !!(pd.card && pd.card.id === card.id);
+        pd.card = same ? null : card;
+        pd.conversion = same ? null : conv;
+        pd.cards = pd.card ? [pd.card] : [];
+        pd.selected = pd.card ? card.id : null;
+        return 'ok';
+      }
+      const arr = Array.isArray(pd.cards) ? pd.cards.slice() : [];
+      const i = arr.findIndex((c) => c.id === card.id);
+      if (i >= 0) {
+        arr.splice(i, 1);
+      } else if (!arr.length) {
+        arr.push(card);
+      } else if (pd.conversion &&
+                 !SGS.Cards.matchesFrom(card, pd.conversion.from)) {
+        // 花色不同：直接换成这一张（比报错更顺手，等于重新开始选）
+        arr.length = 0;
+        arr.push(card);
+      } else if (arr.length >= max) {
+        return 'full';
+      } else {
+        arr.push(card);
+      }
+      pd.cards = arr;
+      pd.card = arr[0] || null;
+      pd.conversion = arr.length ? (conv || pd.conversion) : null;
+      pd.selected = arr.map((c) => c.id);
+      return 'ok';
+    }
+
+    /** 技能选牌模式下的引导文案（含「还可以再选一张」的提示） */
+    skillPickHint(pd, btnName) {
+      const name = btnName ||
+        SGS.skillNameFor(pd.player, pd.scene) ||
+        (pd.skill && pd.skill.name) || '';
+      const cards = Array.isArray(pd.cards) ? pd.cards : [];
+      const max = (pd.conversion && pd.conversion.maxCards) || 1;
+      if (!cards.length) {
+        return '点选牌发动【' + name + '】，再点上方操作区的【' + name + '】确认。';
+      }
+      const suitName = { '\u2665': '♥', '\u2666': '♦',
+        '\u2663': '♣', '\u2660': '♠' }[cards[0].suit] || '';
+      if (max > 1 && cards.length < max) {
+        return '已选 ' + cards.length + ' 张（' + suitName +
+          '），可再点一张同花色的牌，或点【' + name + '】确认发动。';
+      }
+      return '已选 ' + cards.length + ' 张，点上方操作区的【' + name + '】确认发动。';
+    }
+
+    /** 技能选牌模式下这张牌此刻能否点（多选时只放行同花色 / 已选的牌） */
+    skillCardUsable(pd, card) {
+      const conv = findConversion(pd.player, card, pd.scene, pd.respondNeed, pd.skillName);
+      if (!conv) return false;
+      const chosen = pd.conversion;
+      const cards = Array.isArray(pd.cards) ? pd.cards : [];
+      if (chosen && (chosen.maxCards || 1) > 1 && cards.length) {
+        if (cards.length >= chosen.maxCards &&
+            !cards.some((c) => c.id === card.id)) return false;
+        return SGS.Cards.matchesFrom(card, chosen.from);
+      }
+      return true;
+    }
+
     /** ③ 确认发动：按场景回传给主循环 */
     confirmSkill() {
       const pd = this.pending;
-      if (!pd || !pd.conversion || !pd.card) return;
+      if (!pd || !pd.conversion || !(pd.card || (pd.cards && pd.cards.length))) return;
       // ★ 与按钮置灰同一套口径再复核一次（出杀次数 / 满血桃）
       if (!conversionUsable(pd.player, pd.conversion, pd.scene, !!pd.noShaCount)) {
         this.log('这张牌当前不能发动该转化。', 'warn');
         this.refreshActions();
         return;
       }
-      const payload = {
-        card: pd.card,
-        viaSkill: true,
-        conversion: pd.conversion,
-        scene: pd.scene
-      };
+      const cards = Array.isArray(pd.cards) ? pd.cards.slice() : [];
+      // ★ 两张同花色（【龙魂】）：牌面全部带回去，由 Game.usePairConversion
+      //   统一离手 / 结算；单张仍走老的 { card } 约定，其余场景零影响。
+      const payload = cards.length > 1
+        ? {
+          cards: cards, viaSkill: true,
+          conversion: pd.conversion, scene: pd.scene
+        }
+        : {
+          card: pd.card || cards[0], viaSkill: true,
+          conversion: pd.conversion, scene: pd.scene
+        };
       this.finish(pd.scene === 'play' ? Object.assign({ type: 'use' }, payload) : payload);
     }
 
@@ -4417,6 +4539,7 @@
       pd.selected = pd.prevSelected;
       pd.conversion = null;
       pd.card = null;
+      pd.cards = [];
       let hint;
       if (pd.mode === 'respond') {
         hint = respondHint(pd.player, pd.respondNeed, pd.respondReason, pd.selected);
@@ -4461,11 +4584,12 @@
           this.log('这张装备牌不能用于当前转化。', 'warn');
           return;
         }
-        if (pd.card && pd.card.id === card.id) {
-          pd.card = null; pd.conversion = null;
-        } else {
-          pd.card = card; pd.conversion = conv; pd.justPicked = card.id;
+        if (this.skillPickCard(pd, card, conv) === 'full') {
+          this.log('最多只能选 ' + conv.maxCards + ' 张同花色的牌。', 'warn');
+          return;
         }
+        pd.justPicked = card.id;
+        this.setHint(this.skillPickHint(pd));
         this.refreshActions();
         this.render(pd.game);
         return;
@@ -4615,11 +4739,12 @@
             '】在当前场景的转化。', 'warn');
           return;
         }
-        pd.card = card;
-        pd.conversion = conv;
-        pd.selected = card.id;
-        this.setHint('已选【' + card.name + '】，点上方操作区的【' +
-          (SGS.skillNameFor(pd.player, pd.scene) || pd.skill.name) + '】确认发动。');
+        // ★ 至多两张同花色（【龙魂】）：多选由 skillPickCard 统一处理
+        if (this.skillPickCard(pd, card, conv) === 'full') {
+          this.log('最多只能选 ' + conv.maxCards + ' 张同花色的牌。', 'warn');
+          return;
+        }
+        this.setHint(this.skillPickHint(pd));
         this.render(pd.game);
         this.refreshActions();
 
@@ -4815,6 +4940,8 @@
       }
       // ★ 五谷丰登面板从亮牌起一直保留到全部分配结束，不在单次选牌后关闭
       if (pd.mode === 'chainTargets') this.closeChainHint();
+      // ★ 这一问答完了：如果五谷面板是被它挡下去的，这时该重新亮出来
+      this.syncWuguLayer();
       this.refreshActions(); // 无 pending 时显示「等待中…」
       pd.resolve(value);
     }
@@ -5395,6 +5522,30 @@
     }
 
     /**
+     * ★ 五谷丰登面板的「层级仲裁」。
+     *
+     * 五谷结算期间面板（z-index 16）一直亮着，但结算中还会插入别的交互：
+     * 典型的例子是【龙魂】两张黑桃当【无懈可击】→ 追加「弃置当前回合角色
+     * 一张牌」，走的是目标牌区面板（z-index 15）。两个面板位置几乎重合，
+     * 五谷面板压在上面后：牌区面板点不到、五谷面板本身又是 .waiting
+     * 不可点 —— 哪里都点不动的「卡死」观感。
+     *
+     * 规则：本机只要有**别的** pending（选牌 / 目标牌区 / 亮牌 / 选项…），
+     * 就把五谷面板收起（session 保留，数据不丢）；轮到自己选五谷牌
+     * （mode==='wugu'）或没有 pending 时再亮出来。
+     * ★【无懈可击】例外：面板保持可见（压暗 + 提示），因为无懈按钮在
+     *   操作区，位置在面板下边缘之外，两层可以共存。
+     */
+    syncWuguLayer() {
+      if (!this.wuguSession) return;
+      const panel = $('wugu-panel');
+      if (!panel || !panel.classList) return;
+      const pd = this.pending;
+      const keep = !pd || pd.mode === 'wugu' || pd.mode === 'wuxie';
+      panel.classList.toggle('hidden', !keep);
+    }
+
+    /**
      * ★ 五谷丰登：把「轮到 xx 选牌」写进面板内下方状态条。
      *   由规则层在【每个目标的无懈可击询问之前】调用一次并只重绘面板，
      *   不重建 session、不碰 pending、不改全局 #hint（那条会被面板挡住）。
@@ -5478,7 +5629,8 @@
             '</div>'
           : '') +
         turn;
-      panel.classList.remove('hidden');
+      // ★ 是否真正显示交给 syncWuguLayer 统一判断（别的交互面板优先）
+      this.syncWuguLayer();
     }
 
     /** 点五谷丰登面板里的牌：已拿走的牌不可再选 */
@@ -5885,6 +6037,9 @@
               all = all.filter((e) => e.zone === 'equip' &&
                 (e.zoneKey === 'horsePlus' || e.zoneKey === 'horseMinus'));
             }
+            // ★【顺手牵羊】/【过河拆桥】按「对谁用」收窄素材：
+            //   队友只拆判定区，敌人只拿手牌 / 装备区（AI 优化，真人不受限）
+            all = this.trickZoneFilter(all, cur.player, cur.target, cur.trickCard, cur.game);
             // ★【顺手牵羊】+【张春华】/【沮授】：对面装备区有【诸葛连弩】就先牵它
             //   （连弩对这两个角色是质变，也顺手拆掉对手的多刀）。
             all = this.preferTrickEntries(all, user, cur.trickCard);
@@ -5906,6 +6061,29 @@
           });
         }
       });
+    }
+
+    /**
+     * ★【顺手牵羊】/【过河拆桥】的素材范围（**AI / 自动演示**口径）：
+     *   · 目标是队友 → 只拿判定区的牌（乐不思蜀 / 兵粮寸断 / 闪电），
+     *     即「帮队友解控」；队友没有判定牌时本来就不该成为目标。
+     *   · 目标是敌人（含 1v1 的唯一对手）→ 只拿手牌 / 装备区，
+     *     绝不替对手拆掉他自己判定区里的负面牌（那等于帮他解控）。
+     * 真人操作不受此限制：目标牌区面板仍然三个区域都能点。
+     */
+    trickZoneFilter(entries, user, target, trickCard, game) {
+      const list = entries || [];
+      const t = trickCard && trickCard.type;
+      if (t !== 'shunshou' && t !== 'guohe') return list;
+      const g = game || this.game;
+      const ally = !!(g && g.teamMode && typeof g.isTeammate === 'function' &&
+        g.isTeammate(user, target));
+      if (ally) {
+        const delayed = list.filter((e) => e.zone === 'delayed');
+        return delayed.length ? delayed : list;
+      }
+      const solid = list.filter((e) => e.zone !== 'delayed');
+      return solid.length ? solid : list;
     }
 
     /**

@@ -1,0 +1,280 @@
+/**
+ * characters/sunshangxiang.js
+ * 【吴】孙尚香 —— 体力 3，女，称号「弓腰姬」，双技能「枭姬 / 结姻」。
+ *
+ * 技能契约（角色文件内聚实现，主循环 / UI / AI 只认统一钩子）：
+ *   枭姬（「可以」类锁定触发，纯收益 → 默认自动发动）
+ *     · onEquipLost(player, game, card)：自己**失去装备区里的一张牌**后摸两张。
+ *       由 Game.onEquipmentLost() 统一触发 —— 被拆 / 被牵 / 被弃 / 被同槽
+ *       新装备替换，四条路径全部覆盖（与【白银狮子】同一入口）。
+ *
+ *   结姻（出牌阶段限一次的主动技）
+ *     · 选一名男性角色 → 弃置一张手牌，或把自己的一张装备牌**置入其
+ *       装备区** → 然后「体力值较高者摸一张，较低者回复 1 点」。
+ *     · ★ 装备牌 = 手牌里的装备牌 + 自己**装备区里的装备牌**（不含判定区）。
+ *       从装备区置入目标装备区等于「自己失去装备区里的一张牌」，照常走
+ *       Game.onEquipmentLost()：【枭姬】摸两张、【白银狮子】回复 1 点。
+ *     · ★ 体力值相同时**都不结算**：无人摸牌、也无人回复（代价照付）。
+ *     · 限一次由 player.jieyinUsed 管（成功发动才置位，取消不消耗）。
+ *
+ * 立绘 assets/characters/WU-SunShangXiang.webp；语音 WU-SunShangXiang_*.webm。
+ */
+(function (global) {
+  const SGS = global.SGS || (global.SGS = {});
+
+  const Characters = SGS.Characters || (SGS.Characters = {});
+
+  /** —— 角色数据 —— */
+  const data = {
+    id: 'sunshangxiang',
+    name: '孙尚香',
+    displayName: '孙尚香',
+    title: '弓腰姬',
+    faction: '吴',
+    image: 'SunShangXiang.webp',   // → WU-SunShangXiang.webp
+    maxHp: 3,
+    avatar: '孙',
+    gender: 'female'
+  };
+
+  /** 存活男性角色（结姻的目标池，不含自己） */
+  function aliveMales(game, player) {
+    return (game && game.players || []).filter((p) =>
+      p && !p.dead && p !== player && p.gender === 'male');
+  }
+
+  /**
+   * 【结姻】可用的装备牌素材：**手牌里的装备牌 + 自己装备区里的装备牌**。
+   * 判定区是延时锦囊，永远不算装备牌，不在候选里。
+   * @returns {Array<{card: object, zone: 'hand'|'equip'}>}
+   */
+  function equipSources(player) {
+    const out = [];
+    (player && player.hand || []).forEach((c) => {
+      if (c && SGS.Cards && SGS.Cards.isEquip(c.type)) out.push({ card: c, zone: 'hand' });
+    });
+    if (player && SGS.Equipment && typeof SGS.Equipment.allCards === 'function') {
+      SGS.Equipment.allCards(player).forEach((c) => {
+        if (c) out.push({ card: c, zone: 'equip' });
+      });
+    }
+    return out;
+  }
+
+  /**
+   * 让玩家点选一张手牌（可加过滤）。
+   * 没有 UI 能力时（假界面 / 测试桩）退化为取最后一张符合的牌。
+   */
+  async function pickHandCard(game, player, filter, opts) {
+    const list = (player.hand || []).filter((c) => !filter || filter(c));
+    if (!list.length) return null;
+    if (SGS.isDecider(player) && game.ui &&
+        typeof game.ui.waitPick === 'function') {
+      const id = await game.ui.waitPick(player, game, Object.assign({
+        need: 1,
+        filter: filter || null,
+        confirmLabel: '确认', cancelLabel: '取消'
+      }, opts || {}));
+      if (!id) return null;
+      return list.find((c) => c.id === id) || null;
+    }
+    return list[list.length - 1];
+  }
+
+  /**
+   * 【结姻】以「置入装备区」支付时选哪一张装备牌：
+   * 手牌里的装备牌与**自己装备区**里的装备牌都可以点（allowEquip）。
+   * 取消 / 没有候选 → null（代价不付，技能作废）。
+   */
+  async function pickEquipForJieyin(game, player, target) {
+    const pool = equipSources(player);
+    if (!pool.length) return null;
+    if (SGS.isDecider(player) && game.ui &&
+        typeof game.ui.waitPick === 'function') {
+      const id = await game.ui.waitPick(player, game, {
+        need: 1,
+        allowEquip: true,       // 左侧自己装备区的牌也能点选
+        filter: (c) => !!c && SGS.Cards.isEquip(c.type),
+        confirmLabel: '置入装备区',
+        cancelLabel: '取消',
+        hint: '【结姻】：请点选一张装备牌（手牌，或自己装备区），置入 ' +
+          target.name + ' 的装备区。'
+      });
+      if (!id) return null;
+      const inHand = (player.hand || []).find(
+        (c) => String(c.id) === String(id));
+      if (inHand && SGS.Cards.isEquip(inHand.type)) return inHand;
+      const inEquip = (SGS.Equipment ? SGS.Equipment.allCards(player) : [])
+        .find((c) => String(c.id) === String(id));
+      return inEquip || null;
+    }
+    // AI / 无界面桩：优先给手牌里的装备（不损失已装备的牌），
+    // 手里没有装备时才从自己装备区取（枭姬会补两张，代价可接受）。
+    const handOne = pool.find((p) => p.zone === 'hand');
+    return (handOne || pool[pool.length - 1]).card;
+  }
+
+  /** —— 技能实现 —— */
+  const skill = {
+    name: '枭姬',
+    titles: '枭姬 · 结姻',
+    desc: '枭姬：当你失去装备区里的一张牌后，你可以摸两张牌。｜' +
+          '结姻：出牌阶段限一次，你可以选择一名男性角色并弃置一张手牌，' +
+          '或将一张装备牌置入其装备区。然后你与其体力值较高的' +
+          '角色摸一张牌，体力值较低的角色回复1点体力；体力值相同时都不结算。',
+    active: true,
+
+    /* ── 枭姬：失去装备后摸两张 ────────────────────────────── */
+
+    async onEquipLost(player, game, card) {
+      if (!player || player.dead || !game || game.over) return;
+      if (SGS.log) {
+        SGS.log(player.name + ' 失去装备区里的【' +
+          (card && card.name || '装备') + '】，发动【枭姬】摸两张牌。', 'sys');
+      }
+      if (typeof game.announceSkill === 'function') game.announceSkill(player, '枭姬');
+      await game.drawCards(player, 2);
+    },
+
+    /* ── 结姻：出牌阶段限一次 ──────────────────────────────── */
+
+    actions: [
+      {
+        name: '结姻',
+        scenes: ['play'],
+        once: false,          // 「出牌阶段限一次」由 player.jieyinUsed 管
+        announce: false,      // 选完目标 / 真正发动之后再播
+        usable(player, scene, game) {
+          if (player.jieyinUsed) return false;
+          // 代价必须是「一张牌」：手牌，或自己装备区里的装备牌
+          if (!(player.hand || []).length && !equipSources(player).length) return false;
+          // 没有男性角色时可发动性为 0（拿不到对局信息时不拦）
+          if (game && game.players) {
+            return aliveMales(game, player).length > 0;
+          }
+          return true;
+        },
+        aiChoice(game, player, scene) {
+          if (!game || !player ||
+              !SGS.canUseSkillAction(player, '结姻', scene, game)) return null;
+          // ★ 只给队友用：结姻会「高者摸牌、低者回血」，指向敌人等于帮他回血。
+          //   1v1（没有队友概念）干脆不用。
+          if (!game.teamMode || typeof game.isTeammate !== 'function') return null;
+          const mates = aliveMales(game, player)
+            .filter((p) => game.isTeammate(player, p));
+          if (!mates.length) return null;
+          const best = mates.slice().sort((a, b) => (a.hp - b.hp) || 0)[0];
+          // ★ 体力相同 → 双方都不结算：白付一张牌，收益为 0，绝不发动
+          if (best.hp === player.hp) return null;
+          // 双方都满血时只摸一张牌，收益太低 → 不发动
+          const hurt = best.hp < best.maxHp || player.hp < player.maxHp;
+          if (!hurt && (player.hand || []).length <= 1) return null;
+          return '结姻';
+        },
+        async run(game, player) {
+          const males = aliveMales(game, player);
+          if (!males.length) {
+            if (SGS.log) SGS.log('场上没有其他男性角色，【结姻】无法发动。', 'warn');
+            return false;
+          }
+          const probe = { name: '结姻', type: 'skill', id: SGS.uid('jieyin') };
+          let target = null;
+          if (SGS.isDecider(player)) {
+            target = await game.selectTarget(player, probe, males, {
+              cancelLabel: '取消结姻',
+              hint: '【结姻】：请选择一名男性角色（两人体力相同时都不结算）。'
+            });
+          } else {
+            // ★ AI：只在队友里挑（与 aiChoice 同口径，绝不把回血送给敌人），
+            //   挑血最少的那个。2v2 用队友；1v1 没有队友就用自己这侧的收益判。
+            let pool = males;
+            if (game.teamMode && typeof game.isTeammate === 'function') {
+              const mates = males.filter((p) => game.isTeammate(player, p));
+              if (mates.length) pool = mates;
+            }
+            target = pool.slice().sort((a, b) => (a.hp || 0) - (b.hp || 0))[0] || null;
+            await SGS.sleep(60);
+            if (target && game.ui && typeof game.ui.showTargetLine === 'function') {
+              game.ui.showTargetLine(player, target);
+            }
+          }
+          if (!target) return false;
+
+          // ① 代价：弃置一张手牌 / 将一张装备牌（手牌或装备区）置入其装备区
+          const handCards = player.hand || [];
+          const equips = equipSources(player);     // 手牌装备 + 自己装备区
+          if (!handCards.length && !equips.length) {
+            if (SGS.log) SGS.log(player.name + ' 没有牌可以支付【结姻】的代价。', 'warn');
+            return false;
+          }
+          // 两种方式都真的可行时才问；只有一边可行就直接走那一边
+          let mode = handCards.length ? 'discard' : 'equip';
+          if (handCards.length && equips.length) {
+            const choice = await game.askChoice(player, {
+              name: '结姻',
+              desc: '【结姻】：以哪种方式支付？',
+              choices: [
+                { label: '弃置一张手牌', value: 'discard' },
+                { label: '将一张装备牌置入其装备区', value: 'equip' }
+              ]
+            });
+            if (!choice) return false;
+            mode = choice;
+          }
+
+          if (mode === 'equip') {
+            const card = await pickEquipForJieyin(game, player, target);
+            if (!card) return false;
+            await game.giveEquipTo(player, target, card);
+          } else {
+            const card = await pickHandCard(game, player, null, {
+              confirmLabel: '弃置',
+              hint: '【结姻】：请点选一张手牌弃置。'
+            });
+            if (!card) return false;
+            await game.presentCard(card, player, {
+              dest: 'showcase', note: '结姻弃置'
+            });
+            await game.discardConsumed(player, card);
+            if (SGS.log) {
+              SGS.log(player.name + ' 弃置【' + card.name + '】发动【结姻】。', 'sys');
+            }
+            if (game.ui && typeof game.ui.render === 'function') game.ui.render(game);
+            await SGS.sleep(180);
+          }
+
+          player.jieyinUsed = true;
+          if (typeof game.announceSkill === 'function') {
+            game.announceSkill(player, '结姻');
+          }
+          if (SGS.log) {
+            SGS.log('【结姻】：' + player.name + ' 与 ' + target.name +
+              '（体力 ' + player.hp + ' / ' + target.hp + '）结算。', 'sys');
+          }
+
+          // ② 体力高者摸一张，体力低者回复 1 点；★ 体力相同 → 都不结算
+          if (player.hp === target.hp) {
+            if (SGS.log) {
+              SGS.log('【结姻】：' + player.name + ' 与 ' + target.name +
+                ' 体力相同（' + player.hp + '），都不摸牌、也不回复体力。', 'warn');
+            }
+          } else {
+            const high = player.hp > target.hp ? player : target;
+            const low = high === player ? target : player;
+            await game.drawCards(high, 1);
+            game.healPlayer(low, 1);
+            if (SGS.log) {
+              SGS.log('【结姻】：' + high.name + ' 摸一张牌，' + low.name +
+                ' 回复 1 点体力至 ' + low.hp + '/' + low.maxHp + '。', 'heal');
+            }
+          }
+          if (game.ui && typeof game.ui.render === 'function') game.ui.render(game);
+          await SGS.sleep(220);
+          return true;
+        }
+      }
+    ]
+  };
+
+  Characters.sunshangxiang = Object.assign({}, data, { skill: skill });
+})(typeof window !== 'undefined' ? window : globalThis);

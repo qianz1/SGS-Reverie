@@ -132,6 +132,23 @@
     damageAsLoss(player, target, amount, dmgType, opts) {
       return false;
     },
+    /**
+     * ★ 失去装备区里的一张牌后触发（【枭姬】）。与【白银狮子】回血同一入口，
+     *   覆盖「被拆 / 被牵 / 被弃 / 被同槽新装备替换」全部路径。
+     */
+    async onEquipLost(player, game, card) {
+      return undefined;
+    },
+    /**
+     * ★ 判定牌生效前的改判（【鬼才】）。由 SGS.Judge.run() 在「亮出判定牌」
+     *   之后、结算效果之前按座次逐个角色询问；返回新的判定牌（已从原区域
+     *   打出）表示改判，返回 null / 同一张牌表示不干预。
+     * @param {object} judged 被判定（承受判定结果）的角色
+     * @param {object} ctx    { reason, judged, player, card, color }
+     */
+    async modifyJudge(player, game, judged, card, ctx) {
+      return null;
+    },
     /** 失去体力后触发（通用钩子；【伤逝】改走 onHandBelowX） */
     onHpLost(player, game, amount, info) {
       return undefined;
@@ -209,6 +226,7 @@
       this.jianmieUsed = false;      // 【翦灭】出牌阶段限一次
       // ★【苦肉】/【诈降】（黄盖）：出牌阶段限一次 / 本阶段的红杀强化
       this.lijianUsed = false;       // 【离间】出牌阶段限一次
+      this.jieyinUsed = false;       // 【结姻】出牌阶段限一次
       this.kurouUsed = false;        // 【苦肉】本回合是否已发动
       this.zhaXiangActive = false;   // 【诈降】本阶段红杀强化是否生效
       this.zhaXiangExtraSha = 0;     // 【诈降】本阶段追加的【杀】次数上限
@@ -405,6 +423,7 @@
       this.shibeiHealed = false;
       this.jianmieUsed = false;
       this.lijianUsed = false;
+      this.jieyinUsed = false;
       this.kurouUsed = false;
       this.zhaXiangActive = false;
       this.zhaXiangExtraSha = 0;

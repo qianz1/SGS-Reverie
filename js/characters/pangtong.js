@@ -144,6 +144,11 @@
       {
         name: '涅槃',
         scenes: ['play', 'brink'],
+        /**
+         * ★ AI 把涅槃留到出牌阶段**末尾**再发动：它会弃光三个区域的牌，
+         *   先把能用的牌（装备 / 锦囊 / 杀 / 桃）都打完，收益最大。
+         */
+        aiLast: true,
         /** AI：濒死必用；出牌阶段仅在残血时使用，避免早期白白弃光手牌 */
         aiChoice(game, player, scene) {
           if (!game || !player || !SGS.canUseSkillAction(player, '涅槃', scene)) return null;

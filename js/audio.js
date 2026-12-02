@@ -128,7 +128,11 @@
     '昭讨': 'ZhaoTao',
     '破竹': 'PoZhu',
     '称象': 'ChengXiang',
-    '仁心': 'RenXin'
+    '仁心': 'RenXin',
+    '枭姬': 'XiaoJi',
+    '结姻': 'JieYin',
+    '反馈': 'FanKui',
+    '鬼才': 'GuiCai'
   };
 
   let bgm = null;

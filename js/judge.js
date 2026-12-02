@@ -4,9 +4,11 @@
  *
  * ── 标准判定流程 ────────────────────────────────────────────
  *  ① 亮出：翻开牌堆顶 1 张作为判定牌 → 放进**展示区**
- *  ② 结算改判：依次询问 SGS.Judge.modifiers（司马懿【鬼才】、张角【鬼道】
- *     等将来注册）。若某次改判给出了新判定牌，旧牌弃入弃牌堆，新牌同样
- *     放进展示区（标「改判牌」），然后继续询问后续改判。
+ *  ② 结算改判：从**当前回合角色**开始、按逆时针（players 数组顺序）依次
+ *     询问**有改判能力**的角色（司马懿【鬼才】、张角【鬼道】等将来注册），
+ *     只问一轮：每人各有**一次**改判机会，不会因为别人改过就跳过，也不会
+ *     对同一人反复询问（与【无懈可击】可以互相反制的响应链不同）。
+ *     改判牌由技能自己打出去，旧牌弃入弃牌堆，新牌同样放进展示区（标「改判牌」）。
  *  ③ 结算判定效果：由调用方的 opts.isEffective(card, color) 决定生效与否；
  *     在展示区那张（改判后的）判定牌上做标记动画：
  *       生效 → 绿色对号 + 绿色「生效」；失效 → 红色叉号 + 红色「失效」
@@ -16,18 +18,20 @@
  * 展示区只是「亮出」的视觉，不影响展示区最多 5 张 / 回合结束清空的规则；
  * 判定牌本身总是进弃牌堆，回合末可能被洗回牌堆，与原版一致。
  *
- * ── 改判接口（预留，当前为空） ────────────────────────────────
+ * ── 改判接口 ────────────────────────────────────────────────
+ *   角色技能：skill.modifyJudge(player, game, judged, card, ctx)，
+ *   由玩家 hook('modifyJudge', ...) 调用 —— 询问顺序见第 ② 步：
+ *   从当前回合角色起逆时针，每人各一次改判机会（司马懿【鬼才】走这条）。
+ *
+ *   全局 modifier（装备等将来扩展，当前为空）：
  *   SGS.Judge.modifiers.push({
- *     name: '鬼才',
+ *     name: '某装备',
  *     // async，返回新的判定牌对象表示改判；返回 null / false 表示不干预。
  *     // 改判牌由 modifier 自己负责取得（手牌 / 牌堆等）并从原区域移除。
  *     async modify(game, player, card, ctx) { ... }
  *   });
  *   ctx = { reason, player, card, color }。多个 modifier 按注册顺序依次结算，
  *   后注册的能看到前面改判后的结果 —— 与原版「改判可连环」一致。
- *
- * 本作目前没有改判角色，数组为空，但【八卦阵】已经完整走完这套流程，
- * 将来加入司马懿 / 张角时不需要改动八卦阵的任何代码。
  */
 (function (global) {
   const SGS = global.SGS || (global.SGS = {});
@@ -49,6 +53,39 @@
   function addModifier(m) {
     if (m && typeof m.modify === 'function') modifiers.push(m);
     return m;
+  }
+
+  /** 这名角色有没有改判能力（角色技能里带 modifyJudge） */
+  function canModifyJudge(p) {
+    if (!p) return false;
+    const sk = p.skill || (p.char && p.char.skill) || null;
+    return !!(sk && typeof sk.modifyJudge === 'function');
+  }
+
+  /**
+   * ★ 这一轮判定发生在谁的回合里（改判询问的起点，也是「按逆时针」的基准）。
+   *   · 正常对局读 game.actor（run() 里维护的当前回合角色）；
+   *   · 测试桩 / 早期调用只有 game.current 下标时退回 players[current]；
+   *   · 都拿不到就用判定牌拥有者兜底。
+   */
+  function currentActor(game, fallback) {
+    if (!game) return fallback || null;
+    if (game.actor) return game.actor;
+    const list = game.players || [];
+    const i = typeof game.current === 'number' ? game.current : -1;
+    return list[i] || fallback || null;
+  }
+
+  /**
+   * ★ 改判的询问顺序：从**当前回合角色**开始，按 players 数组
+   *   （即逆时针座次）绕一圈回到他前一位 —— 每人正好轮到一次。
+   *   起点不在 players 里（测试桩 / 已离场）时退回原数组顺序。
+   */
+  function judgeOrder(game, start) {
+    const list = (game && game.players || []).slice();
+    const i = start ? list.indexOf(start) : -1;
+    if (i <= 0) return list;
+    return list.slice(i).concat(list.slice(0, i));
   }
 
   /**
@@ -85,7 +122,35 @@
       await sleep(280);
     }
 
-    // ② 结算改判（当前无 modifier，流程已为将来预留）
+    // ② 结算改判
+    //   a) ★ 角色技能钩子（【鬼才】）：从**当前回合角色**开始按逆时针
+    //      （players 数组顺序）依次询问**有改判能力**的角色，只问一轮：
+    //      ★ 每人各有一次改判机会 —— 别人改过不影响后面的人再改，
+    //      但同一个人不会被反复询问（与【无懈可击】可互相反制的链不同）。
+    //      后问的角色看到的是前面改判后的判定牌。
+    //   b) 全局 modifier（装备等预留接口，见文件头）。
+    const start = currentActor(game, player);
+    for (const p of judgeOrder(game, start)) {
+      if (!p || p.dead) continue;
+      if (!canModifyJudge(p)) continue;
+      const ctx = {
+        reason: reason, judged: player, player: p,
+        card: card, color: colorOf(card)
+      };
+      const replacement = await p.hook('modifyJudge', game, player, card, ctx);
+      if (!replacement || replacement === card) continue;
+      game.deck.discard(card);                  // 被改掉的旧判定牌立即弃置
+      card = replacement;
+      modified = true;
+      allShown.push(card);
+      log(p.name + ' 将判定牌改为【' +
+        (card.rank || '') + (card.suit || '') + ' ' + (card.name || '') + '】。', 'sys');
+      if (ui && typeof ui.showJudgeCard === 'function') {
+        await ui.showJudgeCard(card, '改判牌');
+        await sleep(280);
+      }
+    }
+
     for (const m of modifiers) {
       const ctx = { reason: reason, player: player, card: card, color: colorOf(card) };
       const replacement = await m.modify(game, player, card, ctx);
@@ -131,6 +196,9 @@
   SGS.Judge = {
     modifiers: modifiers,
     addModifier: addModifier,
+    canModifyJudge: canModifyJudge,
+    currentActor: currentActor,
+    judgeOrder: judgeOrder,
     isRed: isRed,
     colorOf: colorOf,
     colorName: colorName,

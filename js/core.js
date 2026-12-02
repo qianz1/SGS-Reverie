@@ -44,7 +44,7 @@
    *   响应都要选「给谁 / 拆谁」的技能，默认应由玩家自己决定 ——
    *   顶栏勾选框默认不勾，到点先问「是否发动」。
    */
-  SGS.SKILL_AUTO_DEFAULT_OFF = ['称象', '涯角', '利驭'];
+  SGS.SKILL_AUTO_DEFAULT_OFF = ['称象', '涯角', '利驭', '反馈', '鬼才'];
 
   /** 该技能是否处于「自动发动」状态（未设置过按技能自己的默认值） */
   SGS.skillAutoEnabled = function (name) {

@@ -53,7 +53,10 @@
     name: '龙魂',
     titles: '绝境 · 龙魂',
     desc: '绝境（锁定技）：你的手牌上限 +2；当你进入或脱离濒死状态时，你摸一张牌。｜' +
-          '龙魂：你的牌可以按以下规则使用或打出：♥当【桃】；♦当火【杀】；♣当【闪】；♠当【无懈可击】。',
+          '龙魂：你可以将至多两张花色相同的牌按下列规则使用或打出：' +
+          '♥当【桃】；♦当火【杀】；♣当【闪】；♠当【无懈可击】。' +
+          '若你以此法使用了两张红色牌，则此牌回复值或伤害值+1；' +
+          '若你以此法使用了两张黑色牌，则你弃置当前回合角色一张牌。',
     // desc 含「可以」，且显式标记主动技 → ui.js 给独立技能按钮
     active: true,
 
@@ -86,20 +89,26 @@
     conversions: [
       {
         from: '\u2665', to: 'tao', scenes: ['play', 'brink'], skill: '龙魂',
+        // ★ 至多两张同花色：选满两张红牌 → 回复值 / 伤害值 +1；
+        //   选满两张黑牌 → 弃置当前回合角色一张牌（结算见 Game.usePairConversion）
+        maxCards: 2,
         label: '♥ 当【桃】'
       },
       {
         // to='sha' 让响应 need='sha'（南蛮 / 决斗）能自动选中这一项；
         // asType 告诉 Game.useSha() 真正当作【火杀】，伤害带火焰属性。
         from: '\u2666', to: 'sha', asType: 'huosha', scenes: ['play', 'respond'], skill: '龙魂',
+        maxCards: 2,
         label: '♦ 当火【杀】'
       },
       {
         from: '\u2663', to: 'shan', scenes: ['respond'], skill: '龙魂',
+        maxCards: 2,
         label: '♣ 当【闪】'
       },
       {
         from: '\u2660', to: 'wuxiekeji', scenes: ['wuxie'], skill: '龙魂',
+        maxCards: 2,
         label: '♠ 当【无懈可击】'
       }
     ],
