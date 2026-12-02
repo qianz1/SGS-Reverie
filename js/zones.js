@@ -152,7 +152,7 @@
     return take(player, pick.id);
   }
 
-  /** 把一张牌放进判定区（供将来接延时锦囊牌使用） */
+  /** 把一张牌放进判定区（乐不思蜀 / 兵粮寸断 / 闪电） */
   function addDelayed(player, card) {
     if (!player.delayed) player.delayed = [];
     player.delayed.push(card);

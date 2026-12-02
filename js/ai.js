@@ -62,6 +62,17 @@
     }
 
     /**
+     * ★ 这名角色有没有改判能力（司马懿【鬼才】等）。
+     *   规则层统一走 SGS.Judge.canModifyJudge()，AI 只认这一个口径。
+     */
+    isJudgeHacker(p) {
+      if (SGS.Judge && typeof SGS.Judge.canModifyJudge === 'function') {
+        return SGS.Judge.canModifyJudge(p);
+      }
+      return !!(p && p.skill && typeof p.skill.modifyJudge === 'function');
+    }
+
+    /**
      * ★ 敌方阵营里有没有「改判」角色（司马懿【鬼才】）？
      *   【闪电】的判定牌一旦能被对手改写，就等于给自己埋雷 ——
      *   判定区里的闪电会一直传，迟早轮到自己吃 ♠2~9 的 3 点雷电伤害。
@@ -69,10 +80,7 @@
      */
     hasEnemyJudgeHack(player) {
       if (SGS.Judge && SGS.Judge.modifiers && SGS.Judge.modifiers.length) return true;
-      const canModify = (p) => !!(SGS.Judge && typeof SGS.Judge.canModifyJudge === 'function')
-        ? SGS.Judge.canModifyJudge(p)
-        : !!(p && p.skill && typeof p.skill.modifyJudge === 'function');
-      return this.enemiesOf(player).some(canModify);
+      return this.enemiesOf(player).some((p) => this.isJudgeHacker(p));
     }
 
     /**
@@ -391,9 +399,13 @@
         // ★（AI 优化）队友判定区有牌（乐不思蜀 / 兵粮寸断 / 闪电）时，
         //   顺手牵羊 / 过河拆桥值得**对队友**用：帮他清掉负面判定牌。
         //   这是「拆队友」唯一的例外，其余情况仍然只打敌人。
+        //   ★ 但**能改判的队友不用帮**（司马懿【鬼才】）：判定牌他自己就能
+        //   改成想要的花色，尤其是【闪电】—— 队友有改判能力时闪电反而
+        //   是他的武器，替他拆掉纯属浪费一张牌。
         if (card.type === 'shunshou' || card.type === 'guohe') {
           const canClearMate = targets.some((t) =>
-            this.isTeammate(player, t) && (t.delayed || []).length > 0);
+            this.isTeammate(player, t) && (t.delayed || []).length > 0 &&
+            !this.isJudgeHacker(t));
           if (canClearMate) return true;
         }
         return targets.some((t) => this.isEnemy(player, t));
@@ -701,7 +713,8 @@
         wugufengdeng: 0, tiesuolianhuan: 0,
         // 重复摸到的装备牌（同槽已装）价值低，排在闪之前先弃
         zhugeliannu: 1.5, jueying: 1.5, chitu: 1.5, renwangdun: 1.5,
-        zixing: 1.5, dilu: 1.5, zhuahuangfeidian: 1.5, dayuan: 1.5, tengjia: 1.5,
+        zixing: 1.5, dilu: 1.5, zhuahuangfeidian: 1.5, dayuan: 1.5,
+        hualiu: 1.5, tengjia: 1.5,
         shan: 1, sha: 2,
         // 属性杀比普通杀略优先保留（rank 越大越先弃）：火杀能破【藤甲】
         huosha: 1.8, leisha: 1.8

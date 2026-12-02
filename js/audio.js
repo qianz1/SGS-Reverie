@@ -354,7 +354,7 @@
     const v = CARD_VOICE[key] || CARD_VOICE_BY_NAME[key];
     if (!v) return null;                    // 桃 / 装备 / 未登记牌 → 不播
     // ★ 性别区分：female → 女，其余（含 male / 未标注）→ 男。
-    //   目前五个角色都是 male，但新增女角色只要写了 gender 就自动生效。
+    //   已有女性角色（张春华 / 貂蝉 / 孙尚香），按 gender 自动生效。
     const gender = ch.gender === 'female' ? '女' : '男';
     return CARD_DIR + v[0] + '【' + gender + '】' + v[1] + '.mp3';
   }

@@ -914,7 +914,7 @@
       });
       this.assign = { teamOfSlot: teamOfSlot, seatOfSlot: seatOfSlot };
       // ★ 每队 5 张将池，并保证两队不出现同一名武将（场上不会有两个张飞）。
-      //   武将总数不足 10 时（目前只有 9 名）自动缩到 floor(n/2)，
+      //   武将总数不足 10 时自动缩到 floor(n/2)，
       //   宁可「4 选 1」也不重复。
       const all = shuffle(charIds());
       const size = Math.max(2, Math.min(POOL_SIZE, Math.floor(all.length / 2)));

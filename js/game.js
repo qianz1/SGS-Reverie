@@ -243,7 +243,7 @@
       if (t.mode === 'all-others') return this.players.filter((p) => p !== user && !p.isDead());
       let maxD = t.maxDistance === undefined ? Infinity : t.maxDistance;
       // ★【杀】的合法距离 = 使用者当前的**武器攻击范围**（无武器默认 1），
-      //   而不是牌面写死的 1。诸葛连弩范围仍是 1；将来加入范围 2/3 的武器时，
+      //   而不是牌面写死的 1。诸葛连弩范围仍是 1；范围 2~5 的武器已接入，
       //   这里会自动放宽。顺手牵羊的「距离 1」不受武器影响。
       if (SGS.Cards.isSha(asType || card.type)) {
         maxD = SGS.Equipment ? SGS.Equipment.attackRange(user) : 1;
@@ -292,10 +292,15 @@
         let pool = others.length ? others : targets;
         // ★（AI 优化）顺手牵羊 / 过河拆桥：队友判定区有牌时**优先**帮他拆掉
         //   乐不思蜀 / 兵粮寸断 / 闪电（这是唯一该对队友用这两张牌的情况）。
+        //   ★ 能改判的队友（司马懿【鬼才】）不在此列：判定牌他自己能改，
+        //   队友判定区里的【闪电】对他甚至是好事，替拆等于白扔一张牌。
         const isSteal = card.type === 'shunshou' || card.type === 'guohe';
+        const canModify = (p) => !!(SGS.Judge &&
+          typeof SGS.Judge.canModifyJudge === 'function') &&
+          SGS.Judge.canModifyJudge(p);
         const clearMate = (isSteal && this.teamMode)
           ? pool.find((p) => this.isTeammate(user, p) &&
-            (p.delayed || []).length > 0)
+            (p.delayed || []).length > 0 && !canModify(p))
           : null;
         if (clearMate) {
           // 只拆队友判定区那一张，不再走「挑残血敌人」的兜底
@@ -3263,7 +3268,7 @@
       //   判定红色 → 视为打出一张【闪】，返回一个不带实体牌的「虚拟响应」，
       //   下游不会去移除手牌 / 弃牌；判定黑色 → 标记失效后继续正常选【闪】
       //   （与原版一致：判定不中仍可以自己出闪）。
-      //   判定流程（亮出 → 改判预留 → 生效/失效动画 → 弃置）全在 judge.js。
+      //   判定流程（亮出 → 改判 → 生效/失效动画 → 弃置）全在 judge.js。
       //   ★【青釭剑】无视防具 → 这次杀里八卦阵也不能发动。
       if (need === 'shan' && !armorNegated &&
           SGS.Equipment && SGS.Equipment.armorFlag(target, 'bagua')) {

@@ -19,7 +19,8 @@
  *       也不影响你再改，但同一个人不会被反复问）。返回替代的判定牌
  *       （已从手牌打出、进弃牌堆）表示改判，返回 null 表示不干预。
  *     · 替代牌为 ♥ → 自己回复 1 点体力；为 ♣ → 自己摸两张牌。
- *     · 与【看破】一样是「打出一张牌」：任何手牌都能改（不限花色）。
+ *     · 与【看破】一样是「打出一张牌」：**手牌或装备区**的牌都能改（不限花色），
+ *       打出的装备牌照常结算「失去装备」（【白银狮子】回血等）。
  *
  * 立绘 assets/characters/WEI-SiMaYi.webp；语音 WEI-SiMaYi_*.webm。
  */
@@ -60,23 +61,33 @@
   }
 
   /**
-   * 让玩家点选一张手牌（鬼才改判用）。
-   * 假界面 / 测试桩没有 waitPick 时退化为「最后一张手牌」。
+   * 让玩家点选一张**牌**（鬼才改判用）。
+   * ★「牌」= 手牌区 + 装备区四槽，不含判定区 —— 与【龙魂】/【渐营】/【看破】
+   *   等「将一张牌当…」的技能同一口径（SGS.Zones.conversionCards）；
+   *   打出的装备牌照常结算「失去装备」（【白银狮子】回血等，见 discardConsumed）。
+   * 假界面 / 测试桩没有 waitPick 时退化为优先最后一张手牌。
    */
-  async function pickFromHand(game, player, opts) {
-    const hand = player.hand || [];
-    if (!hand.length) return null;
+  async function pickJudgeCard(game, player, opts) {
+    const pool = (SGS.Zones && typeof SGS.Zones.conversionCards === 'function')
+      ? SGS.Zones.conversionCards(player).map((e) => e.card)
+      : (player.hand || []).slice();
+    if (!pool.length) return null;
     if (SGS.isDecider(player) && game.ui &&
         typeof game.ui.waitPick === 'function') {
       const id = await game.ui.waitPick(player, game, Object.assign({
         need: 1,
-        filter: (c) => hand.some((h) => h.id === c.id),
-        confirmLabel: '打出改判', cancelLabel: '不发动'
+        allowEquip: true,       // 左侧装备区的牌也能点
+        filter: (c) => !!c && pool.some((h) => String(h.id) === String(c.id)),
+        confirmLabel: '打出改判', cancelLabel: '不发动',
+        hint: '【鬼才】：请点选一张牌（手牌或装备区）打出，代替当前的判定牌。'
       }, opts || {}));
       if (!id) return null;
-      return hand.find((c) => c.id === id) || null;
+      return pool.find((c) => String(c.id) === String(id)) || null;
     }
-    return hand[hand.length - 1];
+    // AI / 无界面桩：优先打手牌（别把已装备的牌白送），没手牌才动装备区
+    const hand = player.hand || [];
+    if (hand.length) return hand[hand.length - 1];
+    return pool[pool.length - 1];
   }
 
   /**
@@ -183,7 +194,11 @@
 
     async modifyJudge(player, game, judged, card, ctx) {
       if (!game || !player || player.dead || game.over) return null;
-      if (!(player.hand || []).length) return null;
+      // 素材是「牌」（手牌 + 装备区），手牌空但装备区有牌时照样可以改判
+      const hasCard = (SGS.Zones && typeof SGS.Zones.hasConversionCard === 'function')
+        ? SGS.Zones.hasConversionCard(player)
+        : (player.hand || []).length > 0;
+      if (!hasCard) return null;
 
       // 「可以」：真人默认询问（顶栏可勾「鬼才自动改判」跳过）
       if (SGS.isDecider(player) && !SGS.skillAutoEnabled('鬼才')) {
@@ -201,15 +216,14 @@
         }
       }
 
-      const picked = await pickFromHand(game, player, {
-        hint: '【鬼才】：请点选一张手牌打出，代替当前的判定牌。'
-      });
+      const picked = await pickJudgeCard(game, player);
       if (!picked) {
         if (SGS.log) SGS.log(player.name + ' 没有选择改判牌，【鬼才】取消。', 'warn');
         return null;
       }
 
-      // 打出这张牌：飞入展示区 → 离手 → 进弃牌堆（判定系统会再把它当判定牌展示）
+      // 打出这张牌：飞入展示区 → 离场 → 进弃牌堆（判定系统会再把它当判定牌展示）
+      // ★ 装备区的牌离场由 discardConsumed() 统一结算「失去装备」。
       await game.presentCard(picked, player, {
         dest: 'showcase', note: '鬼才改判'
       });
