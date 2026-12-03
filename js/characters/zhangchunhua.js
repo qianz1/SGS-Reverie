@@ -23,6 +23,10 @@
  *       选一名其他角色 → 双方各选一种颜色（AI 按自己手牌颜色数量独立选，
  *       不偷看对手）→ 各自弃掉该颜色全部手牌 → 弃牌多的一方视为对另一方
  *       使用一张【决斗】（Tricks.use + opts.chosenTargets，不重复选目标）。
+ *     · AI（aiLast）：手里还有能用的牌时先出牌，**手牌无可使用**时才发动；
+ *       一张手牌都没有时不发动（只会当别人的【决斗】靶子）。
+ *     · 最后一句遇到「不能成为目标」（【空城】：另一方手牌刚好被弃光）时
+ *       **不换目标**，直接不产生【决斗】。
  *
  * 立绘按规则应为 assets/characters/WEI-ZhangChunHua.webp；素材缺失时
  * UI 现有的 probeArt() 会自动回退到 CSS 绘制，不影响规则与交互。
@@ -156,8 +160,16 @@
         usable(player) {
           return !player.jianmieUsed;
         },
+        /**
+         * ★ AI：**手牌里还有能用的牌时先出牌**，都出完了（手牌无可使用）再发动。
+         *   用 aiLast 把它挪到出牌阶段的最后一步（见 ai.playPhase 第 10 步）。
+         *   手里一张牌都没有时不发动：自己弃 0 张，只会变成别人的【决斗】靶子，
+         *   白白吃 1 点伤害。
+         */
+        aiLast: true,
         aiChoice(game, player, scene) {
           if (!game || !player || !SGS.canUseSkillAction(player, '翦灭', scene)) return null;
+          if (!((player.hand || []).length)) return null;
           if (!(game.players || []).some((p) => p !== player && !p.isDead())) return null;
           return '翦灭';
         },
@@ -211,6 +223,17 @@
             id: SGS.uid('virtual'), type: 'juedou', name: '决斗',
             suit: '', rank: '', color: null, category: 'trick'
           };
+          // ★【空城】这类「不能成为目标」的锁定技可能在这张【翦灭】里刚刚生效
+          //   （手牌刚好被弃光）：此时**不换目标**，直接不结算技能最后一句。
+          //   （交给 Tricks.use 的话，chosenTargets 失配会改问新目标 —— 等于换人打。）
+          if (typeof defender.hook === 'function' &&
+              defender.hook('cannotBeTarget', game, attacker, duel, 'juedou')) {
+            if (SGS.log) {
+              SGS.log('【翦灭】：' + defender.name +
+                ' 已不能成为【决斗】的目标（如【空城】），本次不产生【决斗】。', 'sys');
+            }
+            return true;
+          }
           if (SGS.log) {
             SGS.log('【翦灭】：弃牌较多的 ' + attacker.name +
               ' 视为对 ' + defender.name + ' 使用一张【决斗】。', 'sys');

@@ -96,6 +96,7 @@
    *   reason      判定原因（写日志，如 '八卦阵'）
    *   isEffective (card, color) => bool，缺省 = 判定结果为红色
    *   needColor   'red' | 'black'，仅用于日志文案
+   *   keepCard    true = 判定牌不弃置，交给调用方处置（【洛神】：获得判定牌）
    * @returns {Promise<object|null>} {card, color, effective, modified, reason}
    *          牌堆与弃牌堆全空时返回 null（无法判定）
    */
@@ -180,7 +181,9 @@
     }
 
     // ④ 最终判定牌弃入弃牌堆（改判换下的旧牌已在第 ② 步弃置）
-    game.deck.discard(card);
+    //   ★ opts.keepCard：判定牌交给调用方处置（【洛神】获得判定牌就是这么用的），
+    //   这里不弃置，调用方负责「获得并入手牌」或「自己弃置」。
+    if (!opts.keepCard) game.deck.discard(card);
     if (ui && typeof ui.render === 'function') ui.render(game);
 
     return {

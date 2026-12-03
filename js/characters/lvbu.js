@@ -126,6 +126,21 @@
         return;
       }
 
+      // ★ AI：先按「可拿牌」口径预检（与拆顺同一套 SGS.Zones.stealPool）——
+      //   敌方手里只有判定区的牌（乐 / 兵 / 闪电）时不去拿（等于替他解控），
+      //   一张能拿的都没有就干脆不发动【利驭】。真人不受此限制。
+      if (!SGS.isDecider(player) && SGS.Zones &&
+          typeof SGS.Zones.stealPool === 'function') {
+        const ally = !!(game.isTeammate && game.isTeammate(player, target));
+        if (!SGS.Zones.stealPool(target, ally).length) {
+          if (SGS.log) {
+            SGS.log(target.name + ' 没有可获得的牌（判定区的牌不拿），' +
+              '不发动【利驭】。', 'sys');
+          }
+          return;
+        }
+      }
+
       // 「可以」类：真人默认询问（顶栏可勾「利驭自动发动」跳过这一步）
       if (SGS.isDecider(player) && !SGS.skillAutoEnabled('利驭')) {
         const yes = await game.askOptional(player, {
@@ -153,6 +168,8 @@
       // 选牌：区域 = 手牌区 + 装备区 + 判定区（「区域里」三区都算）
       const entries = await game.pickDisposables(player, target, 1, {
         name: '利驭', type: 'liyu', includeDelayed: true,
+        // ★ AI：候选人选同样走「拆 / 顺」口径（敌方不拿判定区的牌）
+        steal: true,
         hint: '【利驭】：请在上方目标牌区（手牌 / 装备 / 判定区）选一张牌获得。'
       });
       const entry = entries[0];

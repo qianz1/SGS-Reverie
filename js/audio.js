@@ -3,10 +3,14 @@
  *
  * 素材约定（文件缺失或解码失败一律静默跳过，绝不打断对局）：
  *   · BGM      assets/backgrounds/background-battle.m4a          （循环播放）
- *   · 技能语音 assets/voices/<势力大写>-<角色名拼音>_<技能拼音>.webm
- *              例：SHEN-ZhaoYun_LongHun.webm（神赵云·龙魂）
+ *   · 技能语音 assets/voices/<势力大写>-<角色名拼音>_<技能拼音><编号>.webm
+ *              例：SHEN-ZhaoYun_LongHun0.webm（神赵云·龙魂 第 1 段）
+ *                  SHEN-ZhaoYun_LongHun1.webm（神赵云·龙魂 第 2 段）
+ *              ★ 编号从 **0** 开始递增；同一角色同一技能有几段就放几个文件，
+ *                发动时**随机挑一段**播（不登记、不写清单，运行时自动探测）。
+ *                往目录里再加一个 `…_LongHun2.webm` 就自动多一个候选，无需改代码。
  *   · 阵亡语音 assets/voices/<势力大写>-<角色名拼音>_ZhenWang.webm
- *              例：SHEN-ZhaoYun_ZhenWang.webm
+ *              例：SHEN-ZhaoYun_ZhenWang.webm（阵亡语音没有编号，一局一次）
  *   · 使用牌语音 assets/voices/cards/NN【男|女】牌名.mp3
  *              例：01【男】杀.mp3 / 09【女】无懈可击.mp3
  *              按使用者 char.gender 区分男女（female → 女，其余 → 男）。
@@ -50,6 +54,10 @@
   const EFFECT_VOLUME = 0.85;
   const SKILL_DEDUPE_MS = 420;
   const CARD_DEDUPE_MS = 260;
+  /** 同一技能最多探测多少段语音（防呆；正常 1~3 段） */
+  const MAX_VOICE_VARIANTS = 12;
+  /** 单次「这段语音在不在」的探测超时（超时 = 说不准，下次再探，不当作没有） */
+  const VOICE_PROBE_MS = 2500;
 
   /** 作用音效文件名（用户提供，放在 assets/sounds/） */
   const SOUND_FILE = {
@@ -132,7 +140,12 @@
     '枭姬': 'XiaoJi',
     '结姻': 'JieYin',
     '反馈': 'FanKui',
-    '鬼才': 'GuiCai'
+    '鬼才': 'GuiCai',
+    // ★ 迟暮的丞相·诸葛亮 / 甄宓
+    '观星': 'GuanXing',
+    '空城': 'KongCheng',
+    '倾国': 'QingGuo',
+    '洛神': 'LuoShen'
   };
 
   let bgm = null;
@@ -141,6 +154,8 @@
   let bgmRetryFn = null;          // 自动播放被拦时的一次性手势补播
   const failed = new Set();       // 探测/播放失败过的 url，不再反复请求
   const dead = new Set();         // 本局已播过阵亡语音的角色，避免重复
+  /** 技能语音段数缓存：`<立绘前缀>_<技能拼音>` → { count, done } */
+  const voiceSets = new Map();
   let lastSkill = null;           // { key, t } 短时去重
   let lastCard = null;            // 使用牌语音的短时去重
   const calls = { bgm: [], skill: [], death: [], card: [], effect: [] };  // 供自测核对，不影响运行
@@ -200,12 +215,149 @@
     return fp + '-' + (ch.voiceName || ch.id || 'Unknown');
   }
 
-  /** 技能语音 url；未知技能（装备技 / 未登记角色技）返回 null → 不播 */
+  /**
+   * 技能语音的「第 n 段」url。
+   * ★ 编号从 0 开始：`…_LongHun0.webm`、`…_LongHun1.webm` …
+   */
+  function variantUrl(base, py, n) {
+    return VOICE_DIR + base + '_' + py + (n || 0) + '.webm';
+  }
+
+  /**
+   * 技能语音 url（**第 0 段**，即素材命名的主版本）。
+   * 未知技能（装备技 / 未登记角色技）返回 null → 不播。
+   * 真正播放时由 playSkill() 在 0..count-1 里随机挑一段。
+   */
   function skillUrl(playerOrChar, skillName) {
     const base = voiceBase(playerOrChar);
     const py = SKILL_PINYIN[String(skillName || '').trim()];
     if (!base || !py) return null;
-    return VOICE_DIR + base + '_' + py + '.webm';
+    return variantUrl(base, py, 0);
+  }
+
+  /**
+   * 这个技能当前**已探测到**的全部语音 url（至少 1 个；未知技能 → []）。
+   * 只读不探测：探测由 prewarm() / playSkill() 在后台推进。
+   */
+  function skillUrls(playerOrChar, skillName) {
+    const base = voiceBase(playerOrChar);
+    const py = SKILL_PINYIN[String(skillName || '').trim()];
+    if (!base || !py) return [];
+    const rec = voiceSets.get(base + '_' + py);
+    const n = Math.max(1, (rec && rec.count) || 1);
+    const out = [];
+    for (let i = 0; i < n; i++) out.push(variantUrl(base, py, i));
+    return out;
+  }
+
+  /** 角色自己的技能名清单（用于开局预热探测；只认登记过拼音的角色技） */
+  function skillNamesOf(ch) {
+    const sk = (ch && ch.skill) || {};
+    const names = [];
+    const push = (n) => {
+      const t = String(n || '').trim();
+      if (t && names.indexOf(t) < 0) names.push(t);
+    };
+    push(sk.name);
+    String(sk.titles || '').split(/[·・|｜,，/]/).forEach(push);
+    Object.keys(sk.fragments || {}).forEach(push);
+    return names;
+  }
+
+  /**
+   * 探测「这段语音文件在不在」。
+   * 用 Audio 的 loadedmetadata / error 事件判断，返回三态：
+   *   · true      文件在（拿到时长）；
+   *   · false     确定没有（404 / 解码失败）；
+   *   · 'unknown' 超时 / 环境里没有 Audio —— 说不准，下次再试（别把它当「没有」，
+   *               否则一次慢请求就会让这个技能永远只剩第 0 段）。
+   * 任何异常都不外抛。
+   */
+  function probeVoiceUrl(url) {
+    const Ctor = AudioCtor();
+    if (!Ctor || !url) return Promise.resolve('unknown');
+    if (failed.has(url)) return Promise.resolve(false);
+    return new Promise((resolve) => {
+      let a = null;
+      try { a = new Ctor(); } catch (e) { resolve('unknown'); return; }
+      let done = false;
+      let timer = null;
+      const finish = (state) => {
+        if (done) return;
+        done = true;
+        if (timer && typeof clearTimeout === 'function') clearTimeout(timer);
+        // 探测实例用完即弃（取消 src 让浏览器尽快放掉这次请求）
+        try { if (a && a.removeAttribute) a.removeAttribute('src'); } catch (e) {}
+        resolve(state);
+      };
+      if (typeof a.addEventListener === 'function') {
+        a.addEventListener('loadedmetadata', () => finish(true));
+        a.addEventListener('loadeddata', () => finish(true));
+        a.addEventListener('canplaythrough', () => finish(true));
+        a.addEventListener('error', () => finish(false));
+      }
+      try {
+        a.preload = 'metadata';
+        a.src = url;
+      } catch (e) { finish(false); return; }
+      if (typeof setTimeout === 'function') {
+        timer = setTimeout(() => finish('unknown'), VOICE_PROBE_MS);
+        // Node 自测里别让探测计时器拖住进程退出
+        if (timer && typeof timer.unref === 'function') timer.unref();
+      }
+    });
+  }
+
+  /**
+   * 拿到（必要时后台探测）某角色某技能的语音段数。
+   * 顺序探测 1、2、3…，遇到第一个确定不存在的就停 —— 所以
+   * **每段都是一个真实文件、且从 0 开始连续编号**时结果才正确（这正是素材规则）。
+   * @returns {{count:number, done:boolean}} 同步返回当前已知状态
+   */
+  function ensureVoiceSet(base, py) {
+    const key = base + '_' + py;
+    const old = voiceSets.get(key);
+    const now = Date.now();
+    // 已探完 / 正在探 / 刚失败过（5 秒内）→ 直接用现值，不重复发请求
+    if (old && (old.done || old.pending || (old.lastTry && now - old.lastTry < 5000))) {
+      return old;
+    }
+    const rec = old || { count: 1, done: false };
+    rec.pending = true;
+    rec.lastTry = now;
+    voiceSets.set(key, rec);
+    Promise.resolve()
+      .then(async () => {
+        for (let i = 1; i < MAX_VOICE_VARIANTS; i++) {
+          const r = await probeVoiceUrl(variantUrl(base, py, i));
+          if (r === true) { rec.count = i + 1; continue; }
+          // 说不准（超时）→ 保留现状，下次再探；确定没有 → 到此为止
+          if (r !== false) { rec.done = false; rec.pending = false; return; }
+          break;
+        }
+        rec.done = true;
+        rec.pending = false;
+      })
+      .catch(() => { rec.done = false; rec.pending = false; });
+    return rec;
+  }
+
+  /**
+   * 开局预热：把本局参战角色的技能语音段数探一遍，这样第一次发动就能随机。
+   * 传 Player[] 或 char[] 都行；对局外的角色（联机队友/对手）由各自前端探。
+   */
+  function prewarm(charList) {
+    const list = Array.isArray(charList) ? charList : (charList ? [charList] : []);
+    list.forEach((item) => {
+      const ch = (item && item.char) ? item.char : item;
+      if (!ch) return;
+      const base = voiceBase(ch);
+      if (!base) return;
+      skillNamesOf(ch).forEach((name) => {
+        const py = SKILL_PINYIN[name];
+        if (py) ensureVoiceSet(base, py);
+      });
+    });
   }
 
   /** 阵亡语音 url */
@@ -281,15 +433,33 @@
     try { bgm.pause(); } catch (e) { /* 静默 */ }
   }
 
-  /** 技能触发：与技能大字同一个入口（ui.skillFX）调用 */
+  /**
+   * 技能触发：与技能大字同一个入口（ui.skillFX）调用。
+   * ★ 同一技能有多段语音时**随机挑一段**：
+   *   · 段数由 ensureVoiceSet 在后台探测（开局 prewarm 通常会先探好）；
+   *   · 已确认坏掉的段（failed）不进候选池；
+   *   · 还没探完（count=1）时先播第 0 段，探测结果下次生效。
+   */
   function playSkill(playerOrChar, skillName) {
-    const url = skillUrl(playerOrChar, skillName);
-    if (!url) return;                       // 装备技能 / 未登记 → 不播
+    const base = voiceBase(playerOrChar);
+    const py = SKILL_PINYIN[String(skillName || '').trim()];
+    if (!base || !py) return;               // 装备技能 / 未登记 → 不播
     const ch = (playerOrChar && playerOrChar.char) ? playerOrChar.char : playerOrChar;
     const key = (ch && (ch.id || ch.name)) + '|' + skillName;
     const now = Date.now();
     if (lastSkill && lastSkill.key === key && now - lastSkill.t < SKILL_DEDUPE_MS) return;
     lastSkill = { key: key, t: now };
+
+    const rec = ensureVoiceSet(base, py);
+    const count = Math.max(1, (rec && rec.count) || 1);
+    const pool = [];
+    for (let i = 0; i < count; i++) {
+      const u = variantUrl(base, py, i);
+      if (!failed.has(u)) pool.push(u);
+    }
+    const url = pool.length
+      ? pool[Math.floor(Math.random() * pool.length)]
+      : variantUrl(base, py, 0);            // 全坏 → 交给 make() 静默
     calls.skill.push(url);
     play(make(url, VOICE_VOLUME, false), url);
   }
@@ -410,6 +580,7 @@
     bgmPaused = false;
     failed.clear();
     dead.clear();
+    voiceSets.clear();
     lastSkill = null;
     lastCard = null;
     calls.bgm.length = 0;
@@ -440,6 +611,17 @@
     playSelfHurt: playSelfHurt,
     voiceBase: voiceBase,
     skillUrl: skillUrl,
+    skillUrls: skillUrls,
+    variantUrl: variantUrl,
+    voiceKey: (playerOrChar, skillName) => {
+      const base = voiceBase(playerOrChar);
+      const py = SKILL_PINYIN[String(skillName || '').trim()];
+      return (base && py) ? base + '_' + py : null;
+    },
+    prewarm: prewarm,
+    MAX_VOICE_VARIANTS: MAX_VOICE_VARIANTS,
+    /** 自测 / 排查用：探测某个语音文件是否存在（Promise<boolean>） */
+    probeVoice: probeVoiceUrl,
     deathUrl: deathUrl,
     cardUrl: cardUrl,
     playCard: playCard,
@@ -451,6 +633,8 @@
     reset: reset,
     // 只读内部状态（测试 / 排查用）
     state: () => ({ bgmStarted, bgmPaused, failed: Array.from(failed),
-                    dead: Array.from(dead), calls })
+                    dead: Array.from(dead), calls }),
+    /** 自测用：语音段数缓存（key = 立绘前缀_技能拼音 → { count, done }） */
+    _voiceSets: voiceSets
   };
 })(typeof window !== 'undefined' ? window : globalThis);

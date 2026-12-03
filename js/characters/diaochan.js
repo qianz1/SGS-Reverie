@@ -200,6 +200,17 @@
           const attacker = picks[0];
           const defender = picks[1];
 
+          // ★【空城】等「不能成为【决斗】目标」的锁定技：选到了也不产生【决斗】。
+          //   不能把不合法目标交给 Tricks.use —— 它会按「预设目标不合法」改走
+          //   重新选目标，等于把这次决斗换成了另一个人。
+          if (typeof defender.hook === 'function' &&
+              defender.hook('cannotBeTarget', game, attacker, makeDuel(), 'juedou')) {
+            if (SGS.log) {
+              SGS.log(defender.name + ' 不能成为【决斗】的目标，【离间】不产生【决斗】。', 'warn');
+            }
+            return true;
+          }
+
           if (typeof game.announceSkill === 'function') {
             game.announceSkill(player, '离间');
           }

@@ -201,6 +201,9 @@
   <!-- 【火计·火攻】查看目标手牌面板：使用者点选一张让目标展示（正面，不用牌背） -->
   <div id="huogong-peek-panel" class="peek-panel hidden"></div>
 
+  <!-- 【观星】牌堆顶 / 牌堆底 两排排序面板：拖动牌在两排之间移动并调整顺序 -->
+  <div id="guanying-panel" class="gy-panel hidden"></div>
+
   <!-- 队友手牌面板：点击队友角色框左下角的手牌数弹出（只读，2v2 同阵营互看） -->
   <div id="team-hand-panel" class="peek-panel team-hand-panel hidden"></div>
 
@@ -376,6 +379,10 @@
 <script src="js/characters/diaochan.js"></script>
 <script src="js/characters/sunshangxiang.js"></script>
 <script src="js/characters/simayi.js"></script>
+<!-- ★ 迟暮的丞相·诸葛亮：与上面的诸葛亮（卧龙）是**两个独立角色**（id 不同、技能不同）。
+     这里的引入位置同时决定了选将界面的卡片顺序 → 排在司马懿之后、甄宓之前。 -->
+<script src="js/characters/zhugeliang1.js"></script>
+<script src="js/characters/zhenfu.js"></script>
 <script src="js/player.js"></script>
 <script src="js/ai.js"></script>
 <script src="js/ui.js"></script>

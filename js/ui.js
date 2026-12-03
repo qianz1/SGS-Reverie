@@ -300,7 +300,9 @@
     waitTrickCard: { mode: 'trick', at: 1 },
     waitWugu: { mode: 'wugu', at: 1 },
     waitReveal: { mode: 'reveal', at: 1, info: (a) => ({ title: (a[3] || {}).title }) },
-    waitPeekHand: { mode: 'peek', at: 0 }
+    waitPeekHand: { mode: 'peek', at: 0 },
+    // ★【观星】：签名 (game, player, cards, opts) → 决策者是第 2 个参数
+    waitGuanying: { mode: 'guanying', at: 1 }
   };
   SGS.ASK_NOTICE_CALLS = ASK_NOTICE_CALLS;
 
@@ -362,6 +364,15 @@
         window.addEventListener('pointermove', (e) => this.onHandPointerMove(e));
         window.addEventListener('pointerup', () => this.onHandPointerUp());
         window.addEventListener('pointercancel', () => this.onHandPointerUp());
+        // ★【观星】面板的拖牌：按下挂在面板（事件委托，面板内容会重绘），
+        //   move / up 挂 window —— 指针拖出面板甚至拖到角色框上也还在跟手。
+        window.addEventListener('pointermove', (e) => this.onGuanyingPointerMove(e));
+        window.addEventListener('pointerup', () => this.onGuanyingPointerUp());
+        window.addEventListener('pointercancel', () => this.onGuanyingPointerUp());
+      }
+      const gyPanel = $('guanying-panel');
+      if (gyPanel && typeof gyPanel.addEventListener === 'function') {
+        gyPanel.addEventListener('pointerdown', (e) => this.onGuanyingPointerDown(e));
       }
 
       // 窗口尺寸变化时重新计算 >8 张手牌的叠放间距
@@ -878,6 +889,8 @@
       const all = [
         // 伤逝 / 渐营 / 闭月：到点自动摸牌，勾选语义是「自动摸牌」
         '伤逝', '渐营', '闭月',
+        // 洛神：勾选语义是「自动获得牌并重复此流程」（默认勾上）
+        '洛神',
         // 称象 / 涯角 / 利驭 / 反馈 / 鬼才：默认不勾（到点询问是否发动）
         '称象', '涯角', '利驭', '反馈', '鬼才'
       ];
@@ -924,16 +937,26 @@
         skillWrap.classList.toggle('hidden', !name);
       }
       if (name) {
-        // 伤逝 / 渐营 / 闭月的效果是「自动摸牌」，其余是「到点自动发动」——
+        // 伤逝 / 渐营 / 闭月 / 洛神的效果是「自动摸牌」，其余是「到点自动发动」——
         // 标签按技能区分，玩家一眼能看出勾了会怎样。
         const isDraw = name === '伤逝' || name === '渐营' || name === '闭月';
         const label = names.join(' / ');
         if (skillLabel) {
-          skillLabel.textContent = label + (isDraw ? '自动摸牌' : '自动发动');
+          // ★【洛神】的勾选语义只作用于「判定结果有效后是否重复」，
+          //   不代表自动发动（发动与否每次都会问），所以单独给文案
+          skillLabel.textContent = name === '洛神'
+            ? label + '自动重复流程'
+            : label + (isDraw ? '自动摸牌' : '自动发动');
         }
         if (skillWrap && skillWrap.setAttribute) {
-          skillWrap.setAttribute('title', '勾选：达成条件时自动' +
-            (isDraw ? '摸牌' : '发动') + '；取消：询问是否发动【' + label + '】');
+          if (name === '洛神') {
+            skillWrap.setAttribute('title',
+              '勾选：判定为黑色时自动重复此流程（发动与否仍然每次询问）；' +
+              '取消：每次判定后询问是否重复【' + label + '】');
+          } else {
+            skillWrap.setAttribute('title', '勾选：达成条件时自动' +
+              (isDraw ? '摸牌' : '发动') + '；取消：询问是否发动【' + label + '】');
+          }
         }
         if (skillBox) {
           // ★ 多个技能共用一格勾选框：全部开启才算「已勾」
@@ -1400,6 +1423,8 @@
       if (mode === 'play') return 15;
       if (mode === 'discard' || mode === 'pick' || mode === 'trick' ||
           mode === 'choice' || mode === 'optional') return 12;
+      // ★【观星】要拖牌排序，给与「选牌」同档的时间
+      if (mode === 'guanying') return 12;
       return 8;
     }
 
@@ -1430,6 +1455,7 @@
         case 'wugu': return '选牌';
         case 'peek': return '查看手牌';
         case 'reveal': return it.title || '亮牌';
+        case 'guanying': return '观星';
         default: return '';
       }
     }
@@ -4932,6 +4958,7 @@
       this.clearTargetPickMarks();
       if (pd.mode === 'trick') this.closeTargetPanel();
       if (pd.mode === 'peek') this.closePeekPanel();
+      if (pd.mode === 'guanying') this.closeGuanyingPanel();
       // ★ 亮牌：如果还有公共亮牌面板，就切回只读版继续展示（让所有人看清
       //   获得了哪几张），由技能自己稍后 closeRevealPanel；否则直接收起。
       if (pd.mode === 'reveal') {
@@ -5673,6 +5700,234 @@
       if (panel.classList) panel.classList.add('hidden');
     }
 
+    /* ---------------- 【观星】牌堆顶 / 牌堆底 排序面板 ---------------- */
+
+    /**
+     * ★【观星】：观看牌堆顶 N 张，按顺序分到「牌堆顶 / 牌堆底」两排。
+     *   版式与【顺手牵羊 / 过河拆桥】的目标牌区面板一致：左侧竖排金字标签
+     *   写「牌堆顶 / 牌堆底」，右侧横排卡牌。
+     *   交互：拖动卡牌在两排之间移动、同排内改顺序；直接点一张牌则换到另一排末尾
+     *   （触屏 / 拖拽不便时的等价操作）。拖动中的浮层由 .gy-ghost 绘制。
+     * 返回 `{ top: [id…], bottom: [id…] }`（只回传 id：联机客机解不出牌堆里的牌）。
+     */
+    waitGuanying(game, player, cards, opts) {
+      opts = opts || {};
+      const list = (cards || []).slice();
+      return new Promise((resolve) => {
+        this.pending = {
+          mode: 'guanying', player, game, resolve,
+          orig: list.slice(),
+          top: list.slice(),
+          bottom: [],
+          onTop: false
+        };
+        this.setHint('【观星】：请调整牌序，排好后点【确认】。');
+        this.refreshActions();
+        this.render(game);
+        this.renderGuanyingPanel();
+      });
+    }
+
+    /** 观星面板：两排牌（左侧竖排标签）+「恢复原顺序 / 确认」 */
+    renderGuanyingPanel() {
+      const pd = this.pending && this.pending.mode === 'guanying' ? this.pending : null;
+      const panel = $('guanying-panel');
+      if (!panel) return;
+      if (!pd) return this.closeGuanyingPanel();
+      const row = (zone, label, list) =>
+        '<div class="gy-row" data-zone="' + zone + '">' +
+          '<div class="tp-label">' + label + '</div>' +
+          '<div class="gy-cards" data-zone="' + zone + '">' +
+            (list.length
+              ? list.map((c) => '<div class="gy-card" data-id="' + c.id + '">' +
+                  this.cardHTML(c) + '</div>').join('')
+              : '<div class="gy-empty">（空）</div>') +
+          '</div>' +
+        '</div>';
+      panel.innerHTML =
+        '<div class="tp-title">观星</div>' +
+        row('top', '牌堆顶', pd.top) +
+        row('bottom', '牌堆底', pd.bottom) +
+        '<div class="tp-foot gy-foot">' +
+          '<span class="gy-tip">拖动卡牌调整顺序</span>' +
+          '<button class="btn" data-act="reset" type="button">恢复原顺序</button>' +
+          '<button class="btn primary" data-act="ok" type="button">确认</button>' +
+        '</div>';
+      if (panel.classList) panel.classList.remove('hidden');
+      const acts = (typeof panel.querySelectorAll === 'function')
+        ? panel.querySelectorAll('.gy-foot .btn') : [];
+      Array.prototype.forEach.call(acts, (btn) => {
+        if (!btn || typeof btn.addEventListener !== 'function') return;
+        btn.addEventListener('click', () => {
+          const act = btn.dataset ? btn.dataset.act : '';
+          if (act === 'reset') {
+            pd.top = pd.orig.slice();
+            pd.bottom = [];
+            this.renderGuanyingPanel();
+            return;
+          }
+          this.finish({
+            top: pd.top.map((c) => c.id),
+            bottom: pd.bottom.map((c) => c.id)
+          });
+        });
+      });
+    }
+
+    closeGuanyingPanel() {
+      const panel = $('guanying-panel');
+      this._gyDrag = null;
+      this._gyDrop = null;
+      if (!panel) return;
+      panel.innerHTML = '';
+      if (panel.classList) panel.classList.add('hidden');
+    }
+
+    /**
+     * ★ 把一张牌移动到指定排的指定位置（观星拖动 / 点击共用）。
+     * @param {object} pd   观星的 pending
+     * @param {string} id   牌 id
+     * @param {string} zone 'top' | 'bottom'
+     * @param {number} [index] 目标下标（口径：**把这张牌取出来之后**的插入位置，
+     *                  与 guanyingDropAt 一致；不传 = 排到末尾）
+     * @returns {boolean} 是否真的移动了
+     */
+    guanyingMove(pd, id, zone, index) {
+      if (!pd || (zone !== 'top' && zone !== 'bottom')) return false;
+      const from = pd.top.some((c) => String(c.id) === String(id)) ? 'top'
+        : (pd.bottom.some((c) => String(c.id) === String(id)) ? 'bottom' : null);
+      if (!from) return false;
+      // 同排内点一下（没给下标）= 位置不变，不做无意义的移动
+      if (from === zone && (index == null || index < 0)) return false;
+      const src = from === 'top' ? pd.top : pd.bottom;
+      const dst = zone === 'top' ? pd.top : pd.bottom;
+      const i = src.findIndex((c) => String(c.id) === String(id));
+      const card = src.splice(i, 1)[0];
+      // ★ index 已经是「取出后」的下标，不再需要「同排前移减一」的修正 ——
+      //   旧代码那一步正是「前面的牌拖不到本排最后一位」的根因（会落在倒数第二）。
+      const at = (index == null) ? dst.length : Math.max(0, Math.min(index, dst.length));
+      dst.splice(at, 0, card);
+      return true;
+    }
+
+    /**
+     * 指针落在哪一排的哪个位置（用于拖动时的插入点 / 高亮）。
+     * ★ 插入下标按「**去掉正在拖的这张**」之后的排列计算：某张牌中线右侧
+     *   就是它前面的空位；一直拖到这一排最后一张牌的右半边 / 队列之外，
+     *   index = 张数 = 排到末尾。这样「第一张直接拖到本排最后」也能一次到位。
+     */
+    guanyingDropAt(x, y, dragId) {
+      const panel = $('guanying-panel');
+      if (!panel || typeof panel.querySelectorAll !== 'function') return null;
+      const rows = panel.querySelectorAll('.gy-cards');
+      let best = null;
+      Array.prototype.forEach.call(rows, (row) => {
+        if (!row || typeof row.getBoundingClientRect !== 'function') return;
+        const r = row.getBoundingClientRect();
+        const inside = y >= r.top && y <= r.bottom;
+        const dist = inside ? 0 : Math.min(Math.abs(y - r.top), Math.abs(y - r.bottom));
+        const kids = Array.prototype.slice.call(row.querySelectorAll('.gy-card'))
+          .filter((k) => !(dragId != null && k.dataset &&
+            String(k.dataset.id) === String(dragId)));
+        let index = kids.length;
+        for (let i = 0; i < kids.length; i++) {
+          const kr = kids[i].getBoundingClientRect();
+          if (x < kr.left + kr.width / 2) { index = i; break; }
+        }
+        if (!best || dist < best.dist) {
+          best = { zone: row.dataset.zone, index: index, dist: dist };
+        }
+      });
+      return best;
+    }
+
+    /** 观星面板上的按下：记录起点（真正的拖动阈值在 move 里判断） */
+    onGuanyingPointerDown(e) {
+      const pd = this.pending;
+      if (!pd || pd.mode !== 'guanying') return;
+      const el = (e && e.target && typeof e.target.closest === 'function')
+        ? e.target.closest('.gy-card') : null;
+      if (!el || !el.dataset || !el.dataset.id) return;
+      let rect = null;
+      try { rect = el.getBoundingClientRect(); } catch (err) { rect = null; }
+      this._gyDrag = {
+        id: el.dataset.id, el: el, rect: rect,
+        startX: e.clientX || 0, startY: e.clientY || 0,
+        x: e.clientX || 0, y: e.clientY || 0,
+        moved: false, ghost: null, target: null
+      };
+      if (typeof e.preventDefault === 'function') e.preventDefault();
+    }
+
+    onGuanyingPointerMove(e) {
+      const d = this._gyDrag;
+      if (!d) return;
+      d.x = e.clientX || 0;
+      d.y = e.clientY || 0;
+      if (!d.moved && Math.abs(d.x - d.startX) + Math.abs(d.y - d.startY) < 6) return;
+      if (!d.moved) {
+        d.moved = true;
+        if (d.el && d.el.classList) d.el.classList.add('dragging');
+        this.makeGuanyingGhost(d);
+      }
+      if (d.ghost && d.ghost.style) {
+        d.ghost.style.left = d.x + 'px';
+        d.ghost.style.top = d.y + 'px';
+      }
+      d.target = this.guanyingDropAt(d.x, d.y, d.id);
+      this.markGuanyingDrop(d.target);
+    }
+
+    onGuanyingPointerUp() {
+      const d = this._gyDrag;
+      this._gyDrag = null;
+      if (!d) return;
+      if (d.ghost && d.ghost.parentNode) d.ghost.parentNode.removeChild(d.ghost);
+      if (d.el && d.el.classList) d.el.classList.remove('dragging');
+      this.markGuanyingDrop(null);
+      const pd = this.pending;
+      if (!pd || pd.mode !== 'guanying') return;
+      if (!d.moved) {
+        // 点击（没拖动）：直接换到另一排末尾，触屏也能用
+        const fromTop = pd.top.some((c) => String(c.id) === String(d.id));
+        if (this.guanyingMove(pd, d.id, fromTop ? 'bottom' : 'top', null)) {
+          this.renderGuanyingPanel();
+        }
+        return;
+      }
+      const t = d.target || this.guanyingDropAt(d.x, d.y, d.id);
+      if (!t) return;
+      if (this.guanyingMove(pd, d.id, t.zone, t.index)) this.renderGuanyingPanel();
+    }
+
+    /** 拖动中的跟随浮层（克隆卡面，固定定位在指针上） */
+    makeGuanyingGhost(d) {
+      if (typeof document === 'undefined' || !document.createElement ||
+          !document.body || !d.el || !d.rect) return;
+      const g = document.createElement('div');
+      g.className = 'gy-ghost';
+      g.innerHTML = d.el.innerHTML;
+      if (g.style) {
+        g.style.width = d.rect.width + 'px';
+        g.style.height = d.rect.height + 'px';
+        g.style.left = d.x + 'px';
+        g.style.top = d.y + 'px';
+      }
+      document.body.appendChild(g);
+      d.ghost = g;
+    }
+
+    /** 高亮当前拖到的落点排 */
+    markGuanyingDrop(target) {
+      const panel = $('guanying-panel');
+      if (!panel || typeof panel.querySelectorAll !== 'function') return;
+      const rows = panel.querySelectorAll('.gy-cards');
+      Array.prototype.forEach.call(rows, (row) => {
+        if (!row || !row.classList) return;
+        row.classList.toggle('drop', !!(target && target.zone === row.dataset.zone));
+      });
+    }
+
     /* ---------------- 亮牌多选面板（【称象】） ---------------- */
 
     /** 一组牌的点数和（A=1、J/Q/K = 11/12/13） */
@@ -6064,26 +6319,23 @@
     }
 
     /**
-     * ★【顺手牵羊】/【过河拆桥】的素材范围（**AI / 自动演示**口径）：
+     * ★【顺手牵羊】/【过河拆桥】/【利驭】的素材范围（**AI / 自动演示**口径）：
      *   · 目标是队友 → 只拿判定区的牌（乐不思蜀 / 兵粮寸断 / 闪电），
-     *     即「帮队友解控」；队友没有判定牌时本来就不该成为目标。
+     *     即「帮队友解控」；
      *   · 目标是敌人（含 1v1 的唯一对手）→ 只拿手牌 / 装备区，
      *     绝不替对手拆掉他自己判定区里的负面牌（那等于帮他解控）。
+     * 没有符合的牌时返回**空数组**：宁可不用，也不乱拆 —— 旧实现会退回
+     * 原集合，于是拆掉了队友的手牌 / 替敌人解了控。
      * 真人操作不受此限制：目标牌区面板仍然三个区域都能点。
      */
     trickZoneFilter(entries, user, target, trickCard, game) {
       const list = entries || [];
       const t = trickCard && trickCard.type;
-      if (t !== 'shunshou' && t !== 'guohe') return list;
+      if (t !== 'shunshou' && t !== 'guohe' && t !== 'liyu') return list;
       const g = game || this.game;
       const ally = !!(g && g.teamMode && typeof g.isTeammate === 'function' &&
         g.isTeammate(user, target));
-      if (ally) {
-        const delayed = list.filter((e) => e.zone === 'delayed');
-        return delayed.length ? delayed : list;
-      }
-      const solid = list.filter((e) => e.zone !== 'delayed');
-      return solid.length ? solid : list;
+      return list.filter((e) => (ally ? e.zone === 'delayed' : e.zone !== 'delayed'));
     }
 
     /**

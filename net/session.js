@@ -138,6 +138,9 @@
     // ★【称象】亮牌多选：签名 (game, player, cards, opts) → 决策者是第 1 个参数。
     //   不加这条时远端玩家的称象会弹在主机屏幕上（主机替他选），客机永远等不到。
     waitReveal: 1,
+    // ★【观星】牌堆顶 / 牌堆底排序：签名 (game, player, cards, opts) → 决策者第 1 个参数。
+    //   牌堆内容只发给决策者（ask 帧里带牌面），回传只带牌的 id。
+    waitGuanying: 1,
     waitOptional: 0, waitWuXie: 0
   };
   Net.WAIT_INDEX = WAIT_INDEX;

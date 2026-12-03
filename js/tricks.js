@@ -164,6 +164,17 @@
       const entry = SGS.Zones.take(target, id);
       if (entry) return entry;
     }
+    // ★ AI / 自动演示（面板没有给出有效 id）：按「拆顺口径」收窄后再取 ——
+    //   队友只拆判定区，敌人只拆手牌 / 装备区；没有符合条件的牌就不拆
+    //   （返回 null，效果落空，而不是替敌人解控）。
+    if (SGS.Zones && typeof SGS.Zones.stealPool === 'function' &&
+        !SGS.isDecider(user)) {
+      const ally = !!(game.teamMode && typeof game.isTeammate === 'function' &&
+        game.isTeammate(user, target));
+      const pool = SGS.Zones.stealPool(target, ally);
+      if (!pool.length) return null;
+      return SGS.Zones.take(target, pool[Math.floor(Math.random() * pool.length)].id);
+    }
     // 界面未返回有效 id 时随机兜底（优先暗手牌，其次明牌）
     return SGS.Zones.takeRandom(target);
   }

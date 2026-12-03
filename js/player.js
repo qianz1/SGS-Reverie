@@ -33,6 +33,28 @@
     wuXieUnrespondable(player) {
       return false;
     },
+    /**
+     * ★ 这张牌能否指定该角色为目标（【空城】：没有手牌时不能成为【杀】或
+     *   【决斗】的目标）。由 Game.listTargets() 对每个候选角色询问，
+     *   返回 true = 从候选池里排除该角色（被动技能，锁定技）。
+     * @param {object} game
+     * @param {object} user  使用这张牌的角色
+     * @param {object} card  正在使用的牌（可能是虚拟牌）
+     * @param {string} asType 实际当作的牌型（【杀】家族为 'sha' / 'huosha' / 'leisha'）
+     */
+    cannotBeTarget(player, game, user, card, asType) {
+      return false;
+    },
+    /**
+     * ★ 手牌数**归零的那一刻**（使用 / 弃置 / 被拆 / 技能弃牌…任意来源）。
+     * 由 Game 在 Player.removeCard 收口回调里触发，只用于**表现层**：
+     * 【空城】这类「没有手牌时生效」的锁定技在这里播技能大字 / 语音。
+     * 判定本身仍走 cannotBeTarget，不受这里影响。
+     * 参数顺序：经 player.hook() 分发，第一个参数恒为玩家本人。
+     */
+    onHandEmpty(player, game) {
+      return undefined;
+    },
     /** 出牌阶段每使用一张牌后触发（【渐营】：与上一张同花色/点数则直接摸牌） */
     onPlayCard(game, player, current, previous) {
       return undefined;

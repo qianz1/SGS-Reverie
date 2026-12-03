@@ -121,6 +121,23 @@
   function hasDisposable(player) { return disposable(player).length > 0; }
 
   /**
+   * ★ 拆 / 顺类效果（【过河拆桥】【顺手牵羊】【利驭】）的**可拿牌范围**，
+   *   AI 与自动演示统一走这个口径（真人操作不受限制）：
+   *   · 目标是队友 → 只允许判定区的牌（乐不思蜀 / 兵粮寸断 / 闪电），
+   *     即「帮他解控」；
+   *   · 目标是敌人 → 只允许手牌区 / 装备区，绝不替他拆掉他自己判定区里
+   *     的负面牌（那等于帮他解控）。
+   * 返回的数组为空 = 对这名角色用这张牌是白费 —— 调用方应当「宁可不用」，
+   * 而不是退回原集合乱拆（旧实现正是这么做，才会拆掉队友的手牌）。
+   */
+  function stealPool(target, isAlly) {
+    const all = list(target);
+    return isAlly
+      ? all.filter((e) => e.zone === 'delayed')
+      : all.filter((e) => e.zone !== 'delayed');
+  }
+
+  /**
    * 从对应区域真正取走一张牌，找不到时返回 null（不改动任何状态）。
    * 注意：本层只做「移除」这一纯状态变更，不改体力。若取走的是装备区的
    * 【白银狮子】，调用方（tricks.js 的过河拆桥 / 顺手牵羊）还须调用
@@ -173,6 +190,7 @@
     hasAny: hasAny,
     disposable: disposable,
     hasDisposable: hasDisposable,
+    stealPool: stealPool,
     conversionCards: conversionCards,
     hasConversionCard: hasConversionCard,
     findConversionCard: findConversionCard,

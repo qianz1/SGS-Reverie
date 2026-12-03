@@ -33,9 +33,51 @@
         ? SGS.Zones.conversionCards(player).map((e) => e.card)
         : (player.hand || []).slice();
       const card = pool.find(
-        (c) => SGS.Cards.matchesFrom(c, conv.from) && player.canUseAsType(c, to)
+        (c) => SGS.Cards.matchesFrom(c, conv.from) && player.canUseAsType(c, to) &&
+          // ★ 神赵云「♥ 少于三张」时 ♥ 牌只留给【桃】用（to === 'tao'）
+          !(scenes === 'play' && to !== 'tao' && this.heartBlocked(player, c))
       );
       return card ? { card: card, conversion: conv } : null;
+    }
+
+    /**
+     * ★【龙魂】♥ 当【桃】：神赵云手里的 ♥ 牌就是半条命。
+     *   规则口径（AI）：当他手里的 ♥ 牌**少于三张**时，出牌阶段一律不再把
+     *   ♥ 牌当别的牌使用或打出 —— 真正的【桃】、以及「♥ 当【桃】」的龙魂
+     *   转化不受限制；弃牌阶段同样最后才弃 ♥（见 pickDiscards）。
+     *   返回 true = 现在处于「♥ 冻结」状态。
+     */
+    heartLocked(player) {
+      const sk = player && player.skill;
+      if (!sk || String(sk.titles || '').indexOf('龙魂') < 0) return false;
+      const pool = (SGS.Zones && typeof SGS.Zones.conversionCards === 'function')
+        ? SGS.Zones.conversionCards(player).map((e) => e.card)
+        : (player.hand || []);
+      return pool.filter((c) => c && c.suit === '\u2665').length < 3;
+    }
+
+    /** 这张牌此刻是否被「♥ 少于三张」锁住（不能当别的牌用掉） */
+    heartBlocked(player, card) {
+      return !!(card && card.suit === '\u2665' && this.heartLocked(player));
+    }
+
+    /**
+     * ★ 拆顺类（【顺手牵羊】/【过河拆桥】）此刻有没有「该拆的牌」的目标：
+     *   · 敌人 → 只认手牌区 / 装备区（绝不替他拆判定区里的乐 / 兵 / 闪电）；
+     *   · 队友 → 只认判定区（帮他解控），能改判的队友（【鬼才】）不用帮。
+     *   一个都没有就别用这张牌 —— 宁可不用，也不拆队友的手牌。
+     *   候选范围统一由 SGS.Zones.stealPool() 给出，与 UI 的自动选牌同源。
+     */
+    hasStealTarget(game, player, card) {
+      if (!game || typeof game.listTargets !== 'function') return false;
+      const targets = game.listTargets(player, card) || [];
+      return targets.some((t) => {
+        const ally = this.isTeammate(player, t);
+        if (ally && this.isJudgeHacker(t)) return false;
+        const pool = (SGS.Zones && typeof SGS.Zones.stealPool === 'function')
+          ? SGS.Zones.stealPool(t, ally) : [];
+        return pool.length > 0;
+      });
     }
 
     /* ---------------- 2v2 阵营判断 ---------------- */
@@ -104,17 +146,28 @@
       const g = this.game;
 
       // 0) 一次性主动技（【涅槃】）：角色文件自己决定时机，规则层走统一入口
-      //    ★ aiLast：这类技能会「弃光三个区域的牌」再重来（【涅槃】），
-      //      先把能用的牌都用掉才划算 —— 记下来，留到出牌阶段末尾再发动。
+      //    ★ aiLast：**手牌无可使用时才发动**的主动技 —— 【涅槃】（弃光三个
+      //      区域再重来）、【翦灭】（弃牌比大小）都属于「先把能用的牌都用掉
+      //      才划算」，记下来留到出牌阶段末尾（第 10 步）再发动。
+      //    ★【三陈】：弃牌类型均不同时技能「视为未发动」，同回合可以接着发动
+      //      （角色文件里先自己、再队友），所以这里改成小循环而不是只问一次；
+      //      限一次 / 限定技用完后 canUseSkillAction 会变 false，循环自然结束。
       let deferredAction = null;
-      for (const action of SGS.availableSkillActions(player, 'play')) {
-        const name = typeof action.aiChoice === 'function'
-          ? action.aiChoice(g, player, 'play') : action.name;
-        if (name !== action.name) continue;
-        if (action.aiLast) { deferredAction = name; break; }
-        await g.useSkillAction(player, name, 'play');
+      for (let step = 0; step < 4; step++) {
+        const action = SGS.availableSkillActions(player, 'play').find((a) => {
+          const name = typeof a.aiChoice === 'function'
+            ? a.aiChoice(g, player, 'play') : a.name;
+          return name === a.name;
+        });
+        if (!action) break;
+        if (action.aiLast) { deferredAction = action.name; break; }
+        const done = await g.useSkillAction(player, action.name, 'play');
         if (g.over) return;
-        break;   // 一回合只考虑一次，避免新获得的技能把循环带飞
+        // 取消 / 没有合法目标（done === false）→ 再试也是白问，直接收手；
+        // 用完还有效（【三陈】视为未发动）→ 继续下一轮。
+        if (done === false) break;
+        if (!SGS.canUseSkillAction(player, action.name, 'play')) break;
+        await SGS.sleep(200);
       }
 
       // 1) 受伤就吃桃（满血不吃）；★【龙魂】没有真【桃】时可用 ♥ 当【桃】
@@ -136,7 +189,8 @@
 
       // 2) 装备：四件都是锁定技，装上立即生效；优先填还没有装备的空槽
       //    （诸葛连弩能解除杀次数限制，所以要在出杀之前挂上）。
-      //    ★ 张春华 / 沮授：手里有【诸葛连弩】时优先换装（连弩对他们是质变）。
+      //    ★ 三条主动换装例外（攒够杀的连弩 / 低于半血的【白银狮子】）见
+      //      pickEquipCard 的注释。
       guard = 0;
       while (guard++ < 6) {
         const card = this.pickEquipCard(player);
@@ -201,7 +255,8 @@
       //      防具也可能让杀完全无效。打不到就不喝，否则 jiuBuff 会在
       //      回合重置时被清空，白白浪费一张【酒】。
       if (!player.jiuUsed && this.canLandSha(g, player)) {
-        const jiu = player.findByType('jiu')[0];
+        // ★ 神赵云【龙魂】：♥ 的【酒】也锁住（它同时是【桃】的素材）
+        const jiu = player.findByType('jiu').find((c) => !this.heartBlocked(player, c));
         if (jiu) {
           await g.useJiu(player, jiu);
           await SGS.sleep(300);
@@ -374,6 +429,12 @@
         // ★ 敌方有司马懿（【鬼才】可改判）时绝不使用【闪电】：
         //   判定牌能被改成 ♠2~9，电死的是自己。
         .filter((c) => !(c.type === 'shandian' && this.hasEnemyJudgeHack(player)))
+        // ★ 神赵云【龙魂】：♥ 牌少于三张时锁在手里当【桃】，不当锦囊用掉
+        .filter((c) => !this.heartBlocked(player, c))
+        // ★ 拆顺类：目标身上没有「该拆的牌」时不用（1v1 同样适用）——
+        //   敌人只有判定区的牌、队友只有非判定区的牌，都算没得拆。
+        .filter((c) => (c.type !== 'shunshou' && c.type !== 'guohe') ||
+          this.hasStealTarget(game, player, c))
         // ★【渐营】：能接上「上一张牌」花色 / 点数的锦囊优先，先把摸牌链跑起来
         .sort((a, b) => {
           const ja = this.jianyingHit(player, a) ? 0 : 1;
@@ -395,19 +456,14 @@
       const single = ['huogong', 'juedou', 'shunshou', 'guohe', 'jiedaosharen',
         'lebusishu', 'bingliangcunduan'];
       if (single.indexOf(card.type) >= 0) {
-        const targets = game.listTargets(player, card);
-        // ★（AI 优化）队友判定区有牌（乐不思蜀 / 兵粮寸断 / 闪电）时，
-        //   顺手牵羊 / 过河拆桥值得**对队友**用：帮他清掉负面判定牌。
-        //   这是「拆队友」唯一的例外，其余情况仍然只打敌人。
-        //   ★ 但**能改判的队友不用帮**（司马懿【鬼才】）：判定牌他自己就能
-        //   改成想要的花色，尤其是【闪电】—— 队友有改判能力时闪电反而
-        //   是他的武器，替他拆掉纯属浪费一张牌。
+        // ★（AI 优化）顺手牵羊 / 过河拆桥：只打「真的有该拆的牌」的目标 ——
+        //   敌人只拆手牌 / 装备区（不替他拆判定区里的乐 / 兵 / 闪电），
+        //   队友只拆判定区（帮他解控；能改判的队友【鬼才】不用帮）。
+        //   一个符合条件的目标都没有 → 宁可不用这张牌。
         if (card.type === 'shunshou' || card.type === 'guohe') {
-          const canClearMate = targets.some((t) =>
-            this.isTeammate(player, t) && (t.delayed || []).length > 0 &&
-            !this.isJudgeHacker(t));
-          if (canClearMate) return true;
+          return this.hasStealTarget(game, player, card);
         }
+        const targets = game.listTargets(player, card);
         return targets.some((t) => this.isEnemy(player, t));
       }
       if (card.type === 'wanjian' || card.type === 'nanman') {
@@ -457,20 +513,41 @@
     /**
      * 本回合该装哪张装备（返回牌，或 null 表示不装了）。
      *   默认口径：只填空槽 —— 装上就是收益，不折腾已经挂着的装备。
-     *   ★ 例外：【张春华】【沮授】靠【诸葛连弩】把攒下的【杀】连出去，
-     *     手里有连弩就直接顶掉当前武器（已经挂着连弩时不重复装）。
+     *   三条「主动换装」的例外（与「只填空槽」冲突时以例外为准）：
+     *   ① 【诸葛连弩】：手里攒着两张以上【杀】（或张春华 / 沮授这类靠连弩
+     *      多刀的角色）时，连弩的价值远高于现有武器 → 直接顶掉；
+     *   ② 【白银狮子】：体力低于一半时，用一张手牌里的防具顶掉它 ——
+     *      失去白银狮子回 1 点体力，换上的防具通常也更耐用；
+     *   ③ 神赵云：♥ 牌少于三张时 ♥ 装备锁在手里当【桃】，不装上。
      */
     pickEquipCard(player) {
       if (!player || !player.hand) return null;
       const equips = player.equips || {};
-      const own = player.hand.filter((c) => SGS.Cards.isEquip(c.type));
+      const own = player.hand.filter((c) => SGS.Cards.isEquip(c.type))
+        .filter((c) => !this.heartBlocked(player, c));
       if (!own.length) return null;
-      const cross = own.find((c) => c.type === 'zhugeliannu');
+
       const equipped = equips.weapon;
-      if (cross && SGS.Equipment && SGS.Equipment.wantsCrossbow &&
-          SGS.Equipment.wantsCrossbow(player) &&
-          !(equipped && equipped.type === 'zhugeliannu')) {
-        return cross;
+      const cross = own.find((c) => c.type === 'zhugeliannu');
+      if (cross && !(equipped && equipped.type === 'zhugeliannu')) {
+        // 手里的【杀】够多 → 连弩就是本回合的爆发点（不计被 ♥ 锁住的杀）
+        const shaInHand = (player.hand || []).filter((c) =>
+          c && SGS.Cards.isSha(c.type) && !this.heartBlocked(player, c)).length;
+        const seeker = SGS.Equipment && SGS.Equipment.wantsCrossbow &&
+          SGS.Equipment.wantsCrossbow(player);
+        if (shaInHand >= 2 || seeker) return cross;
+      }
+
+      // ★【白银狮子】：体力低于一半（hp × 2 < maxHp）时换一张手牌里的防具，
+      //   顺手把「失去白银狮子回复 1 点体力」赚下来。手牌里的另一张白银狮子
+      //   也照换不误 —— 白得多回 1 点体力。
+      const armor = equips.armor;
+      if (armor && armor.type === 'baiyinshizi' &&
+          (player.hp || 0) * 2 < (player.maxHp || 0)) {
+        const armors = own.filter((c) => SGS.Equipment.slotOf(c.type) === 'armor');
+        if (armors.length) {
+          return armors.find((c) => c.type !== 'baiyinshizi') || armors[0];
+        }
       }
       return own.find((c) => !equips[SGS.Equipment.slotOf(c.type)]) || null;
     }
@@ -603,7 +680,8 @@
       const targets = this.shaTargets(game, player);
       if (!targets.length) return false;
       return player.hand.some((c) =>
-        player.canUseAsSha(c) && targets.some((t) => this.shaLandsOn(player, t, c))
+        player.canUseAsSha(c) && !this.heartBlocked(player, c) &&
+        targets.some((t) => this.shaLandsOn(player, t, c))
       );
     }
 
@@ -618,6 +696,8 @@
       if (!targets.length) return null;
       const usable = player.hand
         .filter((c) => player.canUseAsSha(c))
+        // ★ 神赵云【龙魂】：♥ 牌少于三张时不当【杀】打出去
+        .filter((c) => !this.heartBlocked(player, c))
         .filter((c) => targets.some((t) => this.shaLandsOn(player, t, c)));
       const score = (c) => (SGS.Cards.isSha(c.type) ? 0 : 1);
       // ★【渐营】：能接上上一张牌花色 / 点数的【杀】优先
@@ -641,7 +721,9 @@
      */
     pickZhangbaCards(game, player) {
       if (!SGS.Equipment || !SGS.Equipment.hasZhangba(player)) return null;
-      const hand = (player.hand || []).filter(Boolean);
+      // ★ 神赵云【龙魂】：♥ 牌锁在手里当【桃】，不拿来凑丈八的两张素材
+      const hand = (player.hand || []).filter(Boolean)
+        .filter((c) => !this.heartBlocked(player, c));
       if (hand.length < 2) return null;
       const targets = this.shaTargets(game, player);
       if (!targets.length) return null;
@@ -733,6 +815,8 @@
       // ★ 能当【桃】用的牌 = 半条命，永远最后才弃。
       //   典型是【龙魂】：♥ 可以当【桃】，旧版按「闪 / 杀」的普通价值排序，
       //   手牌一多就把红桃闪、红桃杀先弃掉了，濒死时反而没牌自救。
+      //   ★ 神赵云「♥ 少于三张」时整局都按这条保留红桃牌（AI.heartLocked），
+      //   与出牌阶段的「♥ 冻结」配套：不用掉、也不弃掉。
       const savesLife = (c) => {
         if (!c) return false;
         if (c.type === 'tao') return true;

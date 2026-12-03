@@ -843,6 +843,20 @@
       return list.length;
     }
 
+    /**
+     * ★【观星】把一组牌放到牌堆**最底下**（drawPile[0] 即为最底）。
+     *   语义按「物理叠放」：cards[0] 先贴到原有牌堆的最底下，
+     *   后面的依次压在上面 —— 即 cards[0] 最深、cards[last] 在这一组里
+     *   最先被摸到；整组都在原有牌堆所有牌之后才会被摸到。
+     *   调用方负责先把这些牌从 drawPile 里取出（deck.draw(n)）。
+     */
+    putBottom(cards) {
+      const list = Array.isArray(cards) ? cards.filter(Boolean) : [];
+      if (!list.length) return 0;
+      this.drawPile.splice(0, 0, ...list);
+      return list.length;
+    }
+
     get remaining() {
       return this.drawPile.length;
     }

@@ -181,9 +181,12 @@
         aiChoice(game, player, scene) {
           if (!game || !player || !SGS.canUseSkillAction(player, '三陈', scene)) return null;
           const banned = player.sanchenTargets || {};
-          const has = (game.players || []).some(
-            (p) => p && !p.isDead() && !banned[seatKey(p, game)]);
-          return has ? '三陈' : null;
+          // ★ 只考虑自己与同阵营队友：令敌人摸三弃三是净送牌，宁可不发动。
+          //   ★ 弃牌类型均不同时本技能「视为未发动」，所以这里只要还有
+          //     没被封锁的自己 / 队友，AI 就再发动一次（先自己，再队友）。
+          const ok = (p) => p && !p.isDead() && !banned[seatKey(p, game)] &&
+            (p === player || !!(game.isTeammate && game.isTeammate(player, p)));
+          return (game.players || []).some(ok) ? '三陈' : null;
         },
         async run(game, player) {
           const banned = player.sanchenTargets || (player.sanchenTargets = {});
@@ -194,7 +197,9 @@
             return false;
           }
 
-          // 目标可以是自己：AI 优先把自己当「手牌整理」对象（对对手是净帮忙）
+          // 目标可以是自己：AI 优先把自己当「手牌整理」对象（对对手是净帮忙）。
+          // ★ 自己被封锁后（上一轮弃牌类型均不同）改为给同阵营队友来一次，
+          //   仍然绝不指向敌人；自己与队友都不能选时就不发动（返回 false）。
           const probe = {
             id: SGS.uid('virtual'), type: 'sanchen', name: '三陈',
             suit: '', rank: '', color: null, category: 'trick'
@@ -203,7 +208,9 @@
           if (SGS.isDecider(player)) {
             target = await game.selectTarget(player, probe, cands);
           } else {
-            target = cands.indexOf(player) >= 0 ? player : cands[0];
+            const mate = cands.find((p) => p !== player &&
+              game.isTeammate && game.isTeammate(player, p)) || null;
+            target = cands.indexOf(player) >= 0 ? player : mate;
             await SGS.sleep(60);
           }
           if (!target) return false;

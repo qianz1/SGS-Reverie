@@ -28,13 +28,20 @@
   --card-name-size: clamp(18px, 4.6vh, 26px);
   --card-corner-size: clamp(9px, 1.5vh, 13px);
   --card-trick-name-size: clamp(11px, 2.3vh, 15px);
-  --hand-h: clamp(66px, 22vh, 96px);
+  /* ★ 手机端手牌区里的手牌 = 卡牌标准尺寸 ×1.2（宽高同时放大）；
+     电脑端媒体查询里改回 1 —— 那一档已经整体放大过一次，不再叠加。
+     只影响手牌区（.hand .card），展示区 / 目标牌区面板的卡牌不变。 */
+  --hand-card-scale: 1.2;
+  /* 手牌区高度随之 ×1.2（66/22vh/96 → ×1.2），否则放大后的手牌会溢出到
+     判定区图标上；操作区 / 判定区都按 --hand-h 定位，一起抬高。
+     电脑端媒体查询里两项都会被重新赋值。 */
+  --hand-h: clamp(79.2px, 26.4vh, 115.2px);
   --hand-gap: clamp(2px, .55vw, 6px);
   /* 玩家装备区：放在手牌区左侧，四条横栏；总高度比手牌区略高 */
   --equip-w: clamp(104px, 16vw, 190px);
   --equip-extra-h: clamp(8px, 1.6vh, 16px);
   --hand-left: calc(1vw + var(--equip-w) + 1.2vw);
-  --actions-bottom: clamp(94px, 25vh, 132px);
+  --actions-bottom: clamp(112.8px, 30vh, 158.4px);
   --sel-lift: 9px;
   --hero-w: clamp(70px, 9vw, 96px);
   --hero-h: clamp(94px, 26vh, 138px);
@@ -1085,6 +1092,15 @@ body input, body textarea, body [contenteditable="true"] {
   padding-top: 10px;
   --hand-overlap: 0px;
 }
+/* ★ 手牌区里的手牌尺寸 = 卡牌标准尺寸 × --hand-card-scale。
+   ★ 手机端该系数是 1.2（宽高各放大到 1.2 倍），电脑端媒体查询里改回 1；
+   只有手牌区受影响，展示区 / 目标牌区 / 五谷面板的卡牌仍是标准尺寸。
+   叠放间距由 ui.layoutHand() 用隐藏探针实测本尺寸后再算，无需另改 JS。 */
+.hand .card {
+  width: calc(var(--card-w) * var(--hand-card-scale));
+  height: calc(var(--card-h) * var(--hand-card-scale));
+  min-width: calc(var(--card-min-w) * var(--hand-card-scale));
+}
 /* ★ 手牌 >8 张：按手牌区宽度由 ui.js 计算负 margin 自动叠放。
    卡牌保持原尺寸不被 flex 压缩；后面的牌压在前面的牌上，
    鼠标悬停 / 选中的牌提到最上层，保证仍可点选。 */
@@ -1789,6 +1805,101 @@ body input, body textarea, body [contenteditable="true"] {
   padding-bottom: clamp(2px, .6vh, 8px);
 }
 
+/* ================= 【观星】牌堆顶 / 牌堆底 排序面板 =================
+   版式与「顺手牵羊 / 过河拆桥」的目标牌区面板一致：
+     标题「观星」+ 两排（左侧竖排金字标签「牌堆顶 / 牌堆底」+ 右侧横排卡牌）
+     + 底部操作条。
+   交互：拖动卡牌在两排之间移动、同排内改顺序；直接点一张牌则换到另一排末尾
+   （触屏 / 拖拽不便时的等价操作）。拖动中的浮层由 .gy-ghost 绘制。 */
+.gy-panel {
+  position: absolute;
+  /* ★ 观星要同时摊开两排牌，比选牌面板占更高的区域：上下各留 8vh。
+     面板自身是阻塞式决策（确认按钮在面板内部），此时手牌区用不到，
+     被盖住没有影响。 */
+  left: 5vw; right: 5vw;
+  top: 8vh;
+  bottom: 8vh;
+  /* ★ 压过操作区（z-index 19）：观星期间操作区只会显示「等待中…」占位。 */
+  z-index: 20;
+  /* ★ 不透明底：面板要盖住手牌区 / 装备区，半透明会让下面的牌透上来像重影 */
+  background: linear-gradient(180deg, #1a140e, #0c0907);
+  border: 1px solid rgba(217,178,106,.34);
+  border-radius: 8px;
+  box-shadow: 0 18px 50px rgba(0,0,0,.6), inset 0 0 60px rgba(0,0,0,.35);
+  padding: clamp(6px, 1.2vh, 14px) clamp(10px, 2vw, 22px);
+  display: flex; flex-direction: column;
+  align-items: stretch; justify-content: center;
+  gap: clamp(4px, 1vh, 10px);
+  overflow: hidden;
+}
+.gy-panel.hidden { display: none; }
+/* 一排：左侧竖标签（复用 .tp-label）+ 右侧卡牌区 */
+.gy-row {
+  flex: 1 1 0;
+  min-height: 0;
+  width: 100%;
+  display: flex; align-items: stretch;
+  gap: clamp(6px, 1.2vw, 14px);
+  overflow: hidden;
+}
+.gy-cards {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex; align-items: center; justify-content: center;
+  gap: clamp(6px, 1.2vw, 16px);
+  padding: 2px clamp(6px, 1vw, 12px);
+  border: 1px solid rgba(217,178,106,.14);
+  border-radius: 6px;
+  background: rgba(255,255,255,.025);
+  transition: border-color .15s ease-out, background .15s ease-out;
+}
+/* 拖动经过时高亮可放下的那一排 */
+.gy-cards.drop { border-color: #ffd75e; background: rgba(255,215,94,.10); }
+.gy-empty {
+  color: rgba(183,166,142,.55);
+  font-size: clamp(9px, 1.4vh, 13px);
+  letter-spacing: 1px;
+  padding: 0 8px;
+}
+.gy-card {
+  position: relative;
+  flex: 0 1 auto;
+  height: min(100%, var(--card-h));
+  aspect-ratio: 5 / 7;
+  border-radius: 5px;
+  cursor: grab;
+  touch-action: none;      /* 拖牌由 JS 接管，别触发页面滚动 */
+  transition: transform .12s ease-out, opacity .12s ease-out;
+}
+.gy-card:hover { transform: translateY(-6px); }
+.gy-card .card {
+  width: 100%; height: 100%; min-width: 0;
+  box-shadow: 0 4px 14px rgba(0,0,0,.55);
+}
+.gy-card .card:hover { transform: none; }
+.gy-card.dragging { opacity: .35; }
+/* 拖动中的跟随浮层：固定定位在指针上，不参与布局、不抢事件 */
+.gy-ghost {
+  position: fixed;
+  z-index: 40;
+  transform: translate(-50%, -50%) rotate(-2deg) scale(1.02);
+  pointer-events: none;
+  opacity: .92;
+  filter: drop-shadow(0 12px 22px rgba(0,0,0,.65));
+}
+.gy-ghost .card { width: 100%; height: 100%; min-width: 0; }
+/* 底部操作条：与 .tp-foot 同款居中 + 金色按钮 */
+.gy-foot {
+  flex: 0 0 auto;
+  padding-bottom: clamp(2px, .6vh, 8px);
+}
+.gy-tip {
+  color: rgba(183,166,142,.62);
+  font-size: clamp(9px, 1.45vh, 13px);
+  letter-spacing: 1px;
+}
+
 /* ================= 【火计·火攻】查看目标手牌面板 =================
    诸葛亮改写后的【火攻】：使用者查看目标全部手牌，自己挑一张展示。
    面板里的牌是正面（原卡牌贴图 + 花色点数，不用牌背），点选只指定展示、
@@ -1977,8 +2088,10 @@ body.allow-portrait .rotate-hint { display: none !important; }
   .hero-card.foe { top: 27px; }
   :root { --table-top: 146px; --table-h: 66px; }
   .actions { bottom: 84px; }
-  .hand-area { height: 62px; }
+  /* 手牌区手牌同样按「卡牌 ×1.2」：42×58 → 50×70，容器同步加高 */
+  .hand-area { height: 74px; }
   .card { height: 58px; width: 42px; }
+  .hand .card { width: 50px; height: 70px; min-width: 34px; }
   :root { --equip-w: 92px; --equip-extra-h: 6px; }
   .eq-label { font-size: 7px; min-width: 2.8em; }
   .eq-corner { font-size: 7px; }
@@ -2006,6 +2119,8 @@ body.allow-portrait .rotate-hint { display: none !important; }
     --hand-h: clamp(118.8px, 39.6vh, 172.8px);      /* 99 / 33vh / 144 ×1.2 */
     --hand-gap: clamp(3.6px, .99vw, 10.8px);
     --actions-bottom: clamp(169.2px, 45vh, 237.6px);/* 141 / 37.5vh / 198 ×1.2 */
+    /* 电脑端已经是放大过的尺寸：手牌不再额外 ×1.2（手机端默认系数是 1.2） */
+    --hand-card-scale: 1;
     --sel-lift: 16.2px;
 
     /* 角色框长边保持 ×1.25 不变，短边按 7:5 推导 */

@@ -111,7 +111,18 @@
       //   ★ 这里只【排队】，不在当前同步栈里立刻摸牌 —— 见 queueHandBelowX。
       this._handBelowXPending = [];
       this._handBelowXFlush = null;
-      SGS.onHandRemoved = (player) => this.queueHandBelowX(player);
+      // ★ 手牌离手的唯一收口（Player.removeCard 回调）：
+      //   ① 通知【伤逝】复查「手牌数 < X」；
+      //   ② 手牌**恰好归零**时通知【空城】这类锁定技（发动时机 + 语音）。
+      //      removeCard 之后为空就一定是「刚刚归零」—— 想再变空必须先摸牌，
+      //      所以不会重复触发；阵亡弃牌走 onDeath（dead 已置位、直接清空数组），
+      //      不会误播。
+      SGS.onHandRemoved = (player) => {
+        this.queueHandBelowX(player);
+        if (!player || player.dead) return;
+        if ((player.hand || []).length) return;
+        if (typeof player.hook === 'function') player.hook('onHandEmpty', this);
+      };
       this.ai = new SGS.AI(this);
 
       this.current = 0;   // 0 = 一号位（先手），不再恒为玩家
@@ -263,6 +274,10 @@
         (!t.needCards || SGS.Zones.hasAny(p)) &&
         (!t.needHand || (p.hand && p.hand.length > 0)) &&
         (!t.needWeapon || !!(p.equips && p.equips.weapon)) &&
+        // ★【空城】这类「不能成为目标」的锁定技：从候选池源头排除
+        //   （没有手牌时不能成为【杀】/【决斗】的目标）
+        !(typeof p.hook === 'function' &&
+          p.hook('cannotBeTarget', this, user, card, type)) &&
         this.distance(user, p) <= maxD;
       // ★【火攻】的「任意角色」包括使用者自己（mode 'any'）。
       if (t.mode === 'any') return this.players.filter(ok);
@@ -298,6 +313,14 @@
         const canModify = (p) => !!(SGS.Judge &&
           typeof SGS.Judge.canModifyJudge === 'function') &&
           SGS.Judge.canModifyJudge(p);
+        // ★ 拆顺类先按「可拆的牌」收窄候选（SGS.Zones.stealPool，与 AI / UI 同源）：
+        //   敌人只拆手牌 / 装备区（不替他拆判定区里的乐 / 兵 / 闪电），
+        //   队友只拆判定区（帮他解控）。筛完一个都没有 → 宁可不使用这张牌。
+        if (isSteal && SGS.Zones && typeof SGS.Zones.stealPool === 'function') {
+          pool = pool.filter((p) => SGS.Zones.stealPool(
+            p, this.isTeammate(user, p)).length > 0);
+          if (!pool.length) return null;
+        }
         const clearMate = (isSteal && this.teamMode)
           ? pool.find((p) => this.isTeammate(user, p) &&
             (p.delayed || []).length > 0 && !canModify(p))
@@ -880,6 +903,11 @@
     async run() {
       const h = this.human;
       const a = this.aiPlayer;
+      // ★ 技能语音可能是多段（Xxx0 / Xxx1 …）：开局先把本局参战角色探一遍，
+      //   这样第一次发动就能随机挑。探测在后台跑，失败 / 缺文件都静默。
+      if (SGS.Audio && typeof SGS.Audio.prewarm === 'function') {
+        try { SGS.Audio.prewarm(this.players); } catch (e) { /* 音频不可用不影响开局 */ }
+      }
       if (SGS.log) {
         // ★ 座次随机后必须让玩家看清谁是一号位、为什么是对手先动。
         //   ★ 一律只写角色名：联机两端看到的是同一份记录，任何「你 / 对方 /
@@ -2237,6 +2265,14 @@
       const poolOf = () => {
         let pool = opts.includeDelayed
           ? SGS.Zones.list(target) : SGS.Zones.disposable(target);
+        // ★ 拆 / 顺 / 利驭的 AI 口径：队友只拿判定区（帮他解控），敌人只拿
+        //   手牌 / 装备区（不替他拆判定区的负面牌）。真人照样三个区域都能选。
+        if (opts.steal && !SGS.isDecider(user) &&
+            SGS.Zones && typeof SGS.Zones.stealPool === 'function') {
+          const ally = !!(this.teamMode && typeof this.isTeammate === 'function' &&
+            this.isTeammate(user, target));
+          pool = SGS.Zones.stealPool(target, ally);
+        }
         if (opts.horseOnly) {
           pool = pool.filter((e) => e.zone === 'equip' &&
             (e.zoneKey === 'horsePlus' || e.zoneKey === 'horseMinus'));
@@ -3761,8 +3797,13 @@
       const effective = () => p.hand.filter((c) => !exempt(c)).length;
       const limit = p.handLimit;
       const over = () => Math.max(0, effective() - limit);
-      // ★【藏拙】锁定技生效时（手里确有不计入上限的锦囊牌）播一次技能大字
-      if (p.hand.some(exempt)) this.announceSkill(p, '藏拙');
+      // ★【藏拙】/【洛神】这类「某些牌不计入手牌上限」的锁定效果：手里确实
+      //   有免计牌时播一次技能大字。技能名按角色实际拥有的技能取，
+      //   不能写死藏拙 —— 甄宓【洛神】获得的牌同样免计。
+      if (p.hand.some(exempt) && typeof p.hasSkill === 'function') {
+        if (p.hasSkill('藏拙')) this.announceSkill(p, '藏拙');
+        else if (p.hasSkill('洛神')) this.announceSkill(p, '洛神');
+      }
       if (over() === 0) {
         if (SGS.log) SGS.log(p.name + '【弃牌阶段】手牌未超限，无需弃牌。');
         return;
@@ -3771,7 +3812,7 @@
         const free = p.hand.length - effective();
         SGS.log(p.name + '【弃牌阶段】需弃置 ' + over() + ' 张（手牌上限 ' +
           limit + ' 张 = 体力 ' + p.hp + ' + 技能加成 ' +
-          (limit - p.hp) + (free ? '；' + free + ' 张锦囊牌不计入上限' : '') + '）。');
+          (limit - p.hp) + (free ? '；' + free + ' 张牌不计入上限' : '') + '）。');
       }
 
       // ★ 只发起一次弃牌：need 在交互前定死，弃完不再复查是否仍超限。
