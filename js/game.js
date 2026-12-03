@@ -3474,16 +3474,6 @@
       this.ui.render(this);
       await SGS.sleep(320);
 
-      // ★【矢北】等「受到伤害后」技能：本回合第 1 次回 1 血，此后每次失去 1 血。
-      //   绝情把伤害改成失去体力，因此不进入这里（不算「受到伤害」）。
-      if (!asLoss) {
-        target.turnDamageCount = (target.turnDamageCount || 0) + 1;
-        const dmgHook = target.skill && target.skill.onDamaged;
-        if (typeof dmgHook === 'function') {
-          await dmgHook(this, target, target.turnDamageCount,
-            { amount: total, source: source, dmgType: dmgType });
-        }
-      }
       if (target.hp <= 0) await this.brink(target);
       if (target.hp <= 0 && !this.over) {
         await this.onDeath(target);
@@ -3492,6 +3482,21 @@
           if (this.wipedTeam()) this.gameOver(source);
         } else {
           this.gameOver(source);
+        }
+      }
+
+      // ★「当你受到 1 点伤害后」（【称象】【反馈】【矢北】等）：
+      //   规则上「受到伤害后」的时机在**濒死 / 阵亡结算之后** —— 被这一下
+      //   打进濒死要先求桃，救回来了才轮到触发；救不回来（阵亡）则不触发。
+      //   · turnDamageCount 仍是「本回合第几次受到伤害」，与是否救回无关；
+      //   · 绝情把伤害改成失去体力，因此不进入这里（不算「受到伤害」）；
+      //   · 对局已结束（2v2 阵营全灭）也不再触发。
+      if (!asLoss && !target.dead && !this.over) {
+        target.turnDamageCount = (target.turnDamageCount || 0) + 1;
+        const dmgHook = target.skill && target.skill.onDamaged;
+        if (typeof dmgHook === 'function') {
+          await dmgHook(this, target, target.turnDamageCount,
+            { amount: total, source: source, dmgType: dmgType });
         }
       }
 

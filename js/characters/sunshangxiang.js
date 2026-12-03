@@ -16,6 +16,10 @@
  *       Game.onEquipmentLost()：【枭姬】摸两张、【白银狮子】回复 1 点。
  *     · ★ 体力值相同时**都不结算**：无人摸牌、也无人回复（代价照付）。
  *     · 限一次由 player.jieyinUsed 管（成功发动才置位，取消不消耗）。
+ *     · ★ AI 口径（aiAfterEquip）：出牌阶段**先把装备牌用掉**再发动 ——
+ *       自己装备区有牌、目标对应槽位空着时，优先把那张装备置入其装备区
+ *       （对方白得一件，自己还白赚【枭姬】两张），否则送手牌里的装备，
+ *       再否则弃掉手里最没用的一张。
  *
  * 立绘 assets/characters/WU-SunShangXiang.webp；语音 WU-SunShangXiang_*.webm。
  */
@@ -82,6 +86,44 @@
   }
 
   /**
+   * 目标装备区里这张牌对应的槽位是否空着。
+   * 「把装备区的牌送过去」只在对方**缺这一件**时才有额外价值，否则等于替
+   * 对方顶掉一件已有的装备（还会把对方的旧装备弃掉，纯亏）。
+   */
+  function slotFree(who, card) {
+    if (!who || !card || !SGS.Equipment) return false;
+    const slot = SGS.Equipment.slotOf(card);
+    if (!slot) return false;
+    return !(who.equips && who.equips[slot]);
+  }
+
+  /**
+   * ★ AI 的支付方式（只有 AI 走这里，真人一律自己点）：
+   *   ① 自己**装备区**有牌、且目标对应槽位空着 → 送这张（对方白得一件装备，
+   *      自己还白赚【枭姬】摸两张）；
+   *   ② 否则手牌里有装备牌 → 送手牌里的（不动已经挂着的装备）；
+   *   ③ 否则弃掉手里价值最低的一张手牌；
+   *   ④ 手里一张牌都没有 → 随便送一件装备区的牌（代价必须付）。
+   * @returns {{mode: 'equip'|'discard', card?: object}}
+   */
+  function aiPayChoice(player, target) {
+    const own = (SGS.Equipment && typeof SGS.Equipment.allCards === 'function')
+      ? SGS.Equipment.allCards(player).filter(Boolean) : [];
+    const gift = own.find((c) => slotFree(target, c));
+    if (gift) return { mode: 'equip', card: gift };
+    const hand = (player && player.hand) || [];
+    const handEquip = hand.filter((c) => c && SGS.Cards.isEquip(c.type));
+    if (handEquip.length) {
+      // 手牌里的装备也尽量挑「对方缺的那件」
+      const free = handEquip.find((c) => slotFree(target, c));
+      return { mode: 'equip', card: free || handEquip[0] };
+    }
+    if (hand.length) return { mode: 'discard' };
+    if (own.length) return { mode: 'equip', card: own[own.length - 1] };
+    return { mode: 'discard' };
+  }
+
+  /**
    * 【结姻】以「置入装备区」支付时选哪一张装备牌：
    * 手牌里的装备牌与**自己装备区**里的装备牌都可以点（allowEquip）。
    * 取消 / 没有候选 → null（代价不付，技能作废）。
@@ -108,10 +150,9 @@
         .find((c) => String(c.id) === String(id));
       return inEquip || null;
     }
-    // AI / 无界面桩：优先给手牌里的装备（不损失已装备的牌），
-    // 手里没有装备时才从自己装备区取（枭姬会补两张，代价可接受）。
-    const handOne = pool.find((p) => p.zone === 'hand');
-    return (handOne || pool[pool.length - 1]).card;
+    // AI / 无界面桩：走与 run() 同一个支付口径（空槽优先送装备区的牌）。
+    const pay = aiPayChoice(player, target);
+    return pay.card || null;
   }
 
   /** —— 技能实现 —— */
@@ -144,6 +185,9 @@
         scenes: ['play'],
         once: false,          // 「出牌阶段限一次」由 player.jieyinUsed 管
         announce: false,      // 选完目标 / 真正发动之后再播
+        // ★ AI 的发动时机：**使用装备牌之后**（AI.playPhase 第 2.5 步）——
+        //   手里还没穿上的装备先穿上，再用「装备区里的牌」送给队友。
+        aiAfterEquip: true,
         usable(player, scene, game) {
           if (player.jieyinUsed) return false;
           // 代价必须是「一张牌」：手牌，或自己装备区里的装备牌
@@ -163,12 +207,21 @@
           const mates = aliveMales(game, player)
             .filter((p) => game.isTeammate(player, p));
           if (!mates.length) return null;
-          const best = mates.slice().sort((a, b) => (a.hp - b.hp) || 0)[0];
+          const own = (SGS.Equipment && typeof SGS.Equipment.allCards === 'function')
+            ? SGS.Equipment.allCards(player).filter(Boolean) : [];
+          const canGift = (p) => own.some((c) => slotFree(p, c));
+          const best = mates.slice().sort((a, b) => {
+            if ((a.hp || 0) !== (b.hp || 0)) return (a.hp || 0) - (b.hp || 0);
+            // 血量相同 → 优先能「白得一件装备」的那位（自己还赚【枭姬】两张）
+            return (canGift(b) ? 1 : 0) - (canGift(a) ? 1 : 0);
+          })[0];
           // ★ 体力相同 → 双方都不结算：白付一张牌，收益为 0，绝不发动
           if (best.hp === player.hp) return null;
-          // 双方都满血时只摸一张牌，收益太低 → 不发动
+          // 双方都满血时只摸一张牌，收益太低 → 不发动。
+          // ★ 但若能把自己的装备送给空槽队友（对方白得一件 + 自己【枭姬】
+          //   摸两张），收益远大于代价，照常发动。
           const hurt = best.hp < best.maxHp || player.hp < player.maxHp;
-          if (!hurt && (player.hand || []).length <= 1) return null;
+          if (!hurt && !canGift(best) && (player.hand || []).length <= 1) return null;
           return '结姻';
         },
         async run(game, player) {
@@ -186,13 +239,21 @@
             });
           } else {
             // ★ AI：只在队友里挑（与 aiChoice 同口径，绝不把回血送给敌人），
-            //   挑血最少的那个。2v2 用队友；1v1 没有队友就用自己这侧的收益判。
+            //   挑血最少的那个；血量相同则优先能「白得一件装备」的那位。
+            //   2v2 用队友；1v1 没有队友就用自己这侧的收益判。
             let pool = males;
             if (game.teamMode && typeof game.isTeammate === 'function') {
               const mates = males.filter((p) => game.isTeammate(player, p));
               if (mates.length) pool = mates;
             }
-            target = pool.slice().sort((a, b) => (a.hp || 0) - (b.hp || 0))[0] || null;
+            const own = (SGS.Equipment && typeof SGS.Equipment.allCards === 'function')
+              ? SGS.Equipment.allCards(player).filter(Boolean) : [];
+            target = pool.slice().sort((a, b) => {
+              if ((a.hp || 0) !== (b.hp || 0)) return (a.hp || 0) - (b.hp || 0);
+              const ga = own.some((c) => slotFree(a, c)) ? 1 : 0;
+              const gb = own.some((c) => slotFree(b, c)) ? 1 : 0;
+              return gb - ga;
+            })[0] || null;
             await SGS.sleep(60);
             if (target && game.ui && typeof game.ui.showTargetLine === 'function') {
               game.ui.showTargetLine(player, target);
@@ -209,7 +270,14 @@
           }
           // 两种方式都真的可行时才问；只有一边可行就直接走那一边
           let mode = handCards.length ? 'discard' : 'equip';
-          if (handCards.length && equips.length) {
+          let forcedCard = null;      // AI 已经决定好要送哪张，跳过一次选牌
+          if (!SGS.isDecider(player)) {
+            // ★ AI：自己装备区有牌、目标对应槽位空着时，优先「送装备区的牌」
+            //   （对方白得一件，自己还白赚【枭姬】摸两张）。
+            const pay = aiPayChoice(player, target);
+            mode = pay.mode;
+            forcedCard = pay.card || null;
+          } else if (handCards.length && equips.length) {
             const choice = await game.askChoice(player, {
               name: '结姻',
               desc: '【结姻】：以哪种方式支付？',
@@ -223,14 +291,23 @@
           }
 
           if (mode === 'equip') {
-            const card = await pickEquipForJieyin(game, player, target);
+            const card = forcedCard || await pickEquipForJieyin(game, player, target);
             if (!card) return false;
             await game.giveEquipTo(player, target, card);
           } else {
-            const card = await pickHandCard(game, player, null, {
-              confirmLabel: '弃置',
-              hint: '【结姻】：请点选一张手牌弃置。'
-            });
+            // AI 弃牌走统一的「先扔最没用的」口径，别把桃 / 锦囊随手丢掉
+            let card = null;
+            if (!SGS.isDecider(player) && game.ai &&
+                typeof game.ai.pickDiscards === 'function') {
+              const ids = game.ai.pickDiscards(player, 1) || [];
+              card = (player.hand || []).find((c) => c.id === ids[0]) || null;
+            }
+            if (!card) {
+              card = await pickHandCard(game, player, null, {
+                confirmLabel: '弃置',
+                hint: '【结姻】：请点选一张手牌弃置。'
+              });
+            }
             if (!card) return false;
             await game.presentCard(card, player, {
               dest: 'showcase', note: '结姻弃置'

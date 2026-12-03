@@ -152,9 +152,12 @@
       //    ★【三陈】：弃牌类型均不同时技能「视为未发动」，同回合可以接着发动
       //      （角色文件里先自己、再队友），所以这里改成小循环而不是只问一次；
       //      限一次 / 限定技用完后 canUseSkillAction 会变 false，循环自然结束。
+      //    ★ aiAfterEquip：**等装备牌用完之后**才发动的主动技（【结姻】）——
+      //      先把手里的装备穿起来，再把装备区里用不上的那件送给队友。
       let deferredAction = null;
       for (let step = 0; step < 4; step++) {
         const action = SGS.availableSkillActions(player, 'play').find((a) => {
+          if (a.aiAfterEquip) return false;      // 留到第 2.5 步
           const name = typeof a.aiChoice === 'function'
             ? a.aiChoice(g, player, 'play') : a.name;
           return name === a.name;
@@ -198,6 +201,24 @@
         await g.useEquip(player, card);
         await SGS.sleep(280);
         if (g.over) return;
+      }
+
+      // 2.5) 装备用完之后的主动技（【结姻】）：
+      //      先把可以穿的装备都穿上（当回合立刻生效），再把装备区里
+      //      「队友缺的那一件」置入队友装备区（自己还能靠【枭姬】摸两张）。
+      for (let step = 0; step < 2; step++) {
+        const action = SGS.availableSkillActions(player, 'play').find((a) => {
+          if (!a.aiAfterEquip) return false;
+          const name = typeof a.aiChoice === 'function'
+            ? a.aiChoice(g, player, 'play') : a.name;
+          return name === a.name;
+        });
+        if (!action) break;
+        const done = await g.useSkillAction(player, action.name, 'play');
+        if (g.over) return;
+        if (done === false) break;
+        if (!SGS.canUseSkillAction(player, action.name, 'play')) break;
+        await SGS.sleep(200);
       }
 
       // 3) 用锦囊：无中生有 > 火攻 > 借刀杀人 > 桃园结义 > 顺手牵羊 >

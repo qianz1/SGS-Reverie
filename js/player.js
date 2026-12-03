@@ -138,7 +138,11 @@
     onCardPlayedOutOfTurn(game, player, card, how) {
       return undefined;
     },
-    /** 每次受到伤害后触发，count = 本回合第几次（【矢北】第一次回血、此后每次失血） */
+    /**
+     * 每次受到伤害后触发，count = 本回合第几次（【矢北】第一次回血、此后每次失血）。
+     * ★ 时机：**濒死 / 阵亡结算之后**（被这一下打进濒死要先求桃，救回来才触发；
+     *   阵亡则不触发）。见 Game.damage()。
+     */
     onDamaged(game, player, count, info) {
       return undefined;
     },
