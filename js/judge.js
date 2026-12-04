@@ -136,7 +136,10 @@
       if (!canModifyJudge(p)) continue;
       const ctx = {
         reason: reason, judged: player, player: p,
-        card: card, color: colorOf(card)
+        card: card, color: colorOf(card),
+        // ★ 判定「生效」的判据（由调用方给出，如乐不思蜀 = 非♥）。
+        //   改判 AI 要据此判断「改完之后是生效还是失效」，所以必须透传。
+        isEffective: (typeof opts.isEffective === 'function') ? opts.isEffective : null
       };
       const replacement = await p.hook('modifyJudge', game, player, card, ctx);
       if (!replacement || replacement === card) continue;

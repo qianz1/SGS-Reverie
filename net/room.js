@@ -18,10 +18,14 @@
   const Net = SGS.Net || (SGS.Net = {});
   const P = Net.Protocol;
 
-  const SLOT_N = 4;
+  const SLOT_N = 4;                 // 2v2 四人局
+  const DDZ_SLOT_N = 3;             // 斗地主三人局
   const TEAM_OF_SLOT = ['A', 'A', 'B', 'B'];      // 房间左列 / 右列
   const SEATS_OF_TEAM = { A: [1, 4], B: [2, 3] };  // 局内号位
   const POOL_SIZE = 5;
+  /** 斗地主将池：农民 4 选 1，地主 6 选 1（叫地主模式：先 4 张，当上地主再 +2） */
+  const DDZ_FARMER_POOL = 4;
+  const DDZ_LORD_POOL = 6;
 
   const $ = (id) => (global.document && global.document.getElementById
     ? global.document.getElementById(id) : null);
@@ -140,6 +144,8 @@
       if (!screen) return false;
       this.bindStatic();
       this.probeBg();
+      this.kind = opts.kind === 'ddz' ? 'ddz' : '2v2';
+      this.layout(this.kind);
       const startScreen = $('start-screen');
       if (startScreen && startScreen.classList) startScreen.classList.add('hidden');
       if (screen.classList) screen.classList.remove('hidden');
@@ -153,13 +159,54 @@
       const rand = $('room-random-team');
       if (rand) {
         rand.parentNode && rand.parentNode.classList &&
-          rand.parentNode.classList.toggle('hidden', opts.role !== 'host');
+          rand.parentNode.classList.toggle('hidden',
+            opts.role !== 'host' || this.kind === 'ddz');
+      }
+      // 身份分配模式：只有斗地主房主能选
+      const assign = $('room-assign');
+      if (assign && assign.classList) {
+        assign.classList.toggle('hidden',
+          opts.role !== 'host' || this.kind !== 'ddz');
       }
       this.setStatus(opts.role === 'host'
-        ? '房间已创建，把房间码发给队友；不足 4 人时由 AI 补位'
+        ? (this.kind === 'ddz'
+            ? '房间已创建，把房间码发给两位对手；不足 3 人时由 AI 补位'
+            : '房间已创建，把房间码发给队友；不足 4 人时由 AI 补位')
         : '正在连接房主…');
       this.setProfile(opts.nick || '', opts.avatar || '');
       return true;
+    },
+
+    /** 房间版式：2v2 四人两列 / 斗地主三席（地主位 + 两个农民位） */
+    layout(kind) {
+      const ddz = kind === 'ddz';
+      const teams = $('room-teams');
+      if (teams && teams.classList) teams.classList.toggle('hidden', ddz);
+      const seats = $('room-seats');
+      if (seats && seats.classList) seats.classList.toggle('hidden', !ddz);
+      const title = $('room-kind');
+      if (title) title.textContent = ddz ? '斗地主房间' : '组队房间';
+      const assign = $('room-assign');
+      if (assign && assign.classList && !ddz) assign.classList.add('hidden');
+    },
+
+    /** 身份分配模式高亮（房主切换时调用；客机也会随 room 帧同步） */
+    setAssignMode(mode) {
+      const box = $('room-assign');
+      if (!box || typeof box.querySelectorAll !== 'function') return;
+      const btns = box.querySelectorAll('.ra-btn');
+      Array.prototype.forEach.call(btns, (b) => {
+        if (!b || !b.classList || !b.dataset) return;
+        b.classList.toggle('active', b.dataset.assign === mode);
+      });
+      const tip = $('room-assign-tip');
+      if (tip) {
+        tip.textContent = mode === 'seat'
+          ? '按房间座位分配：一号位当地主，另两人当农民'
+          : mode === 'call'
+            ? '先展示武将 → 依次叫 / 抢地主 → 地主多两张将池 → 三人选将'
+            : '随机指定一名地主，其余两人为农民';
+      }
     },
 
     /**
@@ -251,19 +298,45 @@
       }
       // ★ 换位置：点击空位直接换过去，点击别人的位置发起「交换位置」申请。
       //   两列共用一个委托监听，重绘（innerHTML）不会丢掉绑定。
-      ['room-slots-a', 'room-slots-b'].forEach((id) => {
-        const box = $(id);
-        if (!box || !box.addEventListener) return;
-        box.addEventListener('click', (e) => {
-          const t = e && e.target;
-          const slotEl = t && typeof t.closest === 'function' ? t.closest('.room-slot') : null;
-          if (!slotEl || !slotEl.dataset) return;
-          if (!slotEl.classList || !slotEl.classList.contains('can-move')) return;
-          const slot = Number(slotEl.dataset.slot);
-          if (isNaN(slot)) return;
-          if (h().onSlotClick) h().onSlotClick(slot);
+      //   斗地主的三席容器也走同一套 data-slot 逻辑。
+      ['room-slots-a', 'room-slots-b', 'room-slot-lord', 'room-slots-farmers']
+        .forEach((id) => {
+          const box = $(id);
+          if (!box || !box.addEventListener) return;
+          box.addEventListener('click', (e) => {
+            const t = e && e.target;
+            const slotEl = t && typeof t.closest === 'function' ? t.closest('.room-slot') : null;
+            if (!slotEl || !slotEl.dataset) return;
+            if (!slotEl.classList || !slotEl.classList.contains('can-move')) return;
+            const slot = Number(slotEl.dataset.slot);
+            if (isNaN(slot)) return;
+            if (h().onSlotClick) h().onSlotClick(slot);
+          });
         });
-      });
+      // ★ 斗地主身份分配模式（仅房主可点）
+      const assign = $('room-assign');
+      if (assign && assign.addEventListener) {
+        assign.addEventListener('click', (e) => {
+          const t = e && e.target;
+          const btn = t && typeof t.closest === 'function' ? t.closest('.ra-btn') : null;
+          if (!btn || !btn.dataset || btn.disabled) return;
+          const mode = btn.dataset.assign;
+          if (mode && h().onAssignMode) h().onAssignMode(mode);
+        });
+      }
+      // ★ 叫地主 / 抢地主：轮到自己时点按钮
+      const callYes = $('tpc-yes');
+      if (callYes && callYes.addEventListener) {
+        callYes.addEventListener('click', () => {
+          if (h().onCallAnswer) h().onCallAnswer(true);
+        });
+      }
+      const callNo = $('tpc-no');
+      if (callNo && callNo.addEventListener) {
+        callNo.addEventListener('click', () => {
+          if (h().onCallAnswer) h().onCallAnswer(false);
+        });
+      }
       const askYes = $('room-ask-yes');
       if (askYes && askYes.addEventListener) {
         askYes.addEventListener('click', () => {
@@ -318,12 +391,37 @@
       if (!state) return;
       this._state = state;
       this._myPeerId = myPeerId;
+      const kind = state.kind === 'ddz' ? 'ddz' : '2v2';
+      this.kind = kind;
+      this.layout(kind);
       const code = $('room-code');
       if (code) code.textContent = state.room || code.textContent;
       this.setRandomTeams(state.randomTeams);
-      const boxA = $('room-slots-a'), boxB = $('room-slots-b');
-      if (boxA) boxA.innerHTML = this.slotHTML(state, 0) + this.slotHTML(state, 1);
-      if (boxB) boxB.innerHTML = this.slotHTML(state, 2) + this.slotHTML(state, 3);
+      if (kind === 'ddz') {
+        const lord = $('room-slot-lord');
+        const farmers = $('room-slots-farmers');
+        if (lord) lord.innerHTML = this.slotHTML(state, 0);
+        if (farmers) {
+          farmers.innerHTML = this.slotHTML(state, 1) + this.slotHTML(state, 2);
+        }
+        this.setAssignMode(state.assignMode || 'random');
+        const assign = $('room-assign');
+        if (assign && assign.classList) {
+          // 房主可点、客机只读；开局后一律锁定
+          const mine = (state.slots || []).find((s) => s && s.peerId === myPeerId);
+          const isHost = !!(mine && mine.host);
+          assign.classList.remove('hidden');
+          if (typeof assign.querySelectorAll === 'function') {
+            Array.prototype.forEach.call(assign.querySelectorAll('.ra-btn'), (b) => {
+              if (b) b.disabled = !!state.started || !isHost;
+            });
+          }
+        }
+      } else {
+        const boxA = $('room-slots-a'), boxB = $('room-slots-b');
+        if (boxA) boxA.innerHTML = this.slotHTML(state, 0) + this.slotHTML(state, 1);
+        if (boxB) boxB.innerHTML = this.slotHTML(state, 2) + this.slotHTML(state, 3);
+      }
       const startBtn = $('room-start');
       if (startBtn) {
         const mine = (state.slots || []).find((s) => s && s.peerId === myPeerId);
@@ -338,6 +436,9 @@
       const s = (state.slots || [])[slot];
       const isMe = !!(s && s.peerId === this._myPeerId);
       const canMove = !state.started;
+      // ★ 只有真的分配过身份才写地主 / 农民（开局前 roles 是空对象）
+      const role = (state.kind === 'ddz' && state.roles) ? state.roles[slot] : null;
+      const roleName = role ? (role === 'landlord' ? '地主' : '农民') : '';
       if (!s) {
         return '<div class="room-slot empty' + (canMove ? ' can-move' : '') +
             '" data-slot="' + slot + '">' +
@@ -350,10 +451,11 @@
       if (s.host) tags.push('房主');
       if (isMe) tags.push('你');
       if (!s.host && !isMe) tags.push('玩家');
+      if (roleName) tags.push(roleName);
       // 换位置：自己的位置不可点，其余（空位 / 别人的位置）都可点
       const swap = (canMove && !isMe) ? ' can-move ask-swap' : '';
       return '<div class="room-slot' + (isMe ? ' me' : '') + (s.host ? ' host' : '') +
-          swap + '" data-slot="' + slot + '">' +
+          swap + (roleName === '地主' ? ' lord' : '') + '" data-slot="' + slot + '">' +
         avatarHTML(s.avatar, s.nick) +
         '<div class="room-slot-info">' +
           '<div class="room-slot-nick">' + esc(s.nick || '玩家') + '</div>' +
@@ -384,7 +486,7 @@
     /* ---------------- 等候界面 + 队伍选将 ---------------- */
 
     /** 开始选将：把战斗界面清空（角色框留空），并压暗等待 */
-    showPickBackdrop(ui, room) {
+    showPickBackdrop(ui, room, label) {
       const doc = global.document;
       if (!doc) return;
       ['start-screen', 'room-screen', 'mode-screen'].forEach((id) => {
@@ -393,7 +495,7 @@
       });
       if (doc.body && doc.body.classList) doc.body.classList.add('room-picking');
       const set = (id, txt) => { const e = $(id); if (e) e.textContent = txt; };
-      set('round-info', '房间 ' + (room || '') + ' · 正在选将');
+      set('round-info', '房间 ' + (room || '') + ' · ' + (label || '正在选将'));
       set('deck-info', '牌堆 160 张');
       set('hint', '');
       ['me-hand', 'table-card', 'actions', 'skill-actions', 'me-judge-marks',
@@ -407,6 +509,17 @@
       this.pickHandlers = handlers || {};
       if (!this.pickHandlers.artFor) this.pickHandlers.artFor = this.handlers.artFor;
       this._pick = data;
+      // ★ 可能刚从斗地主切回来：清掉三条斗地主专属 UI（玩家条 / 提示 / 叫抢按钮）
+      const row = $('team-pick-players');
+      if (row) {
+        row.innerHTML = '';
+        if (row.classList) row.classList.add('hidden');
+      }
+      const title = $('team-pick-title');
+      if (title) title.textContent = '选择你的武将';
+      const kicker = $('team-pick-kicker');
+      if (kicker) kicker.innerHTML = '<i></i>CHARACTER SELECT &nbsp;/&nbsp; 队伍选将<i></i>';
+      this.hideDdzCall();
       this.probePickBg();
       const panel = $('team-pick');
       if (panel && panel.classList) panel.classList.remove('hidden');
@@ -500,6 +613,147 @@
         global.document.body.classList.remove('room-picking');
       }
       this._pick = null;
+      this._ddz = null;
+      this.hideDdzCall();
+    },
+
+    /* ---------------- 斗地主：选将 + 叫地主 ---------------- */
+
+    openDdzPick(data, handlers) {
+      this.pickHandlers = handlers || {};
+      if (!this.pickHandlers.artFor) this.pickHandlers.artFor = this.handlers.artFor;
+      this._ddz = data;
+      this.probePickBg();
+      const panel = $('team-pick');
+      if (panel && panel.classList) panel.classList.remove('hidden');
+      this.renderDdzPick(data);
+    },
+
+    /** 三位玩家的头像 / 昵称 / 身份 / 竞价状态条 */
+    ddzPlayersHTML(data) {
+      const call = (data && data.call) || null;
+      return ((data && data.players) || []).map((p) => {
+        const turn = !!(call && !call.done && call.turnSlot === p.slot);
+        const cls = 'tp-player' + (p.slot === data.mySlot ? ' me' : '') +
+          (turn ? ' turn' : '');
+        return '<div class="' + cls + '">' +
+          avatarHTML(p.avatar, p.nick, 'small') +
+          '<span class="tp-nick">' + esc(p.nick) + '</span>' +
+          (p.role ? '<span class="tp-role">' +
+            (p.role === 'landlord' ? '地主' : '农民') + '</span>' : '') +
+          (p.state ? '<span class="tp-tag">' + esc(p.state) + '</span>' : '') +
+        '</div>';
+      }).join('');
+    },
+
+    renderDdzPick(data) {
+      data = data || this._ddz;
+      if (!data) return;
+      this._ddz = data;
+      const title = $('team-pick-title');
+      if (title) title.textContent = data.locked ? '叫地主' : '选择你的武将';
+      const kicker = $('team-pick-kicker');
+      if (kicker) {
+        kicker.innerHTML = '<i></i>CHARACTER SELECT &nbsp;/&nbsp; ' +
+          (data.locked ? '叫地主' : '斗地主选将') + '<i></i>';
+      }
+      const roleName = data.role === 'landlord' ? '地主'
+        : (data.role ? '农民' : '待定');
+      const sub = $('team-pick-sub');
+      if (sub) {
+        sub.textContent = '将池 ' + (data.chars || []).length + ' 选 1 · 身份：' +
+          roleName + ' · 三人将池不重复';
+      }
+      const row = $('team-pick-players');
+      if (row) {
+        row.innerHTML = this.ddzPlayersHTML(data);
+        if (row.classList) row.classList.remove('hidden');
+      }
+      const box = $('team-pick-cards');
+      if (box) {
+        const picks = data.picks || {};
+        const takenBy = {};
+        Object.keys(picks).forEach((seat) => { takenBy[picks[seat]] = seat; });
+        const chars = (data.chars || []).map((id) => (SGS.Characters || {})[id])
+          .filter(Boolean);
+        const heroOf = (c) => {
+          if (this.handlers.heroHTML) {
+            try { return this.handlers.heroHTML(c); } catch (e) { /* 回退 */ }
+          }
+          return '';
+        };
+        box.innerHTML = chars.map((c) => {
+          const taker = takenBy[c.id];
+          const isMine = taker != null && String(taker) === String(data.mySeat);
+          const isTaken = taker != null && !isMine;
+          const cls = 'pick-slot tp-hero-slot' + (isMine ? ' mine' : '') +
+            (isTaken ? ' taken' : '');
+          const label = data.locked ? '等待叫地主'
+            : isMine ? '已选择此将'
+              : isTaken ? '已被选走' : '选择此将 <em>→</em>';
+          let hero = heroOf(c);
+          if (!hero) {
+            hero = '<div class="hero-card pick-hero" data-id="' + esc(c.id) + '">' +
+              '<div class="hero-faction" data-faction="' + esc(c.faction || '群') + '">' +
+                esc(c.faction || '群') + '</div>' +
+              '<div class="hero-name">' + esc(c.displayName || c.name || c.id) + '</div>' +
+              '</div>';
+          }
+          const disabled = data.locked || isMine || isTaken;
+          return '<div class="' + cls + '" data-id="' + esc(c.id) + '">' +
+            '<div class="tp-hero-wrap">' + hero +
+              (isMine ? '<div class="tp-badge">你已选</div>' : '') +
+              (isTaken ? '<div class="tp-badge">已被选走</div>' : '') +
+            '</div>' +
+            '<button class="pick-btn tp-pick" data-id="' + esc(c.id) + '" type="button"' +
+              (disabled ? ' disabled' : '') + '>' + label + '</button>' +
+          '</div>';
+        }).join('');
+        // 悬停 / 长按看技能：卡片每次重绘都要重新绑定
+        try {
+          const ui = this.handlers.ui;
+          if (ui && typeof ui.bindHoldInfo === 'function' &&
+              typeof box.querySelectorAll === 'function') {
+            const heroes = box.querySelectorAll('.pick-hero');
+            Array.prototype.forEach.call(heroes, (hero) => {
+              if (hero && typeof hero.addEventListener === 'function' &&
+                  !hero.dataset.holdBound) {
+                hero.dataset.holdBound = '1';
+                ui.bindHoldInfo(hero, { group: () => heroes });
+              }
+            });
+          }
+        } catch (e) { /* 极简环境没有 DOM */ }
+      }
+      this.renderDdzCall(data.call, data);
+    },
+
+    /** 叫 / 抢地主的提示语与按钮（每帧竞价都只刷这一小块） */
+    renderDdzCall(call, data) {
+      const d = data || this._ddz;
+      if (d) d.call = call || d.call;
+      const meTurn = !!(call && call.meTurn && !call.done);
+      const box = $('team-pick-call');
+      if (box && box.classList) box.classList.toggle('hidden', !meTurn);
+      const grab = !!(call && call.kind === 'grab');
+      const yes = $('tpc-yes'), no = $('tpc-no');
+      if (yes) yes.textContent = grab ? '抢地主' : '叫地主';
+      if (no) no.textContent = grab ? '不抢' : '不叫';
+      const tipEl = $('team-pick-tip');
+      if (tipEl) {
+        const text = (call && call.tip) || (d && d.tip) || '';
+        tipEl.textContent = text;
+        if (tipEl.classList) tipEl.classList.toggle('hidden', !text);
+      }
+      const row = $('team-pick-players');
+      if (row && d) row.innerHTML = this.ddzPlayersHTML(d);
+    },
+
+    hideDdzCall() {
+      const box = $('team-pick-call');
+      if (box && box.classList) box.classList.add('hidden');
+      const tip = $('team-pick-tip');
+      if (tip && tip.classList) tip.classList.add('hidden');
     },
 
     closeAll() {
@@ -580,12 +834,26 @@
       };
       Store.setNick(this.profile.nick);
       this.slots = new Array(SLOT_N).fill(null);
+      // ★ 房间类型：'2v2'（四人两队）/ 'ddz'（三人斗地主）
+      this.kind = opts.kind === 'ddz' ? 'ddz' : '2v2';
+      this.slotN = this.kind === 'ddz' ? DDZ_SLOT_N : SLOT_N;
+      // ★ 斗地主身份分配模式：random / seat / call（房主可改，默认随机）
+      this.assignMode = 'random';
       this.randomTeams = false;
       this.started = false;
       this.game = null;
       this.pools = null;
       this.picks = {};
       this.assign = null;
+      // 斗地主：将池 / 身份 / 叫地主状态
+      this.ddzPools = null;
+      this.ddzLordSlot = null;
+      this.ddzRoles = null;
+      this.ddzLocked = false;
+      this.ddzTip = '';
+      this.call = null;
+      this.callNow = null;
+      this.callTimer = null;
       this.remoteBySeat = {};
       this._tx = 0;
       this._snapTimer = null;
@@ -613,6 +881,12 @@
         onNick: (v) => this.updateProfile(v, this.profile.avatar),
         onAvatar: (v) => this.updateProfile(this.profile.nick, v),
         onRandomTeams: (v) => { this.randomTeams = !!v; this.broadcastRoom(); },
+        // ★ 斗地主：身份分配模式（房主本地切换后广播）
+        onAssignMode: (mode) => this.setAssignMode(mode),
+        // ★ 叫 / 抢地主：房主本地点按钮
+        onCallAnswer: (yes) => {
+          if (this.callNow) this.answerCall(this.callNow.slot, yes);
+        },
         // ★ 换位置：从「房主当前所在位置」出发（房主自己也可能先换到空位），
         //   点空位直接换；点别人的位置 -> 向那个人发交换申请。
         onSlotClick: (slot) => this.requestMove(this.hostSlot(), slot),
@@ -620,6 +894,15 @@
         heroHTML: (c) => (this.ui && typeof this.ui.pickHeroHTML === 'function')
           ? this.ui.pickHeroHTML(c) : ''
       });
+    }
+
+    /** 斗地主：切换身份分配模式（只在开局前、且只有房主能改） */
+    setAssignMode(mode) {
+      if (this.started || this.kind !== 'ddz') return false;
+      if (['random', 'seat', 'call'].indexOf(mode) < 0) return false;
+      this.assignMode = mode;
+      this.broadcastRoom();
+      return true;
     }
 
     /** 房主当前所在的位置号（换位后不再是固定的 0 号位） */
@@ -634,19 +917,27 @@
     start() {
       this.sig.start();
       RoomUI.open({
-        role: 'host', room: this.room,
+        role: 'host', room: this.room, kind: this.kind,
         nick: this.profile.nick, avatar: this.profile.avatar
       });
+      RoomUI.setAssignMode(this.assignMode);
       this.broadcastRoom();
       this.onState('room:open');
       return this;
     }
 
     roomState() {
+      const roles = {};
+      if (this.kind === 'ddz' && this.ddzRoles) {
+        [0, 1, 2].forEach((i) => { roles[i] = this.ddzRoles[i]; });
+      }
       return {
         room: this.room,
+        kind: this.kind,
         host: this.sig.peerId,
         randomTeams: !!this.randomTeams,
+        assignMode: this.assignMode,
+        roles: this.kind === 'ddz' ? roles : null,
         started: !!this.started,
         slots: this.slots.map((s, i) => (s ? {
           slot: i, peerId: s.peerId, nick: s.nick, avatar: s.avatar || '',
@@ -660,8 +951,9 @@
       RoomUI.render(this.roomState(), this.sig.peerId);
       if (!this.started) {
         const n = this.slots.filter(Boolean).length;
-        RoomUI.setStatus('房间 ' + this.room + ' · 已加入 ' + n + '/4' +
-          (n < 4 ? ' · 不足 4 人由 AI 补位' : ''), 'ok');
+        const need = this.slotN;
+        RoomUI.setStatus('房间 ' + this.room + ' · 已加入 ' + n + '/' + need +
+          (n < need ? ' · 不足 ' + need + ' 人由 AI 补位' : ''), 'ok');
       }
       const state = this.roomState();
       this.slots.forEach((s) => {
@@ -696,8 +988,11 @@
       if (!slot) return;
       this.slots[slot.slot] = null;
       // ★ 局中掉线：把该座位交回本地 AI 接管，避免整局卡在一个等不到的动作上
-      if (this.game && this.assign) {
-        const seat = this.assign.seatOfSlot[slot.slot];
+      if (this.game) {
+        const seats = this.kind === 'ddz'
+          ? this.ddzSeats()
+          : (this.assign ? this.assign.seatOfSlot : null);
+        const seat = seats ? seats[slot.slot] : null;
         const p = (this.game.players || []).find((x) => String(x.seat) === String(seat));
         if (p && p.isRemote) {
           p.isRemote = false;
@@ -717,7 +1012,7 @@
       }
       let slot = -1;
       // ★ 从 0 号位开始找空位：房主换到别处后，0 号位可能才是空的那个
-      for (let i = 0; i < SLOT_N; i++) if (!this.slots[i]) { slot = i; break; }
+      for (let i = 0; i < this.slotN; i++) if (!this.slots[i]) { slot = i; break; }
       if (slot < 0) { this.relayTo(peerId, { t: 'kick', reason: '房间已满' }); return; }
       this.slots[slot] = {
         slot: slot, peerId: peerId,
@@ -754,6 +1049,18 @@
       if (frame.t === 'pick') {
         if (!slot) return;
         this.handlePick(slot.slot, frame.charId);
+        return;
+      }
+      // ★ 斗地主：私人将池选将（三人将池互不重复，各自只看到自己的）
+      if (frame.t === 'ddzpick') {
+        if (!slot) return;
+        this.handleDdzPick(slot.slot, frame.charId);
+        return;
+      }
+      // ★ 斗地主：叫 / 抢地主的回答
+      if (frame.t === 'ddzans') {
+        if (!slot) return;
+        this.answerCall(slot.slot, !!frame.yes);
         return;
       }
       // ★ 换位置：客机点空位（直接换）或点别人的位置（房主代发交换申请）
@@ -798,7 +1105,8 @@
       fromSlot = Number(fromSlot);
       toSlot = Number(toSlot);
       if (fromSlot === toSlot) return false;
-      if (fromSlot < 0 || toSlot < 0 || fromSlot >= SLOT_N || toSlot >= SLOT_N) return false;
+      if (fromSlot < 0 || toSlot < 0 ||
+          fromSlot >= this.slotN || toSlot >= this.slotN) return false;
       const a = this.slots[fromSlot];
       const b = this.slots[toSlot];
       this.slots[toSlot] = a ? Object.assign({}, a, { slot: toSlot }) : null;
@@ -898,6 +1206,7 @@
     startGame() {
       if (this.started) return false;
       this.started = true;
+      if (this.kind === 'ddz') return this.startDdz();
       const teamOfSlot = this.randomTeams
         ? (() => {
             const order = shuffle([0, 1, 2, 3]);
@@ -940,6 +1249,340 @@
       this.onState('room:picking');
       return true;
     }
+
+    /* ---------------- 斗地主：开局 / 身份 / 将池 ---------------- */
+
+    /**
+     * 斗地主开局：三种身份分配模式
+     *   random —— 随机指定一名地主，直接进选将（地主 6 选 1、农民 4 选 1）
+     *   seat   —— 按房间座位：第一位当地主（局内一号位）
+     *   call   —— 先展示武将（不可选）→ 依次叫 / 抢地主 → 地主将池 +2 → 选将
+     */
+    startDdz() {
+      const all = shuffle(charIds());
+      if (this.assignMode === 'call') {
+        // 每人先 4 张，另留 2 张给最终竞价成功的地主
+        const farmer = Math.min(DDZ_FARMER_POOL, Math.max(1, Math.floor(all.length / 3)));
+        const extra = Math.min(DDZ_LORD_POOL - DDZ_FARMER_POOL,
+          Math.max(1, all.length - farmer * 3));
+        this.ddzBase = [
+          all.slice(0, farmer),
+          all.slice(farmer, farmer * 2),
+          all.slice(farmer * 2, farmer * 3)
+        ];
+        this.ddzExtra = all.slice(farmer * 3, farmer * 3 + extra);
+        this.ddzPools = this.ddzBase.map((arr) => arr.slice());
+        this.ddzLordSlot = null;
+        this.ddzRoles = null;
+        this.ddzLocked = true;
+        this.call = null;
+        this.broadcastRoom();
+        this.slots.forEach((s) => {
+          if (!s || s.host) return;
+          this.relayTo(s.peerId, {
+            t: 'ddzstart', kind: 'call', players: this.ddzPlayersMeta()
+          });
+        });
+        // 叫地主阶段也先摆出选将界面（只看不选），随后开始竞价
+        RoomUI.showPickBackdrop(this.ui, this.room, '叫地主中');
+        this.pushDdzPools();
+        this.openMyDdzPick();
+        this.onState('room:calling');
+        this.startCallRound();
+        return true;
+      }
+      const lordSlot = this.assignMode === 'seat'
+        ? 0 : shuffle([0, 1, 2])[0];
+      this.setupDdzPools(lordSlot);
+      this.broadcastRoom();
+      this.beginDdzPicking();
+      return true;
+    }
+
+    /** 按地主位置切分将池：地主 6 张、两名农民各 4 张，三人互不重复 */
+    setupDdzPools(lordSlot) {
+      const all = shuffle(charIds());
+      const total = all.length;
+      const lordSize = Math.min(DDZ_LORD_POOL,
+        Math.max(2, Math.floor(total * 0.42)));
+      const farmerSize = Math.min(DDZ_FARMER_POOL,
+        Math.max(1, Math.floor((total - lordSize) / 2)));
+      const pool = all.slice(0, lordSize + farmerSize * 2);
+      const farmers = [0, 1, 2].filter((i) => i !== lordSlot);
+      this.ddzPools = [];
+      this.ddzPools[lordSlot] = pool.slice(0, lordSize);
+      this.ddzPools[farmers[0]] = pool.slice(lordSize, lordSize + farmerSize);
+      this.ddzPools[farmers[1]] = pool.slice(lordSize + farmerSize,
+        lordSize + farmerSize * 2);
+      this.ddzLordSlot = lordSlot;
+      this.ddzRoles = {};
+      this.ddzRoles[lordSlot] = 'landlord';
+      farmers.forEach((i) => { this.ddzRoles[i] = 'farmer'; });
+      this.ddzLocked = false;
+      this.ddzTip = '';
+    }
+
+    /** 局内座次：地主固定 1 号位，其余两人按房间位置分配 2 / 3 号位 */
+    ddzSeats() {
+      const seats = [0, 0, 0];
+      const lord = this.ddzLordSlot == null ? 0 : this.ddzLordSlot;
+      seats[lord] = 1;
+      let n = 2;
+      [0, 1, 2].forEach((i) => { if (i !== lord) seats[i] = n++; });
+      return seats;
+    }
+
+    /** 三席的头像 / 昵称 / 身份（选将面板与叫地主面板共用） */
+    ddzPlayersMeta() {
+      return [0, 1, 2].map((slot) => {
+        const s = this.slots[slot];
+        return {
+          slot: slot,
+          nick: s ? s.nick : '电脑',
+          avatar: s ? (s.avatar || '') : '',
+          ai: !s,
+          role: this.ddzRoles ? (this.ddzRoles[slot] || null) : null,
+          state: (this.call && this.call.state && this.call.state[slot]) || ''
+        };
+      });
+    }
+
+    ddzPickFrame(slot) {
+      return {
+        t: 'ddzpool', kind: 'ddz',
+        chars: (this.ddzPools[slot] || []).slice(),
+        mySeat: this.ddzSeats()[slot],
+        mySlot: slot,
+        lordSlot: this.ddzLordSlot,
+        role: this.ddzRoles ? this.ddzRoles[slot] : null,
+        locked: !!this.ddzLocked,
+        players: this.ddzPlayersMeta(),
+        picks: Object.assign({}, this.picks),
+        tip: this.ddzTip || '',
+        call: this.callFrame(slot)
+      };
+    }
+
+    beginDdzPicking() {
+      this.picks = {};
+      this.ddzLocked = false;
+      this.ddzTip = '';
+      this.broadcastRoom();
+      this.slots.forEach((s) => {
+        if (!s || s.host) return;
+        this.relayTo(s.peerId, this.ddzPickFrame(s.slot));
+      });
+      RoomUI.showPickBackdrop(this.ui, this.room);
+      this.openMyDdzPick();
+      this.onState('room:picking');
+    }
+
+    openMyDdzPick() {
+      const slot = this.hostSlot();
+      const data = this.ddzPickFrame(slot);
+      RoomUI.openDdzPick(data, { onPick: (id) => this.handleDdzPick(slot, id) });
+    }
+
+    refreshDdzPickUI() {
+      if (this.game) return;
+      const slot = this.hostSlot();
+      const data = this.ddzPickFrame(slot);
+      RoomUI.renderDdzPick(data);
+    }
+
+    pushDdzPools() {
+      this.slots.forEach((s) => {
+        if (!s || s.host) return;
+        this.relayTo(s.peerId, this.ddzPickFrame(s.slot));
+      });
+    }
+
+    handleDdzPick(slot, charId) {
+      if (this.game || !this.ddzPools || this.ddzLocked) return false;
+      const pool = this.ddzPools[slot] || [];
+      if (pool.indexOf(String(charId)) < 0) return false;
+      // 三人将池互不重复：别人已经选走的将不能被再选
+      const used = Object.keys(this.picks).map((k) => this.picks[k]);
+      if (used.indexOf(String(charId)) >= 0) return false;
+      const seat = this.ddzSeats()[slot];
+      this.picks[seat] = String(charId);
+      this.pushDdzPools();
+      this.refreshDdzPickUI();
+      this.maybeFinishDdzPicks();
+      return true;
+    }
+
+    maybeFinishDdzPicks() {
+      if (this.game) return;
+      const seats = this.ddzSeats();
+      const humans = [0, 1, 2].filter((i) => this.slots[i]);
+      if (!humans.every((slot) => this.picks[seats[slot]])) return;
+      // AI 补位：从自己的将池里挑一张没被别人选走的
+      for (let slot = 0; slot < 3; slot++) {
+        if (this.slots[slot]) continue;
+        const seat = seats[slot];
+        const used = Object.keys(this.picks).map((k) => this.picks[k]);
+        const avail = (this.ddzPools[slot] || []).filter((id) => used.indexOf(id) < 0);
+        this.picks[seat] = avail[0] || (this.ddzPools[slot] || [])[0] || '';
+      }
+      const all = seats.every((seat) => this.picks[seat]);
+      if (!all) return;
+      this.beginGame();
+    }
+
+    /* ---------------- 斗地主：叫地主 / 抢地主 ---------------- */
+
+    /** 开始竞价：随机一人先叫，其余两人按房间座位顺序决定抢 / 不抢 */
+    startCallRound() {
+      const start = Math.floor(Math.random() * 3) % 3;
+      this.call = {
+        order: [start, (start + 1) % 3, (start + 2) % 3],
+        idx: 0,
+        caller: null,       // 第一个叫地主的人
+        lastBidder: null,   // 最后一个叫 / 抢的人（最终地主）
+        passed: {},         // 不叫 / 不抢的人（失去后续资格）
+        state: {},          // 每个人在玩家条上的状态字
+        turnSlot: null,
+        kind: 'call',
+        done: false
+      };
+      this.callNow = null;
+      this.callStep();
+    }
+
+    callStep() {
+      const st = this.call;
+      if (!st) return;
+      if (st.idx >= st.order.length) return this.finishCall();
+      const slot = st.order[st.idx];
+      // 已经「不叫」的人失去抢地主资格 → 直接跳过
+      if (st.caller != null && st.passed[slot]) {
+        st.idx++;
+        return this.callStep();
+      }
+      const s = this.slots[slot];
+      st.turnSlot = slot;
+      st.kind = st.caller == null ? 'call' : 'grab';
+      this.callNow = { slot: slot, kind: st.kind };
+      this.broadcastCall();
+      // AI / 空位：随机决定，稍等一下让玩家看清提示
+      if (!s) {
+        const yes = Math.random() < 0.5;
+        this.callTimer = setTimeout(() => this.answerCall(slot, yes), 900);
+      } else if (s.host) {
+        // 房主自己：按钮已经在面板上，等点击（也留一个自动兜底的超时）
+        this.callTimer = setTimeout(() => this.answerCall(slot, Math.random() < 0.5), 15000);
+      } else {
+        this.callTimer = setTimeout(() => this.answerCall(slot, Math.random() < 0.5), 20000);
+      }
+    }
+
+    /** 某位玩家对「叫 / 抢」的回答（房主本地点按钮或客机 relay 回来） */
+    answerCall(slot, yes) {
+      const st = this.call;
+      if (!st || st.done) return false;
+      if (!this.callNow || this.callNow.slot !== slot) return false;
+      if (this.callTimer) { clearTimeout(this.callTimer); this.callTimer = null; }
+      const kind = this.callNow.kind;
+      this.callNow = null;
+      if (kind === 'call') {
+        if (yes) {
+          st.caller = slot;
+          st.lastBidder = slot;
+          st.state[slot] = '叫地主';
+        } else {
+          st.passed[slot] = true;
+          st.state[slot] = '不叫';
+        }
+      } else if (yes) {
+        st.lastBidder = slot;
+        st.state[slot] = '抢地主';
+      } else {
+        st.passed[slot] = true;
+        st.state[slot] = '不抢';
+      }
+      st.idx++;
+      this.broadcastCall();
+      this.callStep();
+      return true;
+    }
+
+    /** 竞价画面：房主本地重绘 + 给每台客机推一帧 */
+    broadcastCall() {
+      const st = this.call;
+      if (!st) return;
+      RoomUI.renderDdzCall(this.callFrame(this.hostSlot()));
+      this.slots.forEach((s) => {
+        if (!s || s.host) return;
+        this.relayTo(s.peerId, {
+          t: 'ddzcall', call: this.callFrame(s.slot),
+          players: this.ddzPlayersMeta()
+        });
+      });
+    }
+
+    /**
+     * 叫地主面板的数据（按收信人 slot 生成）：
+     *   tip  —— 提示语（用昵称，自己显示「xxx（你）」）
+     *   meTurn / kind —— 是否轮到自己、按钮文案用「叫」还是「抢」
+     */
+    callFrame(mySlot) {
+      const st = this.call;
+      const nickOf = (slot) => {
+        const s = this.slots[slot];
+        return s ? s.nick : '电脑';
+      };
+      if (!st) return null;
+      const me = this.slots[mySlot];
+      const myNick = me ? me.nick : '';
+      const turnNick = st.turnSlot == null ? '' : nickOf(st.turnSlot);
+      const callerNick = st.caller == null ? '' : nickOf(st.caller);
+      const meTurn = st.turnSlot === mySlot;
+      let tip;
+      if (st.done) {
+        tip = '地主是 ' + (this.ddzLordSlot == null ? '?' : nickOf(this.ddzLordSlot)) +
+          '，请选择你的武将';
+      } else if (meTurn) {
+        tip = st.kind === 'call'
+          ? (myNick + '（你）是否叫地主？')
+          : (callerNick + '叫地主，是否抢地主？');
+      } else if (st.kind === 'call') {
+        tip = turnNick + ' 正在决定是否叫地主…';
+      } else {
+        tip = callerNick + '叫地主，' + turnNick + ' 正在决定是否抢地主…';
+      }
+      return {
+        done: !!st.done,
+        meTurn: meTurn,
+        kind: st.kind,
+        nick: turnNick,
+        callerNick: callerNick,
+        turnSlot: st.turnSlot,
+        lordSlot: this.ddzLordSlot,
+        tip: tip
+      };
+    }
+
+    finishCall() {
+      const st = this.call;
+      if (!st) return;
+      const lordSlot = st.lastBidder != null ? st.lastBidder
+        : Math.floor(Math.random() * 3) % 3;
+      st.done = true;
+      st.turnSlot = null;
+      this.ddzLordSlot = lordSlot;
+      this.ddzRoles = {};
+      this.ddzRoles[lordSlot] = 'landlord';
+      [0, 1, 2].forEach((i) => { if (i !== lordSlot) this.ddzRoles[i] = 'farmer'; });
+      // 地主将池 +2（从预留的 2 张里补），三人将池仍两两不重复
+      this.ddzPools[lordSlot] = (this.ddzPools[lordSlot] || [])
+        .concat((this.ddzExtra || []).slice());
+      this.ddzLocked = false;
+      this.ddzTip = '';
+      this.broadcastCall();
+      this.beginDdzPicking();
+    }
+
 
     seatsOfTeam(team) {
       if (!this.assign) return [];
@@ -1029,7 +1672,7 @@
     /* ---------------- 开局 ---------------- */
 
     beginGame() {
-      const ui = this.ui;
+      if (this.kind === 'ddz') return this.beginGameDdz();
       const seatOfSlot = this.assign.seatOfSlot;
       const hostSlot = this.hostSlot();
       const roster = [0, 1, 2, 3].map((slot) => {
@@ -1043,8 +1686,31 @@
           nickname: s ? s.nick : '电脑'
         };
       });
-      const hostSeat = seatOfSlot[hostSlot];
-      const hostChar = this.picks[hostSeat];
+      this.launchGame(roster, '2v2', seatOfSlot);
+    }
+
+    /** 斗地主建局：地主是一号位，两名农民 2 / 3 号位 */
+    beginGameDdz() {
+      const seatOfSlot = this.ddzSeats();
+      const hostSlot = this.hostSlot();
+      const roster = [0, 1, 2].map((slot) => {
+        const s = this.slots[slot];
+        return {
+          charId: this.picks[seatOfSlot[slot]],
+          seat: seatOfSlot[slot],
+          isHuman: slot === hostSlot,
+          isRemote: !!(s && !s.host),
+          nickname: s ? s.nick : '电脑'
+        };
+      });
+      this.launchGame(roster, 'ddz', seatOfSlot);
+    }
+
+    /** 建局并启动主循环（2v2 / 斗地主共用） */
+    launchGame(roster, mode, seatOfSlot) {
+      const ui = this.ui;
+      const hostSlot = this.hostSlot();
+      const hostChar = (roster.find((r) => r.isHuman) || roster[0]).charId;
       this.remoteBySeat = {};
       roster.forEach((r) => {
         if (!r.isRemote) return;
@@ -1055,7 +1721,7 @@
       const broadcast = Net.makeBroadcast(this);
       const router = new RoomRouterUI(ui, this.remoteBySeat, broadcast);
       const game = new SGS.Game(ui, hostChar, {
-        mode: '2v2', roster: roster, uiRouter: router
+        mode: mode, roster: roster, uiRouter: router
       });
       this.game = game;
       this.remoteSeats = roster.filter((r) => r.isRemote).map((r) => r.seat);
@@ -1070,7 +1736,7 @@
       try { if (SGS.Audio && SGS.Audio.startBgm) SGS.Audio.startBgm(); } catch (e) {}
       ui.onRender = () => this.pushSnapshot();
       ui.onLog = (m, c) => this.send({ t: 'log', m: m, c: c });
-      // ★ 2v2 读秒：座位号 + 短标签 + 总秒数，客机据此点亮红框、走倒计时胶囊
+      // ★ 读秒：座位号 + 短标签 + 总秒数，客机据此点亮红框、走倒计时胶囊
       ui.onAskOwner = (info) => this.send({
         t: 'askOwner',
         seat: info ? info.seat : null,
@@ -1164,6 +1830,7 @@
       });
       this._closed = true;
       if (this._snapTimer) clearTimeout(this._snapTimer);
+      if (this.callTimer) { clearTimeout(this.callTimer); this.callTimer = null; }
       try { this.sig.close(); } catch (e) {}
       if (this.ui) {
         this.ui.onRender = null;
@@ -1200,6 +1867,8 @@
       this.myTeam = null;
       this.remoteSeat = null;
       this._lastRoom = null;
+      this.kind = opts.kind === 'ddz' ? 'ddz' : '2v2';
+      this._ddz = null;
       RoomUI.bind({
         ui: this.ui,
         onLeave: () => this.leave(),
@@ -1207,6 +1876,10 @@
         onAvatar: (v) => this.updateProfile(this.profile.nick, v),
         // 客机：点位置只上送请求，真正的交换 / 移动由房主决定
         onSlotClick: (slot) => this.send({ t: 'move', slot: slot }),
+        // 叫 / 抢地主：把选择上送房主，由房主权威结算
+        onCallAnswer: (yes) => this.send({ t: 'ddzans', yes: !!yes }),
+        // 客机不能改身份分配模式（按钮已被房主端锁定）
+        onAssignMode: () => {},
         artFor: (id) => ((this.ui && this.ui.art && this.ui.art.characters) || {})[id] || '',
         heroHTML: (c) => (this.ui && typeof this.ui.pickHeroHTML === 'function')
           ? this.ui.pickHeroHTML(c) : ''
@@ -1216,7 +1889,7 @@
     start() {
       this.sig.start();
       RoomUI.open({
-        role: 'guest', room: this.room,
+        role: 'guest', room: this.room, kind: this.kind,
         nick: this.profile.nick, avatar: this.profile.avatar
       });
       this.onState('room:open');
@@ -1283,6 +1956,26 @@
           this.myTeam = m.team;
           this.remoteSeat = m.seat;
           RoomUI.showPickBackdrop(this.ui, this.room);
+          return true;
+        // ★ 斗地主：开局（身份分配 / 叫地主阶段开始）
+        case 'ddzstart':
+          this.kind = 'ddz';
+          RoomUI.showPickBackdrop(this.ui, this.room,
+            m.kind === 'call' ? '叫地主中' : '正在选将');
+          return true;
+        // ★ 斗地主：自己的私人将池（地主 6、农民 4；叫地主阶段先锁定不可选）
+        case 'ddzpool':
+          this._ddz = m;
+          RoomUI.openDdzPick(m, { onPick: (id) => this.send({ t: 'ddzpick', charId: id }) });
+          return true;
+        // ★ 斗地主：竞价进度 / 提示语 / 是否轮到自己
+        case 'ddzcall':
+          if (this._ddz) {
+            if (m.players) this._ddz.players = m.players;
+            this._ddz.call = m.call;
+            RoomUI.renderDdzCall(m.call, this._ddz);
+            if (m.call && m.call.tip) RoomUI.setStatus(m.call.tip, 'ok');
+          }
           return true;
         case 'pool':
           this._pool = m;

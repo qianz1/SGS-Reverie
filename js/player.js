@@ -259,6 +259,10 @@
       // ★ 涅槃这类「局中获得」的技能：只改本玩家专属视图，不动 char.skill
       this.acquiredSkills = [];      // 已获得的派生技能名（联机快照也用它同步）
       this.usedSkillActions = {};    // 限定技等一次性技能：{ 技能名: true }
+      // ★ 模式技能（斗地主：地主 飞扬 / 跋扈，农民 共苦）：不属于任何武将，
+      //   由 Game 按身份在开局时挂上；钩子实现见 js/ddz.js。
+      this.modeSkills = [];
+      this.role = null;              // 'landlord' / 'farmer'（仅斗地主模式）
       this._skillView = null;
     }
 
@@ -271,6 +275,8 @@
     hasSkill(name) {
       if (!name) return false;
       if ((this.acquiredSkills || []).indexOf(name) >= 0) return true;
+      // ★ 模式技能（斗地主身份技）也算「拥有」
+      if ((this.modeSkills || []).indexOf(name) >= 0) return true;
       const sk = this.skill;
       const names = String((sk && (sk.titles || sk.name)) || '')
         .split(/[\u00b7|\uff5c\s\u3001,]+/).map((x) => x.trim());
@@ -291,9 +297,18 @@
       return true;
     }
 
-    /** 调用技能钩子；角色未实现时回落到默认规则 */
+    /**
+     * 调用技能钩子；角色未实现时依次回落到「模式技能」（斗地主的
+     * 飞扬 / 跋扈 / 共苦）与默认规则。
+     * ★ 参数顺序不变：第一个参数恒为玩家本人（DEFAULT_HOOKS 同款）。
+     */
     hook(name, ...args) {
-      const fn = this.skill[name] || DEFAULT_HOOKS[name];
+      const own = this.skill && this.skill[name];
+      if (typeof own === 'function') return own(this, ...args);
+      const mode = (typeof SGS.modeSkillHook === 'function')
+        ? SGS.modeSkillHook(this, name) : null;
+      if (typeof mode === 'function') return mode(this, ...args);
+      const fn = DEFAULT_HOOKS[name];
       return fn ? fn(this, ...args) : undefined;
     }
 
@@ -301,11 +316,15 @@
      * 本回合【杀】的使用上限。
      * 先取角色技能（张飞【咆哮】= Infinity），再叠加装备的锁定技：
      * 【诸葛连弩】装上后同样无次数限制。
+     * ★ 斗地主【跋扈】：地主再 +1（数值加成走 modeSkillNum，不与角色技能覆盖）。
      */
     shaLimit() {
-      const fromSkill = this.hook('shaLimit', 1);
+      let limit = this.hook('shaLimit', 1);
+      const bonus = (typeof SGS.modeSkillNum === 'function')
+        ? SGS.modeSkillNum(this, 'shaBonus') : 0;
+      if (bonus && limit !== Infinity) limit += bonus;
       if (SGS.Equipment && SGS.Equipment.unlimitedSha(this)) return Infinity;
-      return fromSkill;
+      return limit;
     }
 
     /**

@@ -3,11 +3,13 @@
  * 【魏】曹冲 —— 体力 3，称号「聪察岐嶷」，技能「称象 / 仁心」。
  *
  * 技能契约（与庞统 / 张春华 / 杜预同款：角色文件内聚实现）：
- *   称象（自动触发，不询问）
+ *   称象（受到伤害后，「可以」类 → 默认询问）
  *     · 受到伤害后（每次伤害结算一次）亮出牌堆顶 4 张牌，
  *       获得其中任意张「点数和 ≤ 13」的牌。
  *     · 若以此法获得的牌点数和恰好为 13，则【下次】发动称象多亮出一张牌
  *       （4 → 5，只多一张，不叠加）。
+ *     · ★ AI 取牌优先级：拿【桃】 > 拿 3 张及以上 > 凑 13 点 > 拿 2 张及以下
+ *       （高位优先；不冲突时继续往下叠加，见 aiChoose）。
  *   仁心（其他角色濒死时的可选救援）
  *     · 一名其他角色进入濒死状态时，可翻面 + 弃置一张装备牌，
  *       然后令该角色回复体力至 1 点。
@@ -36,29 +38,49 @@
   }
 
   /**
-   * 称象的 AI 决策：在所有子集里挑「点数和 ≤ 13 且最大」的一组，
-   * 和恰好 13 时优先（会换来下次多亮一张）。
-   * 亮出的牌不多（4~5 张），直接枚举 2^n 即可，结果稳定且最优。
+   * 称象的 AI 决策：在「点数和 ≤ 13」的所有子集里按**固定优先级**挑一组。
+   *
+   * 优先级（高 → 低，高位先满足；高位之间不冲突时继续往下叠加）：
+   *   ① 拿【桃】（能拿几张拿几张）
+   *   ② 拿到 3 张及以上（与「2 张及以下」互斥，取前者）
+   *   ③ 点数和恰好 13（换来下次多亮一张）
+   *   ④ 其余：张数越多越好（同档再比点数和）
+   *
+   * 具体做法：给每个子集算一个可比较的键
+   *   [桃数, 是否 ≥3 张, 是否恰好 13, 张数, 点数和]
+   * 按字典序取最大 —— 于是「有桃先拿桃，拿完桃还能凑到 3 张就继续拿，
+   * 还能顺手凑到 13 就凑 13」，与用户口径完全一致。
+   * 亮出的牌只有 4~5 张，直接枚举 2^n 即可，结果稳定。
    */
   function aiChoose(cards) {
     const n = cards.length;
-    let best = [], bestSum = -1, bestExact = false;
+    let best = [];
+    let bestKey = null;
     for (let mask = 0; mask < (1 << n); mask++) {
       const pick = [];
-      let sum = 0;
+      let sum = 0, tao = 0;
       for (let i = 0; i < n; i++) {
-        if (mask & (1 << i)) { pick.push(cards[i]); sum += SGS.Cards.pointOf(cards[i]); }
+        if (mask & (1 << i)) {
+          const c = cards[i];
+          pick.push(c);
+          sum += SGS.Cards.pointOf(c) || 0;
+          if (c && c.type === 'tao') tao++;
+        }
       }
       if (sum > 13) continue;
-      const exact = sum === 13;
-      // 先比「是否恰好 13」，再比点数和，最后比张数（多拿一张更划算）
-      if (exact && !bestExact) { best = pick; bestSum = sum; bestExact = exact; continue; }
-      if (exact === bestExact && (sum > bestSum ||
-          (sum === bestSum && pick.length > best.length))) {
-        best = pick; bestSum = sum; bestExact = exact;
-      }
+      const key = [tao, pick.length >= 3 ? 1 : 0, sum === 13 ? 1 : 0,
+        pick.length, sum];
+      if (!bestKey || cmpKey(key, bestKey) > 0) { bestKey = key; best = pick; }
     }
     return best;
+  }
+
+  /** 两个优先级键的字典序比较（>0 表示 a 更优） */
+  function cmpKey(a, b) {
+    for (let i = 0; i < a.length; i++) {
+      if (a[i] !== b[i]) return a[i] - b[i];
+    }
+    return 0;
   }
 
   /** 玩家侧：交给亮牌多选面板；AI / 假界面走 aiChoose */

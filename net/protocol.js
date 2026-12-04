@@ -365,6 +365,8 @@
       nickname: p.nickname || '',
       // ★ 2v2 阵营：客机靠它渲染「主 / 友 / 敌」身份字（不能靠 isHuman 猜）
       team: p.team || null,
+      // ★ 斗地主身份：'landlord' / 'farmer'，客机据此渲染「地主 / 农民」
+      role: p.role || null,
       hp: p.hp, maxHp: p.maxHp,
       // ★ 真阵亡标记（hp<=0 只是濒死，不能用于灰化 / 跳过回合）
       dead: !!p.dead,
@@ -380,6 +382,8 @@
       trickUsedThisTurn: !!p.trickUsedThisTurn,
       // ★ 涅槃等局中获得的技能 / 已用掉的一次性技能：客机按钮与技能栏要同步
       skills: (p.acquiredSkills || []).slice(),
+      // ★ 斗地主身份技能（飞扬 / 跋扈 / 共苦）：客机的角色信息浮层也要显示
+      modeSkills: (p.modeSkills || []).slice(),
       usedSkillActions: Object.assign({}, p.usedSkillActions || {}),
       playLogCount: (p.playLog || []).length,
       equips: equipData(p),
@@ -406,6 +410,7 @@
       v: P.VERSION,
       t: 'snap',
       teamMode: !!game.teamMode,
+      ddz: !!game.ddzMode,
       viewerSeat: viewerSeat,
       players: players,
       deckRemaining: game.deck ? game.deck.remaining : 0,
@@ -455,6 +460,7 @@
       p.name = d.name || p.char.name;
       p.nickname = d.nickname || '';
       p.team = d.team || null;
+      p.role = d.role || null;
       p.isHuman = String(d.seat) === String(meSeat);   // UI 用它判断「你的回合」
       p.isRemote = !p.isHuman;
       p.maxHp = d.maxHp; p.hp = d.hp;
@@ -468,6 +474,8 @@
       p.sanchenNoTarget = !!d.sanchenNoTarget;
       p.pozhuDisabled = !!d.pozhuDisabled;
       p.trickUsedThisTurn = !!d.trickUsedThisTurn;
+      // ★ 斗地主身份技能：客机角色信息 / 身份面板据此显示「身份技」
+      p.modeSkills = (d.modeSkills || []).slice();
       // 重建本玩家的技能视图：char.skill 不共享，避免污染另一个座位
       p.acquiredSkills = [];
       p._skillView = null;
@@ -498,6 +506,7 @@
 
     viewGame.players = list;
     viewGame.teamMode = !!snap.teamMode;
+    viewGame.ddzMode = !!snap.ddz;
     viewGame.human = list.find((p) => String(p.seat) === String(meSeat)) || list[0];
     viewGame.aiPlayer = list.find((p) => p !== viewGame.human) || list[1] || list[0];
     viewGame.deck = viewGame.deck || {};

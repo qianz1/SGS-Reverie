@@ -21,6 +21,10 @@
  *     · 替代牌为 ♥ → 自己回复 1 点体力；为 ♣ → 自己摸两张牌。
  *     · 与【看破】一样是「打出一张牌」：**手牌或装备区**的牌都能改（不限花色），
  *       打出的装备牌照常结算「失去装备」（【白银狮子】回血等）。
+ *     · ★ AI（非决策者）不走询问，由 aiJudgePick 自己判断：
+ *         队友（含自己）的乐 / 兵 / 闪电 → 改成失效；敌人的正要失效 → 改成生效；
+ *         队友【洛神】红色 → 改成黑色；自己【反馈】非♥非♣ → 先♥、没有♣。
+ *       「生不生效」由 Judge.run 透传的 ctx.isEffective(card, color) 判定。
  *
  * 立绘 assets/characters/WEI-SiMaYi.webp；语音 WEI-SiMaYi_*.webm。
  */
@@ -161,6 +165,122 @@
     return true;
   }
 
+  /* ── AI 改判口径（【鬼才】） ───────────────────────────────── */
+
+  /** 延时锦囊的三种判定原因（走「按阵营决定想不想让它生效」那一套） */
+  const DELAYED = ['乐不思蜀', '兵粮寸断', '闪电'];
+
+  /** 这名角色算不算「我方」：自己，或 2v2 的队友 */
+  function isAlly(game, player, who) {
+    if (!who) return false;
+    if (who === player) return true;
+    return !!(game && game.teamMode && typeof game.isTeammate === 'function' &&
+      game.isTeammate(player, who));
+  }
+
+  /**
+   * 候选改判牌（手牌 + 装备区），按「AI 眼里最没用的先扔」排序：
+   *   · 手牌用 ai.pickDiscards 的价值表排序（先扔杀 / 闪，桃和锦囊最后）；
+   *   · 装备区的牌排在最后 —— 打出去会失去装备（【枭姬】/【白银狮子】另有结算），
+   *     通常比扔一张手牌更亏。
+   */
+  function judgeCandidates(game, player) {
+    const pool = (SGS.Zones && typeof SGS.Zones.conversionCards === 'function')
+      ? SGS.Zones.conversionCards(player).map((e) => e.card).filter(Boolean)
+      : (player.hand || []).slice();
+    const hand = player.hand || [];
+    const ai = game && game.ai;
+    if (!ai || typeof ai.pickDiscards !== 'function' || !hand.length) return pool;
+    const ids = ai.pickDiscards(player, hand.length) || [];
+    const ranked = [];
+    ids.forEach((id) => {
+      const c = pool.find((x) => String(x.id) === String(id));
+      if (c && ranked.indexOf(c) < 0) ranked.push(c);
+    });
+    pool.forEach((c) => { if (ranked.indexOf(c) < 0) ranked.push(c); });
+    return ranked;
+  }
+
+  /**
+   * ★ AI 的【鬼才】决策：返回要打出的改判牌，null = 不改判。
+   *
+   *   ① 队友（含自己）的【洛神】：判定为红色 → 改成黑色（让他继续拿牌、继续判定）；
+   *   ② 自己的【反馈】：判定牌既不是 ♥ 也不是 ♣ → 优先改成 ♥（回 1 点体力 +
+   *      任选一名其他角色拿牌），没有 ♥ 就改 ♣（摸两张 + 拿来源一张）；
+   *      已经是 ♥ / ♣ 就不改；
+   *   ③【乐不思蜀】/【兵粮寸断】/【闪电】：
+   *      · 判定者是队友（含自己）：想让它**失效** —— 现在会生效就改掉；
+   *      · 判定者是敌人：想让它**生效** —— 现在会失效就改成生效；
+   *      · 已经是要的结果就不浪费牌。
+   *   其余判定（【八卦阵】等）AI 不插手。
+   */
+  function aiJudgePick(game, player, judged, card, ctx) {
+    const cands = judgeCandidates(game, player);
+    if (!cands.length) return null;
+    const reason = (ctx && ctx.reason) || '';
+    // ★ 判据签名是 (card, color)（【洛神】只认颜色），第二个参数必须一起传
+    const eff = (c) => (ctx && typeof ctx.isEffective === 'function')
+      ? !!ctx.isEffective(c, SGS.Judge.colorOf(c)) : false;
+    const ally = isAlly(game, player, judged);
+
+    // ① 队友的【洛神】：红色（失效）→ 改黑
+    if (reason === '洛神') {
+      if (!ally) return null;
+      if (eff(card)) return null;                 // 已经是黑色 → 不改
+      return cands.find((c) => eff(c)) || null;
+    }
+
+    // ② 自己的【反馈】：只把「既非 ♥ 也非 ♣」的判定牌改成 ♥ / ♣
+    if (reason === '反馈') {
+      if (judged !== player) return null;
+      if (suitIs(card, HEART) || suitIs(card, CLUB)) return null;
+      return cands.find((c) => suitIs(c, HEART)) ||
+        cands.find((c) => suitIs(c, CLUB)) || null;
+    }
+
+    // ③ 兵粮寸断 / 乐不思蜀 / 闪电：按阵营决定想要「生效」还是「失效」
+    if (DELAYED.indexOf(reason) < 0) return null;
+    const want = !ally;                           // 队友 → 失效；敌人 → 生效
+    if (eff(card) === want) return null;          // 已经是要的结果
+    return cands.find((c) => eff(c) === want) || null;
+  }
+
+  /**
+   * 打出改判牌并结算【鬼才】的花色追加效果（♥ 回复 1 点 / ♣ 摸两张）。
+   * 真人 / AI 两条路共用，保证「离手、失去装备、技能大字、语音」完全一致。
+   */
+  async function commitJudgeCard(game, player, picked) {
+    // 打出这张牌：飞入展示区 → 离场 → 进弃牌堆（判定系统会再把它当判定牌展示）
+    // ★ 装备区的牌离场由 discardConsumed() 统一结算「失去装备」。
+    await game.presentCard(picked, player, {
+      dest: 'showcase', note: '鬼才改判'
+    });
+    await game.discardConsumed(player, picked);
+    if (typeof game.announceSkill === 'function') game.announceSkill(player, '鬼才');
+    if (SGS.log) {
+      SGS.log(player.name + ' 发动【鬼才】，打出【' + picked.name +
+        '】代替判定牌。', 'sys');
+    }
+
+    // 花色追加效果
+    if (suitIs(picked, HEART)) {
+      if (player.hp < player.maxHp) {
+        game.healPlayer(player, 1);
+        if (SGS.log) {
+          SGS.log('【鬼才】：打出的是♥，' + player.name + ' 回复 1 点体力至 ' +
+            player.hp + '/' + player.maxHp + '。', 'heal');
+        }
+      } else if (SGS.log) {
+        SGS.log('【鬼才】：打出的是♥，但体力已满，无需回复。', 'sys');
+      }
+    } else if (suitIs(picked, CLUB)) {
+      await game.drawCards(player, 2);
+      if (SGS.log) SGS.log('【鬼才】：打出的是♣，' + player.name + ' 摸两张牌。', 'sys');
+    }
+    if (game.ui && typeof game.ui.render === 'function') game.ui.render(game);
+    return picked;
+  }
+
   /** —— 技能实现 —— */
   const skill = {
     name: '反馈',
@@ -200,8 +320,16 @@
         : (player.hand || []).length > 0;
       if (!hasCard) return null;
 
+      let picked = null;
+      if (!SGS.isDecider(player)) {
+        // ★ AI：自己判断「该不该改、改成什么花色」，再挑一张最不心疼的牌
+        picked = aiJudgePick(game, player, judged, card, ctx);
+        if (!picked) return null;
+        return await commitJudgeCard(game, player, picked);
+      }
+
       // 「可以」：真人默认询问（顶栏可勾「鬼才自动改判」跳过）
-      if (SGS.isDecider(player) && !SGS.skillAutoEnabled('鬼才')) {
+      if (!SGS.skillAutoEnabled('鬼才')) {
         const yes = await game.askOptional(player, {
           name: '鬼才',
           desc: '【鬼才】：' + (judged === player ? '你' : judged.name) +
@@ -216,41 +344,12 @@
         }
       }
 
-      const picked = await pickJudgeCard(game, player);
+      picked = await pickJudgeCard(game, player);
       if (!picked) {
         if (SGS.log) SGS.log(player.name + ' 没有选择改判牌，【鬼才】取消。', 'warn');
         return null;
       }
-
-      // 打出这张牌：飞入展示区 → 离场 → 进弃牌堆（判定系统会再把它当判定牌展示）
-      // ★ 装备区的牌离场由 discardConsumed() 统一结算「失去装备」。
-      await game.presentCard(picked, player, {
-        dest: 'showcase', note: '鬼才改判'
-      });
-      await game.discardConsumed(player, picked);
-      if (typeof game.announceSkill === 'function') game.announceSkill(player, '鬼才');
-      if (SGS.log) {
-        SGS.log(player.name + ' 发动【鬼才】，打出【' + picked.name +
-          '】代替判定牌。', 'sys');
-      }
-
-      // 花色追加效果
-      if (suitIs(picked, HEART)) {
-        if (player.hp < player.maxHp) {
-          game.healPlayer(player, 1);
-          if (SGS.log) {
-            SGS.log('【鬼才】：打出的是♥，' + player.name + ' 回复 1 点体力至 ' +
-              player.hp + '/' + player.maxHp + '。', 'heal');
-          }
-        } else if (SGS.log) {
-          SGS.log('【鬼才】：打出的是♥，但体力已满，无需回复。', 'sys');
-        }
-      } else if (suitIs(picked, CLUB)) {
-        await game.drawCards(player, 2);
-        if (SGS.log) SGS.log('【鬼才】：打出的是♣，' + player.name + ' 摸两张牌。', 'sys');
-      }
-      if (game.ui && typeof game.ui.render === 'function') game.ui.render(game);
-      return picked;
+      return await commitJudgeCard(game, player, picked);
     }
   };
 

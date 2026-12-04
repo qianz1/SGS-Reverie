@@ -1101,22 +1101,42 @@ body input, body textarea, body [contenteditable="true"] {
   height: calc(var(--card-h) * var(--hand-card-scale));
   min-width: calc(var(--card-min-w) * var(--hand-card-scale));
 }
-/* ★ 手牌 >8 张：按手牌区宽度由 ui.js 计算负 margin 自动叠放。
-   卡牌保持原尺寸不被 flex 压缩；后面的牌压在前面的牌上，
-   鼠标悬停 / 选中的牌提到最上层，保证仍可点选。 */
+/* ★ 手牌叠放：由 ui.js 实测「这一手牌横排放不放得下」来决定（与张数无关），
+   放不下时按手牌区宽度计算负 margin 自动叠放，卡牌保持原尺寸不被 flex 压缩；
+   后面的牌压在前面的牌上。窄屏 4 张就会叠，宽屏 12 张也可能不叠。 */
 .hand.stacked .card { flex: 0 0 auto; }
 .hand .card + .card { margin-left: var(--hand-overlap); }
-/* ★ 手牌叠放时的层级：
-   普通牌按从左到右递增（layoutHand 写 inline z-index），后一张盖住前一张；
-   但「鼠标悬停 / 选中 / 刚选中」的牌必须永远在最上层 —— 否则重叠过半时
-   它两侧邻居会把高亮效果整块盖住，看起来就是「点不中、选中了也看不见」。
-   inline z-index 优先级高于类选择器，所以这里必须 !important。
-   ★ hover 与选中必须分成两档：两者同值时按 DOM 顺序，鼠标扫过右侧邻居
-     时 DOM 靠后的邻居会盖住「已选中」的牌 —— 这正是「选中反而在最下层」
-     的另一半原因。选中 / 刚选中永远比 hover 高一档。 */
-.hand .card:hover { z-index: 999 !important; }
-.hand .card.sel,
-.hand .card.picked { z-index: 1000 !important; }
+/* ★ 叠放手牌的层级：只看 DOM 顺序（ui.layoutHand 写 inline z-index 1..n），
+   后一张压在前一张上。
+   ★ 悬停 / 选中都**不再提升层级**（旧版用 z-index !important 提到最上层）：
+     · 悬停 → ui.pushHandNeighbors() 把左右邻居用 --push-x 向外推开
+       （负重叠多少就推开多少），这张牌因此完整露出；
+     · 选中 → 只保留「上浮」的视觉（--lift-y），层级仍是原来那一层。
+   位移统一由 --push-x / --lift-y 组合成 transform，避免和拖动排序写下的
+   inline transform 打架（拖动时 inline transform 仍然优先，照常跟手）。 */
+.hand.stacked .card {
+  transform: translateX(var(--push-x, 0px)) translateY(var(--lift-y, 0px));
+}
+.hand.stacked .card:hover {
+  --lift-y: -4px;
+  outline: 2px solid rgba(240,207,130,.9);
+  box-shadow: 0 8px 18px rgba(0,0,0,.6), 0 0 0 2px rgba(240,207,130,.55);
+}
+/* 选中的牌：保留原来的「上浮 + 金框」，但层级不变（不盖住右邻居）。
+   ★ 叠放时关掉 .card.picked 的 card-pick 动画：动画的 fill 会把 transform
+   钉死在最终值，--push-x 就失效（邻居推不走它）。靠 --lift-y + transition
+   照样有上浮效果。 */
+.hand.stacked .card.sel,
+.hand.stacked .card.picked {
+  --lift-y: calc(0px - var(--sel-lift));
+  animation: none;
+}
+/* 不可选的牌（.dim）：不加上浮 / 金框高亮（位移照留，方便看清） */
+.hand.stacked .card.dim:hover {
+  --lift-y: 0px;
+  outline: 0;
+  box-shadow: 0 3px 7px rgba(0,0,0,.45);
+}
 
 /* ================= 玩家装备区（手牌区左侧，四条横栏） =================
    总高度比手牌区略高（--equip-extra-h），每栏一条横条，只显示花色 /
@@ -2987,9 +3007,10 @@ body.allow-portrait .rotate-hint { display: none !important; }
 .net-row { display: flex; gap: clamp(8px, 1.4vw, 16px); align-items: flex-end;
   margin-top: clamp(6px, 1vh, 10px); flex-wrap: wrap; }
 /* ★ 1v1 / 2v2 是两套独立入口：模式决定显示哪一行，另一行整行不占位。 */
-.net-bar .net-row-1v1, .net-bar .net-row-2v2 { display: none; }
+.net-bar .net-row-1v1, .net-bar .net-row-2v2, .net-bar .net-row-ddz { display: none; }
 .net-bar.mode-1v1 .net-row-1v1 { display: flex; }
 .net-bar.mode-2v2 .net-row-2v2 { display: flex; }
+.net-bar.mode-ddz .net-row-ddz { display: flex; }
 .net-fld { display: flex; flex-direction: column; gap: 3px; flex: 1 1 220px; min-width: 0; }
 .net-fld-room { flex: 1 1 200px; }
 .net-fld-room input { letter-spacing: .18em; text-align: center; font-weight: 700; }
@@ -3627,3 +3648,145 @@ body.room-picking #app .hero-card { box-shadow: 0 0 0 1px rgba(217,178,106,.18) 
   font-size: 11px; color: var(--muted); letter-spacing: .04em;
   align-self: center;
 }
+
+/* ================= 斗地主（ddz）=================
+   身份徽标「地主 / 农民」是两个字，圆形放不下 → 退化成胶囊；
+   角色信息里的身份技与武将技能用一条虚线分隔，避免被误认为武将技能。 */
+.hero-q.wide {
+  width: auto;
+  min-width: clamp(15px, 2.2vh, 18px);
+  padding: 0 clamp(3px, .6vh, 6px);
+  border-radius: 999px;
+  font-size: clamp(8px, 1.15vh, 10px);
+  letter-spacing: .02em;
+  white-space: nowrap;
+}
+.hi-mode {
+  margin-top: 4px; padding-top: 4px;
+  border-top: 1px dashed rgba(217,178,106,.32);
+}
+.hi-mode .hi-sname { color: #f0cf82; }
+.hi-mode-tag {
+  margin-left: 6px; font-size: 9px; letter-spacing: .08em;
+  color: rgba(240,207,130,.7); border: 1px solid rgba(240,207,130,.35);
+  border-radius: 999px; padding: 0 5px; vertical-align: 1px;
+}
+
+/* —— 斗地主房间：三席（地主位 + 两个农民位）—— */
+.room-seats { display: flex; flex-direction: column; gap: 8px; }
+.room-seat-head {
+  display: flex; align-items: baseline; justify-content: space-between;
+  font-size: clamp(11px, 1.5vh, 14px); letter-spacing: .12em; color: #efe2c6;
+  padding: 0 2px;
+}
+.room-seat-head em {
+  font-style: normal; font-size: 78%; color: var(--muted); letter-spacing: .04em;
+}
+#room-slot-lord .room-slot { border-color: rgba(240,205,130,.5); }
+#room-slot-lord .room-slot.host { background: rgba(52,38,16,.62); }
+
+/* —— 身份分配模式（仅斗地主房主可见）—— */
+.room-assign {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 8px 2px 0;
+  border-top: 1px dashed rgba(217,178,106,.22);
+}
+.room-assign.hidden { display: none; }
+.ra-label {
+  font-size: clamp(10px, 1.4vh, 13px); letter-spacing: .1em; color: #efe2c6;
+}
+.ra-btn {
+  font: inherit; cursor: pointer;
+  font-size: clamp(10px, 1.4vh, 13px); letter-spacing: .06em;
+  padding: 3px 12px; border-radius: 999px;
+  border: 1px solid rgba(217,178,106,.35);
+  background: rgba(12,10,8,.55); color: #d8c9a8;
+  transition: border-color .16s ease, color .16s ease, background .16s ease;
+}
+.ra-btn:hover { border-color: rgba(240,205,130,.7); color: #ffeab8; }
+.ra-btn.active {
+  color: #2a1c10; border-color: #f0d9a5;
+  background: linear-gradient(180deg, #f0d7a0, #b08a45);
+  box-shadow: 0 0 10px rgba(240,205,130,.28);
+}
+.ra-btn:disabled { cursor: default; opacity: .55; }
+.ra-tip {
+  flex: 1 1 100%;
+  font-size: clamp(9px, 1.25vh, 12px); color: var(--muted); letter-spacing: .04em;
+}
+
+/* —— 斗地主选将 / 叫地主：玩家条 + 系统提示 + 叫抢按钮 —— */
+.tp-players {
+  display: flex; flex-wrap: wrap; gap: 8px; justify-content: center;
+}
+.tp-players.hidden { display: none; }
+.tp-player {
+  display: flex; align-items: center; gap: 6px;
+  padding: 3px 10px 3px 4px; border-radius: 999px;
+  background: rgba(6,10,16,.62);
+  border: 1px solid rgba(217,178,106,.22);
+  color: #e8e2d4;
+}
+.tp-player .room-avatar {
+  width: clamp(22px, 3.4vh, 30px); height: clamp(22px, 3.4vh, 30px);
+  border-radius: 50%;
+}
+.tp-player .tp-nick { font-size: clamp(10px, 1.4vh, 13px); }
+.tp-player .tp-role {
+  font-size: clamp(9px, 1.2vh, 11px); color: rgba(240,207,130,.85);
+  letter-spacing: .04em;
+}
+.tp-player.me { border-color: rgba(240,205,130,.6); }
+.tp-player.turn {
+  border-color: #f0cf82;
+  box-shadow: 0 0 12px rgba(240,205,130,.35);
+}
+.tp-player.done { opacity: .8; }
+.tp-sys {
+  text-align: center;
+  font-size: clamp(11px, 1.6vh, 15px); letter-spacing: .06em;
+  color: #ffeab8; text-shadow: 0 2px 8px rgba(0,0,0,.85);
+  padding: 5px 18px; border-radius: 999px;
+  background: rgba(6,10,16,.66);
+  border: 1px solid rgba(240,205,130,.22);
+}
+.tp-sys.hidden { display: none; }
+.tp-call { display: flex; gap: 12px; justify-content: center; }
+.tp-call.hidden { display: none; }
+
+/* —— 单机「是否叫地主」—— */
+.ddz-call .ddz-call-panel { text-align: center; max-width: min(520px, 92vw); }
+.dc-kicker {
+  font-size: clamp(10px, 1.4vh, 12px); letter-spacing: .22em;
+  color: rgba(240,207,130,.8);
+}
+.dc-title {
+  margin: 6px 0 10px;
+  font-family: "SGSHanYiWeiBei", "STKaiti", "KaiTi", serif;
+  font-size: clamp(22px, 3.6vh, 34px); letter-spacing: .1em;
+  color: #ffe6ad;
+  text-shadow: 0 2px 10px rgba(0,0,0,.8);
+}
+.dc-sub {
+  margin: 0; font-size: clamp(11px, 1.5vh, 14px); line-height: 1.7;
+  color: #cfc4ae;
+}
+.dc-actions { display: flex; gap: 14px; justify-content: center; margin-top: 16px; }
+.ddz-call.hidden { display: none; }
+
+/* 房间版式互斥：2v2 四人两列 / 斗地主三席 只显示一个 */
+#room-teams.hidden, #room-seats.hidden { display: none; }
+/* 叫地主阶段：玩家条上的状态字（叫地主 / 不叫 / 抢地主 / 不抢） */
+.tp-player .tp-tag {
+  font-size: clamp(9px, 1.2vh, 11px);
+  color: #ffeab8;
+  border: 1px solid rgba(240,205,130,.45);
+  border-radius: 999px;
+  padding: 0 6px;
+}
+/* 地主位在房间里稍作强调 */
+.room-slot.lord { border-color: rgba(240,205,130,.7); background: rgba(52,38,16,.55); }
+
+/* ★ .hidden 是按需声明的：房间里的「开始游戏」按钮（客机隐藏）与
+   「随机阵营」开关（斗地主隐藏）此前漏了规则，类名加了却依然显示。 */
+.btn.hidden, .room-toggle.hidden { display: none !important; }

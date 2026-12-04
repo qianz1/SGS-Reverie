@@ -350,12 +350,11 @@
             type: 'huogong', name: '火攻'
           });
           if (!SGS.Tricks.canUse(g, player, asCard).ok) break;
-          // ★ 2v2：没有任何敌方合法目标时直接收手（敌人可能一手空牌）。
-          //   selectTarget 的兜底也会拦住，这里提前判断，免得白弹面板 / 白播动画。
-          if (g.teamMode) {
-            const ts = g.listTargets(player, asCard);
-            if (!ts.some((t) => this.isEnemy(player, t))) break;
-          }
+          // ★ 合法目标先按 AI 口径过一遍（火攻自己只有「体力 ≥ 2 且连环」才允许），
+          //   一个都没有 → 这张牌没法用，收手（1v1 / 2v2 同一口径）。
+          const ts = this.huogongTargets(g, player, asCard);
+          if (!ts.length) break;
+          if (g.teamMode && !ts.some((t) => this.isEnemy(player, t))) break;
           // ★ 火攻的后续结算要先「展示目标一张手牌」再「弃置一张同色手牌」
           //   才能造成伤害：发动后若手里一张牌都不剩，等于白扔一张素材。
           //   所以按「付掉素材后还剩几张手牌」判：素材来自手牌就减 1，
@@ -456,6 +455,10 @@
         //   敌人只有判定区的牌、队友只有非判定区的牌，都算没得拆。
         .filter((c) => (c.type !== 'shunshou' && c.type !== 'guohe') ||
           this.hasStealTarget(game, player, c))
+        // ★【火攻】：没有合法目标（敌方全没手牌、自己又不能烧）时不用 ——
+        //   1v1 同样适用，旧版会退化成「烧自己」。
+        .filter((c) => c.type !== 'huogong' ||
+          this.huogongTargets(game, player, c).length > 0)
         // ★【渐营】：能接上「上一张牌」花色 / 点数的锦囊优先，先把摸牌链跑起来
         .sort((a, b) => {
           const ja = this.jianyingHit(player, a) ? 0 : 1;
@@ -484,7 +487,11 @@
         if (card.type === 'shunshou' || card.type === 'guohe') {
           return this.hasStealTarget(game, player, card);
         }
-        const targets = game.listTargets(player, card);
+        // ★【火攻】：自己只有「体力 ≥ 2 且连环」时才算合法目标（见
+        //   huogongTargets），所以敌方没手牌时也不会退化成烧自己。
+        const targets = card.type === 'huogong'
+          ? this.huogongTargets(game, player, card)
+          : game.listTargets(player, card);
         return targets.some((t) => this.isEnemy(player, t));
       }
       if (card.type === 'wanjian' || card.type === 'nanman') {
@@ -529,6 +536,27 @@
       const score = (c) => (SGS.Cards.isSha(c.type) ? 0 : 1);
       list.sort((a, b) => score(a) - score(b));
       return list[0] || null;
+    }
+
+    /**
+     * ★【火攻】烧自己是否划算：只有「体力 ≥ 2 且自己处于连环状态」才允许 ——
+     *   火攻自己是为了配合【铁索连环】把属性伤害传导给敌人；血不满 2 点
+     *   烧自己可能直接被打进濒死，连环也没连上时纯属自残。
+     */
+    canHuogongSelf(player) {
+      return !!(player && (player.hp || 0) >= 2 && player.chained);
+    }
+
+    /**
+     * ★【火攻】的合法目标（AI 口径）：在 `Game.listTargets` 的基础上按上面
+     *   那条口径把自己剔掉。返回空数组 = 这张【火攻】没有合法目标，别用。
+     */
+    huogongTargets(game, player, card) {
+      if (!game || !player || typeof game.listTargets !== 'function') return [];
+      const probe = card && card.type === 'huogong'
+        ? card : { type: 'huogong', name: '火攻' };
+      const list = game.listTargets(player, probe, 'huogong') || [];
+      return list.filter((t) => t !== player || this.canHuogongSelf(player));
     }
 
     /**
@@ -682,6 +710,15 @@
         const fire = choices.find((c) => c.value === '火计');
         const chainedFoes = this.enemiesOf(player).filter((p) => p.chained).length;
         if (fire && chainedFoes >= 2) return '火计';
+      }
+      // ★ 斗地主【共苦】：伤得重（差 2 点及以上，或只剩 1 血）先回血，
+      //   否则补两张牌 —— 农民残血时回复比摸牌更能撑到队友打赢。
+      if (opts && opts.name === '共苦') {
+        const heal = choices.find((c) => c.value === 'heal');
+        const draw2 = choices.find((c) => c.value === 'draw');
+        const wounded = (player.maxHp - player.hp) >= 2 || player.hp <= 1;
+        if (heal && wounded) return heal.value;
+        if (draw2) return draw2.value;
       }
       const discard = choices.find((c) => c.value === 'discard');
       const draw = choices.find((c) => c.value === 'draw');

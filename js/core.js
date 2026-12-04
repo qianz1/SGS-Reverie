@@ -138,6 +138,13 @@
         Array.from({ length: n }, (_, i) => i + 1), rng);
       list.forEach((p, i) => { p.seat = seats[i]; });
       return list.slice().sort((a, b) => a.seat - b.seat);
+    },
+    // ★ 斗地主：地主固定一号位、两名农民 2 / 3 号位。
+    //   座位在构造对局时就已经排好（单机由「谁叫地主」决定，联机由房主
+    //   按房间座位 / 叫地主结果下发），这里**绝不重新随机** —— 地主是谁
+    //   必须两端完全一致，否则阵营与身份会错位。
+    'ddz': function (list) {
+      return list.slice().sort((a, b) => (Number(a.seat) || 0) - (Number(b.seat) || 0));
     }
   };
 

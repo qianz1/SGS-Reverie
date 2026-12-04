@@ -360,6 +360,10 @@
       //   只有真正拖动过才会改顺序；拖动后的那一次 click 由
       //   _dragSuppressUntil 抑制，不会顺带选中 / 打出牌。
       $('me-hand').addEventListener('pointerdown', (e) => this.onHandPointerDown(e));
+      // ★ 叠放手牌悬停：把左右邻居推开让这张牌完整露出（事件委托，
+      //   手牌 DOM 每次 render 都会重建，不能逐张绑定）。
+      $('me-hand').addEventListener('pointerover', (e) => this.onHandHover(e));
+      $('me-hand').addEventListener('pointerout', (e) => this.onHandHoverOut(e));
       if (typeof window !== 'undefined' && window.addEventListener) {
         window.addEventListener('pointermove', (e) => this.onHandPointerMove(e));
         window.addEventListener('pointerup', () => this.onHandPointerUp());
@@ -375,7 +379,7 @@
         gyPanel.addEventListener('pointerdown', (e) => this.onGuanyingPointerDown(e));
       }
 
-      // 窗口尺寸变化时重新计算 >8 张手牌的叠放间距
+      // 窗口尺寸变化时重新计算手牌叠放间距（是否叠放按可用宽度自适应）
       if (typeof window !== 'undefined' && window.addEventListener) {
         window.addEventListener('resize', () => {
           if (this.game) this.layoutHand(this.game.human.hand.length);
@@ -1076,7 +1080,7 @@
         if (!btn || typeof btn.addEventListener !== 'function') return;
         btn.addEventListener('click', () => {
           const mode = (btn.dataset && btn.dataset.mode) || '';
-          if (mode !== '1v1' && mode !== '2v2') {
+          if (mode !== '1v1' && mode !== '2v2' && mode !== 'ddz') {
             this.showModeToast('【' + (MODE_LABELS[mode] || '该模式') +
               '】暂未开放，敬请期待');
             return;
@@ -1102,9 +1106,9 @@
     showStartScreen(onPick, mode) {
       const sc = $('start-screen');
       if (sc && sc.classList) sc.classList.remove('hidden');
-      // ★ 模式决定联机面板显示哪一套入口（单挑 1v1 / 组队 2v2），
-      //   以及下方那句说明文案；两种模式的入口互不混用。
-      this._pickMode = (mode === '2v2') ? '2v2' : '1v1';
+      // ★ 模式决定联机面板显示哪一套入口（单挑 1v1 / 组队 2v2 / 斗地主 ddz），
+      //   以及下方那句说明文案；三种模式的入口互不混用。
+      this._pickMode = (mode === '2v2' || mode === 'ddz') ? mode : '1v1';
       if (SGS.Net && SGS.Net.UI && typeof SGS.Net.UI.setMode === 'function') {
         try { SGS.Net.UI.setMode(this._pickMode); } catch (e) { /* 面板未挂载 */ }
       }
@@ -1113,7 +1117,9 @@
       if (subEl) {
         subEl.textContent = this._pickMode === '2v2'
           ? '其余三名角色由 AI 或联机队友执掌 \u00A0·\u00A0 四人双阵营·协同作战'
-          : '另一位武将由 AI 或联机对手执掌 \u00A0·\u00A0 先阵亡的一方落败';
+          : this._pickMode === 'ddz'
+            ? '三人快局 \u00A0·\u00A0 叫地主 / 农民联手，一方全灭即分胜负'
+            : '另一位武将由 AI 或联机对手执掌 \u00A0·\u00A0 先阵亡的一方落败';
       }
       this._pickChars = Object.keys(SGS.Characters)
         .map((k) => SGS.Characters[k]);
@@ -1355,7 +1361,10 @@
         btn.addEventListener('click', (e) => {
           if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
           const sc2 = $('start-screen');
-          if (sc2 && sc2.classList) sc2.classList.add('hidden');
+          // ★ 斗地主（单机）：叫地主面板要盖在选将界面之上、等玩家选完再收起
+          //   选将层 —— 否则玩家看不到自己刚选的武将，只剩一张空的战场底图。
+          const keepPick = self._pickMode === 'ddz' && !self._pickNetInfo;
+          if (sc2 && sc2.classList && !keepPick) sc2.classList.add('hidden');
           // ★ 联机：把当前联机会话一起交给启动回调；本地对战时为 null
           if (self._pickOnPick) self._pickOnPick(btn.dataset.id, self._pickNetInfo || null);
         });
@@ -1811,7 +1820,7 @@
           if (g > 0) gap = g;
         }
       } catch (e) { /* 用默认间距 */ }
-      // ★ 手牌 >8 张时进入叠放，新牌落点要按实际「相邻两张的左边缘间距」
+      // ★ 手牌处于叠放时，新牌落点要按实际「相邻两张的左边缘间距」
       //   接在末尾，否则会飞到手牌区外再瞬间跳回。
       try {
         const handEl = $('me-hand');
@@ -1829,52 +1838,97 @@
     }
 
     /**
-     * ★ 手牌超过 8 张时，按手牌区实际宽度自动计算叠放间距：
-     *   卡牌保持原始尺寸，用负 margin 相互遮盖，保证整叠手牌始终落在
-     *   手牌区内（不同屏幕 / 缩放比例都自适应）。<=8 张时完全不叠放。
+     * ★ 手牌「按屏幕自适应」叠放：
+     *   不再用「超过 8 张」这种写死阈值，而是实测手牌区可用宽度与卡牌自然
+     *   宽度 —— 只要这一手牌横排放不下（总宽 > 可用宽度），就进入叠放：
+     *   卡牌保持原始尺寸、用负 margin 相互遮盖，整叠始终落在手牌区内。
+     *   屏幕宽 / 缩放 / 手机端放大手牌（--hand-card-scale）都会自动重算，
+     *   窄屏 4 张就会叠、宽屏 12 张也可能不叠。
      */
     layoutHand(count) {
       const handEl = $('me-hand');
       if (!handEl) return;
+      // 重算间距前先清掉悬停时的「推开」位移（旧位移是按旧间距算的），
+      // 记下当前悬停的牌，重排完按新间距重新推开（否则要挪一下鼠标才恢复）
+      const hovered = this._handHoverEl;
+      this.clearHandPush();
       handEl.style.setProperty('--hand-overlap', '0px');
-      handEl.classList.toggle('stacked', count > 8);
-      // ★ 层级：叠放时每一张按顺序递增（后一张盖住前一张），未叠放时清空内联值。
-      //   悬停 / 选中的牌由 CSS 用 !important 拉到最上层（见 .hand .card:hover）。
-      this.syncHandZIndex(count);
-      if (!count || count <= 8 || typeof document.createElement !== 'function') return;
+      const refocus = () => {
+        if (hovered && hovered.isConnected) this.pushHandNeighbors(hovered);
+        else this._handHoverEl = null;
+      };
+      if (!count || count < 2 || typeof document.createElement !== 'function') {
+        // 0 / 1 张：不管屏幕多窄都不可能叠
+        handEl.classList.remove('stacked');
+        this.syncHandZIndex(count);
+        this._handHoverEl = null;
+        return;
+      }
 
       // 用隐藏探针量取卡牌「未收缩」时的自然宽度（不受 flex 压缩影响）
-      const probe = document.createElement('div');
-      probe.className = 'card';
-      probe.style.cssText =
-        'position:absolute;left:-9999px;top:0;visibility:hidden;pointer-events:none;flex:none;';
-      handEl.appendChild(probe);
-      const cardW = probe.getBoundingClientRect().width || 0;
-      probe.remove();
+      // ★ 极简 DOM 桩（部分自测）没有 getBoundingClientRect / remove：
+      //   量不到宽度时按「不叠放」处理，规则与测试都不受影响。
+      let cardW = 0;
+      try {
+        const probe = document.createElement('div');
+        probe.className = 'card';
+        probe.style.cssText =
+          'position:absolute;left:-9999px;top:0;visibility:hidden;pointer-events:none;flex:none;';
+        handEl.appendChild(probe);
+        if (typeof probe.getBoundingClientRect === 'function') {
+          cardW = probe.getBoundingClientRect().width || 0;
+        }
+        if (typeof probe.remove === 'function') probe.remove();
+        else if (probe.parentNode && typeof probe.parentNode.removeChild === 'function') {
+          probe.parentNode.removeChild(probe);
+        }
+      } catch (e) { cardW = 0; }
       let gap = 0;
       try {
         if (typeof getComputedStyle === 'function') {
           gap = parseFloat(getComputedStyle(handEl).columnGap) || 0;
         }
       } catch (e) { /* 无样式环境按 0 处理 */ }
-      const avail = handEl.clientWidth || handEl.getBoundingClientRect().width || 0;
-      if (!cardW || !avail || count < 2) return;
+      const avail = handEl.clientWidth || 0;
+      if (!cardW || !avail) {
+        // 量不到尺寸（无样式环境 / 尚未布局）：保持原生 flex 排布
+        handEl.classList.remove('stacked');
+        this.syncHandZIndex(count);
+        refocus();
+        return;
+      }
+
+      // ★ 是否叠放 = 「横排放不下」，而不是「张数超过某个数字」。
+      //   留 1px 容差，避免浮点误差把刚好放得下的一手牌判成叠放。
+      const need = count * cardW + (count - 1) * gap;
+      const stacked = need > avail + 1;
+      handEl.classList.toggle('stacked', stacked);
+      // 层级：叠放时按 DOM 顺序递增（后一张盖住前一张），未叠放时清空内联值。
+      this.syncHandZIndex(count);
+      if (!stacked) {
+        refocus();
+        return;
+      }
 
       const step = (avail - cardW) / (count - 1);
       const overlap = Math.min(0, Math.floor(step - cardW - gap));
       handEl.style.setProperty('--hand-overlap', overlap + 'px');
+      refocus();
     }
 
     /**
      * ★ 手牌叠放层级：按 DOM 顺序写 inline z-index（1..n），后一张压在前一张上，
      *   与「负 margin 向左叠」的视觉方向一致。
-     *   不叠放（<= 8 张）时清掉内联值，让 .card.sel 那套默认层级继续生效。
-     *   悬停 / 选中态由 CSS 的 !important 拉到最上层，不会被两侧邻居盖住。
+     *   ★ 选中 / 刚选中**不再提权**（旧版 +1000 放最上层）：保持原图层，
+     *   只保留 CSS 里那套「上浮 + 金框」的视觉效果 —— 否则选中的牌会盖住
+     *   右边的邻居，破坏叠放的阅读顺序。悬停时靠 ui.pushHandNeighbors()
+     *   把邻居推开即可完整露出。
      */
     syncHandZIndex(count) {
       const handEl = $('me-hand');
       if (!handEl) return;
-      const stacked = (count || 0) > 8;
+      // 层级只看「此刻是否处于叠放」，与张数无关（自适应屏幕后阈值会变）
+      const stacked = !!(handEl.classList && handEl.classList.contains('stacked'));
       let nodes = [];
       try {
         if (typeof document.querySelectorAll === 'function') {
@@ -1885,14 +1939,91 @@
       if (!nodes.length && handEl.children) nodes = Array.prototype.slice.call(handEl.children);
       nodes.forEach((el, i) => {
         if (!el || !el.style) return;
-        // ★ 选中 / 刚选中的牌直接给更高的内联值与 CSS 兜底：不把「能否置顶」
-        //   押在一条 !important 是否还在上，也避免 hover 与选中同档时按 DOM
-        //   顺序被右侧邻居盖住。
-        const boosted = !!(el.classList &&
-          (el.classList.contains('sel') || el.classList.contains('picked')));
-        if (stacked) el.style.zIndex = String((boosted ? 1000 : 0) + i + 1);
-        else el.style.zIndex = boosted ? '999' : '';
+        el.style.zIndex = stacked ? String(i + 1) : '';
       });
+    }
+
+    /* ---------------- 叠放手牌：悬停把邻居推开 ---------------- */
+
+    /** 当前悬停的手牌（用于 pointerout 判断要不要清掉位移） */
+    hoverCardOf(e) {
+      const t = e && e.target;
+      return (t && typeof t.closest === 'function')
+        ? t.closest('#me-hand .card') : null;
+    }
+
+    /**
+     * ★ 悬停一张叠放着的手牌：把**左右两侧**的牌向外推开同样的距离，
+     *   让这张牌完整露出。
+     *   · 推开量 = 两张牌之间的负重叠（-overlap）—— 正好够它右边那张
+     *     的左边缘退到本牌右边缘之外；
+     *   · 不碰层级：本牌仍是原来的 z-index（需求：不要提到最上层）。
+     *   非叠放（横排放得下，overlap ≥ 0）时什么都不做。
+     */
+    pushHandNeighbors(targetEl) {
+      const handEl = $('me-hand');
+      if (!handEl || !handEl.classList || !handEl.classList.contains('stacked')) return;
+      // ★ 不可选的牌（.dim）也要推开 —— 不是自己的回合时手牌全是暗的，
+      //   但玩家仍然需要看清它们（CSS 里对 .dim 只去掉高亮，不去掉位移）。
+      if (!targetEl || !targetEl.classList) return;
+      let nodes = [];
+      try {
+        nodes = Array.prototype.slice.call(
+          document.querySelectorAll('#me-hand .card'));
+      } catch (e) { return; }
+      const idx = nodes.indexOf(targetEl);
+      if (idx < 0 || nodes.length < 2) return;
+      let overlap = 0;
+      try {
+        if (typeof getComputedStyle === 'function') {
+          overlap = parseFloat(
+            getComputedStyle(handEl).getPropertyValue('--hand-overlap')) || 0;
+        }
+      } catch (e) { overlap = 0; }
+      const push = overlap < 0 ? Math.round(-overlap) : 0;
+      if (!push) return;
+      nodes.forEach((el, i) => {
+        if (!el || !el.style || !el.style.setProperty) return;
+        let dx = 0;
+        if (i < idx) dx = -push;
+        else if (i > idx) dx = push;
+        el.style.setProperty('--push-x', dx + 'px');
+      });
+    }
+
+    /** 清掉所有手牌上的「推开」位移 */
+    clearHandPush() {
+      let nodes = [];
+      try {
+        if (typeof document.querySelectorAll === 'function') {
+          nodes = Array.prototype.slice.call(
+            document.querySelectorAll('#me-hand .card'));
+        }
+      } catch (e) { return; }
+      nodes.forEach((el) => {
+        if (el && el.style && el.style.removeProperty) {
+          el.style.removeProperty('--push-x');
+        }
+      });
+    }
+
+    onHandHover(e) {
+      const el = this.hoverCardOf(e);
+      if (!el || el === this._handHoverEl) return;
+      this._handHoverEl = el;
+      this.pushHandNeighbors(el);
+    }
+
+    onHandHoverOut(e) {
+      const el = this.hoverCardOf(e);
+      if (el !== this._handHoverEl) return;
+      // 移到另一张手牌上 → 交给 pointerover 处理（不要闪一下再推开）
+      const to = e && e.relatedTarget;
+      const next = (to && typeof to.closest === 'function')
+        ? to.closest('#me-hand .card') : null;
+      if (next) return;
+      this._handHoverEl = null;
+      this.clearHandPush();
     }
 
     /* ---------------- 手牌拖动排序 ---------------- */
@@ -1946,6 +2077,9 @@
         d.active = true;
         if (d.el.classList) d.el.classList.add('dragging');
         if (d.el.style) d.el.style.zIndex = '1200';
+        // 拖动期间不要保留悬停推开（否则指针附近的牌会跟着乱动）
+        this.clearHandPush();
+        this._handHoverEl = null;
         d.step = this.handDragStep(d);
       }
       if (e.cancelable && typeof e.preventDefault === 'function') e.preventDefault();
@@ -2047,6 +2181,8 @@
       };
       const all = list();
       if (all.indexOf(cardEl) < 0) return false;
+      // ★ 悬停时的「推开」位移不用在这里清：下面 layoutHand() 会清掉它，
+      //   而 before 记录的是「推开后」的位置，FLIP 正好从那个位置平滑落回来。
       const idOf = (el) => el && el.dataset && el.dataset.id != null
         ? String(el.dataset.id) : '';
       // ① FIRST：先记下留下来的每张牌当前位置（不含正在离场的那张）
@@ -2437,12 +2573,22 @@
         }
         return block(s.name || '技能', s.desc || '');
       }).join('');
+      // ★ 模式技能（斗地主：地主 飞扬 / 跋扈，农民 共苦）：不属于武将，
+      //   但玩家必须能在角色信息里看到，因此拼在武将技能之后。
+      const modeViews = (typeof SGS.modeSkillViews === 'function')
+        ? SGS.modeSkillViews(p) : [];
+      const modeBody = modeViews.map((s) =>
+        '<div class="hi-skill hi-mode"><div class="hi-sname">' + esc(s.name) +
+        '<span class="hi-mode-tag">身份技</span></div>' +
+        '<div class="hi-sdesc">' + esc(s.desc) + '</div></div>').join('');
       // ★ 介绍里写「神·赵云」这类带势力名的全称；称号仍是单独一行小字
       return '<div class="hi-head">' + esc(introNameOf(p)) +
         '<span class="hi-title">' + esc(ch.title || '') + '</span></div>' +
         '<div class="hi-meta">势力 ' + esc(ch.faction || '群') +
         ' · 体力 ' + p.hp + '/' + p.maxHp +
-        (noHand ? '' : ' · 手牌 ' + (p.hand || []).length) + '</div>' + body;
+        (noHand ? '' : ' · 手牌 ' + (p.hand || []).length) +
+        (p.role && p.role === 'landlord' ? ' · 地主' : p.role ? ' · 农民' : '') +
+        '</div>' + body + modeBody;
     }
 
     /**
@@ -2511,6 +2657,14 @@
       }
       const n = list.length;
       const h = Math.max(0, list.indexOf(game.human));
+      // ★ 三人局（斗地主）：自己 → 右手边（p2）→ 正上方（ai）。
+      //   旧写法按四人固定填 p2 / ai / p3，第三个人会绕回自己身上（uiKey 被
+      //   自己占两次），表现为「有一个角色框永远空着、所有人都飞向同一处」。
+      if (n === 3) {
+        list[(h + 1) % n].uiKey = 'p2';
+        list[(h + 2) % n].uiKey = 'ai';
+        return;
+      }
       list[(h + 1) % n].uiKey = 'p2';
       list[(h + 2) % n].uiKey = 'ai';
       list[(h + 3) % n].uiKey = 'p3';
@@ -2628,19 +2782,29 @@
       const f = $(prefix + '-faction');
       if (f) { f.textContent = faction; f.dataset.faction = faction; }
 
-      // ★ 身份字：主 / 友（绿）、敌（红）。
+      // ★ 身份字：主 / 友（绿）、敌（红）；斗地主改写成「地主 / 农民」。
       //   1v1 不启用组队身份，保持原来的「主 / 敌」样式（不加颜色类）。
       const g = this.game;
       const teamMode = !!(g && g.teamMode);
       const qEl = $(prefix + '-q');
       if (qEl) {
-        const label = SGS.identityOf(g && g.human, p, teamMode);
+        let label;
+        let mine;
+        if (g && g.ddzMode) {
+          label = SGS.ddzRoleName(p.role);
+          mine = !!(g.human && g.human.role === p.role);
+        } else {
+          label = SGS.identityOf(g && g.human, p, teamMode);
+          mine = label === '主' || label === '友';
+        }
         if (qEl.textContent !== label) qEl.textContent = label;
+        // 「地主 / 农民」是两个字，圆形徽标放不下 → 换成胶囊样式
+        if (qEl.classList) qEl.classList.toggle('wide', label.length > 1);
         if (qEl.classList) {
           ['q-self', 'q-ally', 'q-enemy'].forEach((c) => qEl.classList.remove(c));
           if (teamMode) {
-            qEl.classList.add(label === '主' ? 'q-self'
-              : label === '友' ? 'q-ally' : 'q-enemy');
+            qEl.classList.add(mine
+              ? (p === (g && g.human) ? 'q-self' : 'q-ally') : 'q-enemy');
           }
         }
       }
@@ -2868,10 +3032,11 @@
 
       // ★ 四个角色框：key 由「相对自己的号位」决定（2v2 时共四席）
       this.assignUiKeys(game);
-      // 1v1 只有两位：右侧 / 左侧两个框隐藏，不占位也不显示空框
-      ['p2-area', 'p3-area'].forEach((id) => {
+      // 1v1 只有两位：右侧 / 左侧两个框隐藏，不占位也不显示空框；
+      // 三人的斗地主只用右侧（p2）+ 正上方（ai），左侧 p3 仍然隐藏。
+      [['p2-area', 3], ['p3-area', 4]].forEach(([id, min]) => {
         const el = $(id);
-        if (el && el.classList) el.classList.toggle('hidden', game.players.length < 4);
+        if (el && el.classList) el.classList.toggle('hidden', game.players.length < min);
       });
       game.players.forEach((p) => this.renderSide(p, p.uiKey || 'ai'));
       this.renderEquips(game);   // 玩家四栏装备区 + 其他角色框内迷你装备栏
@@ -6248,6 +6413,34 @@
     }
 
     /**
+     * ★ 斗地主（单机）：选完武将后询问「是否叫地主」。
+     *   叫了 → 玩家当地主（一号位，体力上限 +1，获得【飞扬】【跋扈】）；
+     *   不叫 → 随机一名 AI 当地主，玩家随机落在 2 / 3 号位当农民。
+     *   必须**在建局之前**问完：地主体力上限 / 身份技能都在构造函数里定。
+     * @returns {Promise<boolean>} 是否叫地主
+     */
+    waitDdzCall() {
+      return new Promise((resolve) => {
+        const box = $('ddz-call');
+        if (!box || !box.classList) { resolve(true); return; }
+        const yes = $('dc-yes');
+        const no = $('dc-no');
+        const done = (v) => {
+          box.classList.add('hidden');
+          // 叫地主面板收起后，选将层才真正退出（面板是盖在选将层之上的）
+          const sc = $('start-screen');
+          if (sc && sc.classList) sc.classList.add('hidden');
+          if (yes) yes.onclick = null;
+          if (no) no.onclick = null;
+          resolve(!!v);
+        };
+        if (yes) yes.onclick = () => done(true);
+        if (no) no.onclick = () => done(false);
+        box.classList.remove('hidden');
+      });
+    }
+
+    /**
      * 目标牌区选牌：弹出「顺手牵羊 / 过河拆桥 / 寒冰剑」面板。
      * （★【火攻】不再用此面板，改为 waitPick 走手牌区默认选牌动画。）
      * 默认可来自手牌区 / 装备区 / 判定区任意区域（zones.js）。
@@ -6450,11 +6643,20 @@
 
     /* ---------------- 结算 ---------------- */
 
-    showGameOver(win) {
+    showGameOver(win, game) {
       // 结算画面出现后 BGM 停止（再来一局走 reload，会重新启动）
       try { if (SGS.Audio && SGS.Audio.pauseBgm) SGS.Audio.pauseBgm(); }
       catch (e) { /* 静默 */ }
+      const g = game || this.game;
       $('result-text').textContent = win ? '🎉 你赢了！' : '💀 你输了';
+      if (g && g.ddzMode) {
+        const role = (g.human && g.human.role === 'landlord') ? '地主' : '农民';
+        $('result-sub').textContent = win
+          ? '你所在的「' + role + '」一方获胜，对局结束。'
+          : '你所在的「' + role + '」一方全部阵亡，再来一局吧。';
+        $('result-screen').classList.remove('hidden');
+        return;
+      }
       $('result-sub').textContent = win
         ? (this.vsAI === false ? '对手体力归零，对局结束。' : 'AI 体力归零，对局结束。')
         : '你的体力归零，再来一局吧。';

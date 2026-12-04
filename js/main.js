@@ -45,7 +45,7 @@
       //   2v2 玩家点了「创建 2v2 房间」实际开的是 1v1 会话。
       ui.showStartScreen(function (charId, netInfo) {
         // ★ 座次按模式分派：1v1 / 2v2 按场上人数随机分配 1..N 序号（谁是一号位谁先手）；
-        //   斗地主 / 军争将来各自在 SEAT_RULES 里登记规则。
+        //   斗地主在 Game 构造里按「谁叫地主」直接排座（地主一号位）。
         // ★ 联机：会话自己创建权威 Game（主机）或等 init（客机），
         //   本地仍走原来的构造路径。
         if (netInfo && netInfo.session) {
@@ -54,17 +54,29 @@
           netInfo.session.startGame(charId);
           return;
         }
+        // ★ 斗地主（单机）：先问「是否叫地主」再建局 —— 地主体力上限 +1、
+        //   身份技能都在构造函数里定，问晚了就改不了。
+        if (mode === 'ddz') {
+          ui.waitDdzCall().then(function (call) {
+            startLocal(charId, call ? 'human' : 'ai');
+          }).catch(function () { startLocal(charId, 'ai'); });
+          return;
+        }
+        startLocal(charId, null);
+      }, mode);
+
+      /** 本地建局并跑主循环（斗地主多一个 landlord 参数） */
+      function startLocal(charId, landlord) {
         // ★ 战斗 BGM：这次点击是真实用户手势，允许音频自动播放；
         //   文件缺失 / 浏览器拒绝都已在 Audio 层静默处理。
-        //   本地对局选完将立刻开局，所以这里就等于「战斗开始时」。
         try { if (SGS.Audio && SGS.Audio.startBgm) SGS.Audio.startBgm(); }
         catch (e) { /* 音频不可用不影响开局 */ }
-        const game = new SGS.Game(ui, charId, { mode: mode });
+        const game = new SGS.Game(ui, charId, { mode: mode, landlord: landlord });
         ui.bindGame(game);
         ui.render(game);
         ui.refreshActions(); // 开局即点亮技能框与操作区占位
         game.run(); // 内部会一直循环到分出胜负
-      }, mode);
+      }
     });
   }
 

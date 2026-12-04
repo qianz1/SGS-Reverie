@@ -1212,22 +1212,23 @@
   Net.randomRoom = randomRoom;
 
   const NetUI = Net.UI = {
-    /** 当前模式（1v1 / 2v2）：联机入口按模式分开显示，互不干扰 */
+    /** 当前模式（1v1 / 2v2 / ddz）：联机入口按模式分开显示，互不干扰 */
     mode: '1v1',
     /** 切换联机面板的模式（由选将界面在进入时调用） */
     setMode(mode) {
-      this.mode = (mode === '2v2') ? '2v2' : '1v1';
+      this.mode = (mode === '2v2' || mode === 'ddz') ? mode : '1v1';
       const doc = global.document;
       if (!doc || !doc.getElementById) return;
       const bar = doc.getElementById('net-bar');
       if (bar && bar.classList) {
         bar.classList.toggle('mode-1v1', this.mode === '1v1');
         bar.classList.toggle('mode-2v2', this.mode === '2v2');
+        bar.classList.toggle('mode-ddz', this.mode === 'ddz');
       }
       const toggle = doc.getElementById('net-toggle');
       if (toggle) {
-        const tip = this.mode === '2v2'
-          ? '联机组队 <em>▼</em>' : '联机单挑 <em>▼</em>';
+        const tip = this.mode === '2v2' ? '联机组队 <em>▼</em>'
+          : this.mode === 'ddz' ? '联机斗地主 <em>▼</em>' : '联机单挑 <em>▼</em>';
         toggle.innerHTML = '<span class="net-dot"></span>' + tip;
       }
       const host = doc.getElementById('net-host');
@@ -1242,6 +1243,12 @@
       if (tipEl) tipEl.textContent = '一对一 · 单挑对决';
       const tip2 = doc.getElementById('net-row-tip-2v2');
       if (tip2) tip2.textContent = '四人组队 · 队友手牌互看';
+      const host3 = doc.getElementById('net-ddz-host');
+      if (host3) host3.textContent = '创建 斗地主房间';
+      const join3 = doc.getElementById('net-ddz-join');
+      if (join3) join3.textContent = '加入 斗地主房间';
+      const tip3 = doc.getElementById('net-row-tip-ddz');
+      if (tip3) tip3.textContent = '三人快局 · 地主 vs 双农';
     },
     /** 挂进 #start-screen；返回 controller */
     attach(ui) {
@@ -1277,6 +1284,11 @@
             '<button id="net-room-host" class="net-btn primary" type="button">创建 2v2 房间</button>' +
             '<button id="net-room-join" class="net-btn" type="button">加入 2v2 房间</button>' +
             '<span id="net-row-tip-2v2" class="net-row-tip">四人组队 · 队友手牌互看</span>' +
+          '</div>' +
+          '<div class="net-row net-actions net-row-ddz">' +
+            '<button id="net-ddz-host" class="net-btn primary" type="button">创建 斗地主房间</button>' +
+            '<button id="net-ddz-join" class="net-btn" type="button">加入 斗地主房间</button>' +
+            '<span id="net-row-tip-ddz" class="net-row-tip">三人快局 · 地主 vs 双农</span>' +
           '</div>' +
           '<div class="net-row net-broker-row">' +
             '<label class="net-fld net-fld-broker"><span>中继服务器（留空 = 公共服务器）</span>' +
@@ -1455,8 +1467,8 @@
         sess.start();
       };
 
-      // ★ 2v2：单独的四人房间（星形中继，不做 P2P），打开房间大厅
-      const openRoom = (role) => {
+      // ★ 2v2 / 斗地主：单独的房间（星形中继，不做 P2P），打开房间大厅
+      const openRoom = (role, kind) => {
         const b = brokerOf();
         if (b.error) { state(b.error, 'err'); return; }
         const c = readCfg();
@@ -1471,12 +1483,15 @@
         const sess = Net.createRoom(role, {
           ui: ui, cfg: c, room: c.room,
           nick: store.nick(), avatar: store.avatar(),
+          kind: kind === 'ddz' ? 'ddz' : '2v2',
           onState: (s, x) => {
             if (s === 'room:open') state(role === 'host'
               ? '房间 ' + c.room + ' 已创建，把房间码发给队友' : '正在连接房主…');
             else if (s === 'room:join') state('队友已加入', 'ok');
             else if (s === 'room:leave') state('队友离开房间');
-            else if (s === 'room:picking') state('选将中 · 队伍将池 5 选 1', 'ok');
+            else if (s === 'room:picking') state(kind === 'ddz'
+              ? '选将中 · 斗地主' : '选将中 · 队伍将池 5 选 1', 'ok');
+            else if (s === 'room:calling') state('叫地主中…', 'ok');
             else if (s === 'game:start') state('对局开始', 'ok');
             else if (s === 'game:init') state('对局已同步', 'ok');
             else if (/error|失败|断开/.test(String(s))) state(LABEL[s] || s, 'err');
@@ -1494,13 +1509,15 @@
           toggle.classList.toggle('open');
         });
       }
-      // ★ 两套入口各自固定职责，互不混用：
+      // ★ 三套入口各自固定职责，互不混用：
       //   1v1 走 HostSession / GuestSession（P2P + 中继兜底）；
-      //   2v2 走四人房间（星形中继，打开房间大厅）。
+      //   2v2 / 斗地主 走房间大厅（星形中继，房主权威）。
       [['net-host', () => start('host')],
        ['net-join', () => start('guest')],
-       ['net-room-host', () => openRoom('host')],
-       ['net-room-join', () => openRoom('guest')]]
+       ['net-room-host', () => openRoom('host', '2v2')],
+       ['net-room-join', () => openRoom('guest', '2v2')],
+       ['net-ddz-host', () => openRoom('host', 'ddz')],
+       ['net-ddz-join', () => openRoom('guest', 'ddz')]]
         .forEach(([id, fn]) => {
         const b = $(id); if (b && b.addEventListener) b.addEventListener('click', fn);
       });

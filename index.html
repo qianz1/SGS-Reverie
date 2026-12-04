@@ -58,13 +58,13 @@
         <span class="mode-tag">进入对局 <em>→</em></span>
       </button>
 
-      <button class="mode-item locked" data-mode="ddz" type="button">
+      <button class="mode-item open" data-mode="ddz" type="button">
         <span class="mode-no">03</span>
         <span class="mode-text">
           <span class="mode-name">斗地主</span>
-          <span class="mode-desc">三人快局 &nbsp;·&nbsp; 欢乐出牌</span>
+          <span class="mode-desc">三人快局 &nbsp;·&nbsp; 地主决战双农</span>
         </span>
-        <span class="mode-tag">敬请期待</span>
+        <span class="mode-tag">进入对局 <em>→</em></span>
       </button>
 
       <button class="mode-item locked" data-mode="junzheng" type="button">
@@ -77,7 +77,7 @@
       </button>
     </nav>
 
-    <p class="mode-foot">当前开放 01 单挑 / 02 组队 &nbsp;·&nbsp; 其余模式敬请期待</p>
+    <p class="mode-foot">当前开放 01 单挑 / 02 组队 / 03 斗地主 &nbsp;·&nbsp; 其余模式敬请期待</p>
   </div>
 
   <!-- 右下角署名：纯装饰，不承载交互；pointer-events:none 不挡任何点击 -->
@@ -287,14 +287,14 @@
   <div class="room-veil"></div>
   <div class="room-panel">
     <div class="room-head">
-      <div class="room-title">组队房间 <span id="room-role" class="room-role">房主</span>
+      <div class="room-title"><span id="room-kind">组队房间</span> <span id="room-role" class="room-role">房主</span>
         <span id="room-code" class="room-code">------</span></div>
       <div class="room-head-btns">
         <button id="room-copy" class="btn tiny" type="button">复制房间码</button>
         <button id="room-leave" class="btn tiny" type="button">退出房间</button>
       </div>
     </div>
-    <div class="room-teams">
+    <div class="room-teams" id="room-teams">
       <div class="room-team team-a">
         <div class="room-team-title">队伍一 <span>局内 1 / 4 号位</span></div>
         <div id="room-slots-a" class="room-slots"></div>
@@ -304,6 +304,16 @@
         <div class="room-team-title">队伍二 <span>局内 2 / 3 号位</span></div>
         <div id="room-slots-b" class="room-slots"></div>
       </div>
+    </div>
+
+    <!-- ★ 斗地主房间：三席（地主位 + 两个农民位），与 2v2 的四人两列互斥显示。
+         身份在「开始游戏」后才确定（随机 / 按座位 / 叫地主），
+         所以这里只按局内号位排布，开局后才在位置上标地主 / 农民。 -->
+    <div id="room-seats" class="room-seats hidden">
+      <div class="room-seat-head"><span>地主位</span><em>局内 1 号位 · 先手</em></div>
+      <div id="room-slot-lord" class="room-slots"></div>
+      <div class="room-seat-head"><span>农民位</span><em>局内 2 / 3 号位 · 手牌互看</em></div>
+      <div id="room-slots-farmers" class="room-slots"></div>
     </div>
     <div id="room-tip" class="room-tip">点空位可直接换过去 · 点别人会发出交换申请</div>
     <div class="room-me">
@@ -316,6 +326,16 @@
       </label>
       <label class="room-toggle"><input id="room-random-team" type="checkbox">
         随机阵营<span class="room-toggle-tip">（开启后不按房间位置分队）</span></label>
+    </div>
+    <!-- ★ 斗地主专属：身份分配模式（仅房主可见、开局后锁定）。
+         随机 = 开局随机一人当地主；按座位 = 房间第一位当地主；
+         叫地主 = 开局先进选将界面展示武将，再依次叫 / 抢地主。 -->
+    <div id="room-assign" class="room-assign hidden">
+      <span class="ra-label">身份分配</span>
+      <button class="ra-btn active" data-assign="random" type="button">随机</button>
+      <button class="ra-btn" data-assign="seat" type="button">按座位</button>
+      <button class="ra-btn" data-assign="call" type="button">叫地主</button>
+      <span id="room-assign-tip" class="ra-tip">随机指定一名地主，其余两人为农民</span>
     </div>
     <div class="room-foot">
       <div id="room-status" class="room-status">正在连接…</div>
@@ -339,10 +359,19 @@
   </div>
   <div class="team-pick-veil"></div>
   <div class="team-pick-panel">
-    <div class="start-kicker"><i></i>CHARACTER SELECT &nbsp;/&nbsp; 队伍选将<i></i></div>
-    <div class="team-pick-title">选择你的武将</div>
+    <div class="start-kicker" id="team-pick-kicker"><i></i>CHARACTER SELECT &nbsp;/&nbsp; 队伍选将<i></i></div>
+    <div class="team-pick-title" id="team-pick-title">选择你的武将</div>
     <div id="team-pick-sub" class="team-pick-sub">队伍将池 5 选 1 · 队内不可重复</div>
+    <!-- ★ 斗地主：三位玩家的头像 / 昵称 / 身份标签（叫地主阶段同时充当进度条） -->
+    <div id="team-pick-players" class="tp-players hidden"></div>
+    <!-- ★ 系统提示语（叫地主 / 抢地主 / 等待他人选将） -->
+    <div id="team-pick-tip" class="tp-sys hidden"></div>
     <div id="team-pick-cards" class="team-pick-cards"></div>
+    <!-- ★ 斗地主「叫地主 / 抢地主」的两个按钮：轮到自己时才显示 -->
+    <div id="team-pick-call" class="tp-call hidden">
+      <button id="tpc-yes" class="btn primary" type="button">叫地主</button>
+      <button id="tpc-no" class="btn" type="button">不叫</button>
+    </div>
     <div class="team-pick-foot"><span id="team-pick-status"></span></div>
     <p class="team-pick-tip">悬停或长按角色框查看技能 · 点角色框下方按钮确认</p>
   </div>
@@ -354,6 +383,21 @@
     <h2 id="result-text"></h2>
     <p id="result-sub" class="panel-sub"></p>
     <button id="btn-again" class="btn primary">再来一局</button>
+  </div>
+</div>
+
+<!-- ★ 斗地主（单机）：选完武将后询问是否叫地主。
+     必须在建局之前问完 —— 地主的体力上限与身份技能都在构造函数里确定。 -->
+<div id="ddz-call" class="overlay ddz-call hidden">
+  <div class="panel small-panel ddz-call-panel">
+    <div class="dc-kicker">斗地主 &nbsp;/&nbsp; 叫地主</div>
+    <h2 class="dc-title">是否叫地主？</h2>
+    <p class="dc-sub">叫地主：成为一号位地主，体力上限 +1，获得【飞扬】【跋扈】。<br>
+      不叫：随机一名 AI 当地主，你成为农民，获得【共苦】。</p>
+    <div class="dc-actions">
+      <button id="dc-yes" class="btn primary" type="button">叫地主</button>
+      <button id="dc-no" class="btn" type="button">不叫</button>
+    </div>
   </div>
 </div>
 
@@ -384,6 +428,8 @@
 <script src="js/characters/zhugeliang1.js"></script>
 <script src="js/characters/zhenfu.js"></script>
 <script src="js/player.js"></script>
+<!-- ★ 斗地主模式技能（飞扬 / 跋扈 / 共苦）：不属于任何武将，跟身份绑定。 -->
+<script src="js/ddz.js"></script>
 <script src="js/ai.js"></script>
 <script src="js/ui.js"></script>
 <script src="js/game.js"></script>

@@ -40,7 +40,10 @@
       //   联机则由主机下发 remoteCharId，绝不本地随机覆盖。
       const others = Object.keys(chars).map((k) => chars[k])
         .filter((c) => c && c.id !== humanChar.id);
-      const teamMode = this.mode === '2v2';
+      // ★ 斗地主也算「多阵营」：地主 A / 农民 B，复用 2v2 的队友、阵营、
+      //   胜负与拆顺口径；两者差别只在起手牌 / 座次 / 身份技能，下面逐处区分。
+      this.ddzMode = this.mode === 'ddz';
+      const teamMode = this.mode === '2v2' || this.ddzMode;
       this.teamMode = teamMode;
       let aiChar = (opts.remoteCharId && chars[opts.remoteCharId]) || null;
       if (!aiChar && this.mode === '1v1' && others.length) {
@@ -70,7 +73,7 @@
       } else {
       this.human = new SGS.Player(humanChar, true);
       let roster;
-      if (teamMode) {
+      if (this.mode === '2v2') {
         // ★ 2v2：一共四人。AI 从「玩家已选之外」的将池里随机取三个
         //   互不相同的角色；联机时由主机按座位下发 aiCharIds（其余位置是
         //   真人，仍然由主机统一决定武将，保证两端一致）。
@@ -85,6 +88,27 @@
         }
         roster = [this.human].concat(picks.map((c) => new SGS.Player(c, false)));
         this.aiPlayer = roster[1];
+      } else if (this.ddzMode) {
+        // ★ 斗地主（单机）：一共三人，玩家 + 两名 AI，武将互不相同。
+        //   座位：叫地主的人坐一号位；没叫（opts.landlord !== 'human'）时
+        //   随机挑一名 AI 当地主，玩家自己随机落在 2 / 3 号位。
+        const ddzRng = typeof opts.rng === 'function' ? opts.rng : Math.random;
+        const pool = SGS.shuffleWith(others.slice(), ddzRng);
+        const a1 = new SGS.Player(pool[0] || chars.zhaoyun, false);
+        const a2 = new SGS.Player(pool[1] || chars.zhenfu || chars.zhaoyun, false);
+        const lordIsHuman = opts.landlord === 'human';
+        const humanSeat = lordIsHuman ? 1 : (ddzRng() < 0.5 ? 2 : 3);
+        this.human.seat = humanSeat;
+        if (lordIsHuman) {
+          a1.seat = 2;
+          a2.seat = 3;
+        } else {
+          const lordIsAi1 = ddzRng() < 0.5;
+          (lordIsAi1 ? a1 : a2).seat = 1;
+          (lordIsAi1 ? a2 : a1).seat = humanSeat === 2 ? 3 : 2;
+        }
+        this.aiPlayer = a1;
+        roster = [this.human, a1, a2];
       } else {
         this.aiPlayer = new SGS.Player(aiChar, false);
         roster = [this.human, this.aiPlayer];
@@ -106,6 +130,8 @@
         if (teamMode) p.team = SGS.teamOfSeat(p.seat);
       });
       }
+      // ★ 斗地主：按座位定身份（一号位 = 地主），挂上模式技能并补体力上限。
+      if (this.ddzMode) this.applyDdzRoles(opts);
       // ★【伤逝】桥接：Player.removeCard() 移走手牌后回到这里复查
       //   「手牌数 < X」；同时保留失血时的复查（X 变大也会让条件成立）。
       //   ★ 这里只【排队】，不在当前同步栈里立刻摸牌 —— 见 queueHandBelowX。
@@ -135,6 +161,34 @@
 
     get actor() {
       return this.players[this.current];
+    }
+
+    /**
+     * ★ 斗地主身份结算：一号位 = 地主（team 'A'），二 / 三号位 = 农民（team 'B'）。
+     *
+     *   · 地主：体力上限与当前体力 +1，获得【飞扬】【跋扈】；
+     *   · 农民：获得【共苦】（队友阵亡时二选一）。
+     *   · 阵营仍用 2v2 的 A / B，因此队友手牌互看、拆顺目标口径、
+     *     一方全灭判负等逻辑全部原样复用，不需要另写一套。
+     *
+     * ★ 只在这里挂技能，绝不改 char.skill —— 同一名武将可能在别的对局里
+     *   以普通身份出场（联机两端共用角色表）。
+     */
+    applyDdzRoles() {
+      const list = this.players || [];
+      const lord = list.find((p) => Number(p.seat) === 1) || list[0];
+      list.forEach((p) => {
+        const isLord = p === lord;
+        p.role = isLord ? 'landlord' : 'farmer';
+        p.team = isLord ? 'A' : 'B';
+        p.modeSkills = isLord ? ['飞扬', '跋扈'] : ['共苦'];
+      });
+      if (lord) {
+        lord.maxHp = (lord.maxHp || 4) + 1;
+        lord.hp = lord.maxHp;
+        this.landlord = lord;
+      }
+      this.landlord = lord || null;
     }
 
     /**
@@ -305,6 +359,14 @@
         //   同阵营优先打残血的那个（更像人）。
         const others = targets.filter((p) => p !== user);
         let pool = others.length ? others : targets;
+        // ★【火攻】可以烧自己（mode 'any'）：AI 只在「体力 ≥ 2 且自己处于
+        //   连环状态」时才允许（配合属性伤害传导才划算）；否则把自己从候选里
+        //   去掉 —— 一个目标都不剩就让这张牌作废（宁可不用，也不自残）。
+        if (card.type === 'huogong') {
+          const selfOk = (user.hp || 0) >= 2 && !!user.chained;
+          pool = pool.filter((p) => p !== user || selfOk);
+          if (!pool.length) return null;
+        }
         // ★（AI 优化）顺手牵羊 / 过河拆桥：队友判定区有牌时**优先**帮他拆掉
         //   乐不思蜀 / 兵粮寸断 / 闪电（这是唯一该对队友用这两张牌的情况）。
         //   ★ 能改判的队友（司马懿【鬼才】）不在此列：判定牌他自己能改，
@@ -333,11 +395,11 @@
           const foes = pool.filter((p) => !this.isTeammate(user, p));
           if (foes.length) pool = foes;
           else if (this.ai && typeof this.ai.harmfulTrick === 'function' &&
-                   this.ai.harmfulTrick(card)) {
-            // ★ 2v2：有害单体锦囊（火攻 / 决斗 / 顺手 / 过河…）没有任何
-            //   敌方合法目标时宁可不用，也绝不回头打队友。
-            //   旧版这里会退回 others（含队友），于是「敌方阵亡一人后
-            //   诸葛亮用火攻烧队友」「敌人没手牌时火攻打自己人」。
+                   (this.ai.harmfulTrick(card) ||
+                    (SGS.Cards && SGS.Cards.isSha(card.type)))) {
+            // ★ 2v2：有害单体锦囊 / **【杀】**（含转化杀）没有任何敌方合法
+            //   目标时宁可不用，也绝不回头打队友。
+            //   旧版这里只认锦囊，于是「手里只有队友在攻击范围内」时会杀队友。
             return null;
           }
         }
@@ -925,7 +987,12 @@
                 a.name + '·' + a.skill.name + '】',
           'turn'
         );
-        if (this.teamMode) {
+        if (this.ddzMode) {
+          const lord = this.landlord;
+          SGS.log('斗地主规则：' + (lord ? lord.name : '地主') + ' 为地主（一号位，' +
+            '体力上限 +1，拥有【飞扬】【跋扈】）；其余两名角色为农民（互相可见手牌，' +
+            '享有【共苦】）。地主或两名农民全部阵亡即告负。', 'sys');
+        } else if (this.teamMode) {
           SGS.log('2v2 规则：一四号位同阵营、二三号位同阵营；一方两人全部阵亡即告负。' +
             '一号位首回合少摸一张，四号位起手五张，队友阵亡时同阵营另一人摸一张。', 'sys');
         }
@@ -1034,6 +1101,11 @@
       //   (game, player) 调用角色自己的 skill 实现；没实现的角色完全无感。
       const hook = p.skill && p.skill.onPrepare;
       if (typeof hook === 'function') await hook(this, p);
+      // ★ 模式技能（斗地主【跋扈】）的准备阶段效果：独立入口，参数顺序
+      //   与 Player.hook() 一致（player 在前），不与角色钩子抢同一个槽。
+      const modeHook = (typeof SGS.modeSkillHook === 'function')
+        ? SGS.modeSkillHook(p, 'onPrepare') : null;
+      if (typeof modeHook === 'function') await modeHook(p, this);
     }
 
     /**
@@ -1042,6 +1114,10 @@
      * 这里只负责把判定区的延时锦囊取下，并按判定结果执行效果 / 传给下家。
      */
     async phaseJudge(p) {
+      // ★ 斗地主【飞扬】：时机是「判定阶段开始时」，必须抢在延时锦囊结算
+      //   之前 —— 发动后判定区被清空，下面的 pending 自然为空、整段跳过。
+      if (typeof p.hook === 'function') await p.hook('onJudgeStart', this);
+      if (this.over) return;
       // ★ 后置先判：后放进判定区的延时锦囊排在前头（LIFO）
       const pending = (p.delayed || []).slice().reverse();
       if (!pending.length) {
@@ -1176,7 +1252,8 @@
       }
       // ★ 2v2：一号位的首个回合少摸一张（先手补偿）。
       //   只判「本轮 = 第 1 轮且座位 1」，之后的回合恢复正常的 2 张。
-      const firstSeatShort = this.teamMode && p.seat === 1 && this.round === 1;
+      //   斗地主没有这条补偿（地主靠【跋扈】额外摸牌拉开差距）。
+      const firstSeatShort = this.mode === '2v2' && p.seat === 1 && this.round === 1;
       const need = firstSeatShort ? 1 : 2;
       const cards = await this.drawCards(p, need);
       if (SGS.log) {
@@ -3500,6 +3577,22 @@
         }
       }
 
+      // ★「受到伤害后」可能继续**失去体力**（【矢北】第 2 次起每次失 1 点）：
+      //   把它打到 0 点同样要进入濒死 / 阵亡结算 —— 旧版只在扣伤害那一处
+      //   检查 hp，钩子里失血到 0 就「站着不死」了（沮授矢北的 bug）。
+      //   这里补一次，且只针对这条路径（上面的正常伤害结算不变）。
+      if (!target.dead && target.hp <= 0 && !this.over) {
+        await this.brink(target);
+        if (target.hp <= 0 && !target.dead && !this.over) {
+          await this.onDeath(target);
+          if (this.teamMode) {
+            if (this.wipedTeam()) this.gameOver(source);
+          } else {
+            this.gameOver(source);
+          }
+        }
+      }
+
       // ★【铁索连环】属性伤害传导（2026-11 规则修正）：
       //   ① 先把这个直接命中的目标「整套」结算完（伤害 → 濒死 → 阵亡 →
       //      胜负），也就是本方法走到这里时首目标已经全部处理完毕；
@@ -3906,13 +3999,20 @@
       }
       this.ui.render(this);
       // ★ 2v2：同阵营的队友阵亡 → 另一名同阵营角色摸一张牌（鼓励配合）
-      if (this.teamMode) {
+      // ★ 斗地主：只有两名农民之间才有【共苦】（摸两张 / 回 1 点体力），
+      //   地主死了直接判负、不需要这条补偿。
+      if (this.mode === '2v2') {
         const mate = this.teammatesOf(player, true)[0];
         if (mate) {
           if (SGS.log) {
             SGS.log(player.name + ' 阵亡，同阵营的 ' + mate.name + ' 摸一张牌。', 'sys');
           }
           await this.drawCards(mate, 1);
+        }
+      } else if (this.ddzMode && player.role === 'farmer') {
+        const mate = this.teammatesOf(player, true)[0];
+        if (mate && typeof mate.hook === 'function') {
+          await mate.hook('onMateDeath', this, player);
         }
       }
       // 展示区入场动画约 350ms；播完后再等 1 秒才结算胜负
@@ -3936,9 +4036,14 @@
       }
       if (SGS.log) {
         // 同样只写角色名（联机两端共用一份记录）
-        const winnerText = this.teamMode
-          ? (SGS.teamName(win ? this.human.team : (this.human.team === 'A' ? 'B' : 'A')))
-          : ((winner && winner.name) || '无人');
+        const winnerText = this.ddzMode
+          ? (win
+              ? SGS.ddzRoleName(this.human && this.human.role)
+              : SGS.ddzRoleName(this.human && this.human.role === 'landlord'
+                  ? 'farmer' : 'landlord'))
+          : this.teamMode
+            ? (SGS.teamName(win ? this.human.team : (this.human.team === 'A' ? 'B' : 'A')))
+            : ((winner && winner.name) || '无人');
         SGS.log('🎉 对局结束：' + winnerText + ' 获胜。', 'turn');
       }
       this.ui.showGameOver(win, this);
