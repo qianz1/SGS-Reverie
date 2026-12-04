@@ -32,6 +32,10 @@
      电脑端媒体查询里改回 1 —— 那一档已经整体放大过一次，不再叠加。
      只影响手牌区（.hand .card），展示区 / 目标牌区面板的卡牌不变。 */
   --hand-card-scale: 1.2;
+  /* ★ 手机端展示区（table-card）里的牌 = 卡牌标准尺寸 ×0.9
+     （基准 0.6 再放大 1.5 倍），牌面字号 / 飞牌落点一起跟随；
+     电脑端媒体查询里改回 0.6 —— 那一档卡牌本身已经放大过，不再叠加。 */
+  --show-card-scale: .9;
   /* 手牌区高度随之 ×1.2（66/22vh/96 → ×1.2），否则放大后的手牌会溢出到
      判定区图标上；操作区 / 判定区都按 --hand-h 定位，一起抬高。
      电脑端媒体查询里两项都会被重新赋值。 */
@@ -761,17 +765,22 @@ body input, body textarea, body [contenteditable="true"] {
   transition: transform .35s ease, opacity .35s ease;
 }
 .show-item .card {
-  width: calc(var(--card-w) * .6);
-  height: calc(var(--card-h) * .6);
+  width: calc(var(--card-w) * var(--show-card-scale));
+  height: calc(var(--card-h) * var(--show-card-scale));
   min-width: 0;
   cursor: default;
   pointer-events: none;
 }
 .show-item .card:hover { transform: none; }
-.show-item .card .cname { font-size: calc(var(--card-name-size) * .6); }
-.show-item .card .corner { font-size: calc(var(--card-corner-size) * .6); top: 1px; left: 2px; }
+.show-item .card .cname { font-size: calc(var(--card-name-size) * var(--show-card-scale)); }
+.show-item .card .corner {
+  font-size: calc(var(--card-corner-size) * var(--show-card-scale));
+  top: 1px; left: 2px;
+}
 .show-item .card.trick .cname,
-.show-item .card.equip .cname { font-size: calc(var(--card-trick-name-size) * .6); }
+.show-item .card.equip .cname {
+  font-size: calc(var(--card-trick-name-size) * var(--show-card-scale));
+}
 .show-item .as-label {
   position: absolute; top: calc(100% + 1px); left: 50%;
   transform: translateX(-50%);
@@ -864,14 +873,18 @@ body input, body textarea, body [contenteditable="true"] {
   box-shadow: 0 12px 30px rgba(0,0,0,.6);
 }
 .fly-card .card:hover { transform: none; }
-/* 与 .show-item .card 同一套缩小字号，飞牌落地时文字尺寸也完全对齐 */
-.fly-card.to-showcase .card .cname { font-size: calc(var(--card-name-size) * .6); }
+/* 与 .show-item .card 同一套缩小字号，飞牌落地时文字尺寸也完全对齐
+   （系数取同一个 --show-card-scale，手机端放大后两者仍然一致） */
+.fly-card.to-showcase .card .cname {
+  font-size: calc(var(--card-name-size) * var(--show-card-scale));
+}
 .fly-card.to-showcase .card .corner {
-  font-size: calc(var(--card-corner-size) * .6); top: 1px; left: 2px;
+  font-size: calc(var(--card-corner-size) * var(--show-card-scale));
+  top: 1px; left: 2px;
 }
 .fly-card.to-showcase .card.trick .cname,
 .fly-card.to-showcase .card.equip .cname {
-  font-size: calc(var(--card-trick-name-size) * .6);
+  font-size: calc(var(--card-trick-name-size) * var(--show-card-scale));
 }
 /* 摸牌叠放：逐张盖住 2/3 时，用描边 + 阴影让层次更清楚 */
 .fly-card.drawing .card {
@@ -2106,6 +2119,7 @@ body.allow-portrait .rotate-hint { display: none !important; }
     --faction-fs: 10px; --pip-size: 7px; --pip-gap: 2px; --hp-bottom: 19px;
   }
   .hero-card.foe { top: 27px; }
+  /* ★ 极矮横屏展示区只有 66px 高，牌仍是 ×0.9（= 60.5px 左右），放得下 */
   :root { --table-top: 146px; --table-h: 66px; }
   .actions { bottom: 84px; }
   /* 手牌区手牌同样按「卡牌 ×1.2」：42×58 → 50×70，容器同步加高 */
@@ -2141,6 +2155,8 @@ body.allow-portrait .rotate-hint { display: none !important; }
     --actions-bottom: clamp(169.2px, 45vh, 237.6px);/* 141 / 37.5vh / 198 ×1.2 */
     /* 电脑端已经是放大过的尺寸：手牌不再额外 ×1.2（手机端默认系数是 1.2） */
     --hand-card-scale: 1;
+    /* 展示区同理：电脑端卡牌本身已放大，展示区回到基准 0.6（手机端是 0.9） */
+    --show-card-scale: .6;
     --sel-lift: 16.2px;
 
     /* 角色框长边保持 ×1.25 不变，短边按 7:5 推导 */

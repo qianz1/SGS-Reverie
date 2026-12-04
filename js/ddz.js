@@ -25,29 +25,68 @@
   };
 
   /* ------------------------------------------------------------------ *
-   * 弃置自己的手牌（飞扬用）
+   * 弃置自己的牌（飞扬用）
    * ------------------------------------------------------------------ */
 
-  /** 从手牌区弃置指定的 id（不合法 / 不存在的 id 自动忽略） */
-  async function discardHandIds(game, player, ids, note) {
-    const done = [];
+  /**
+   * 弃置自己「牌」区的若干张牌。
+   * ★ 描述写的是「弃置两张牌」而不是「两张手牌」，所以素材 = 手牌区 + 装备区
+   *   四槽（SGS.Zones 的统一口径，不含判定区 —— 要被清掉的正是判定区）。
+   *   离场统一走 Game.discardConsumed()：装备区的牌照常结算「失去装备」
+   *   （【枭姬】摸两张 / 【白银狮子】回血）。
+   * 不合法 / 不存在的 id 自动忽略。
+   */
+  async function discardOwnCards(game, player, ids, note) {
+    const cards = [];
     (ids || []).forEach((id) => {
-      const card = (player.hand || []).find((c) => c && c.id === id);
-      if (card) done.push(card);
+      if (!id || cards.some((c) => String(c.id) === String(id))) return;
+      const entry = (SGS.Zones && typeof SGS.Zones.findConversionCard === 'function')
+        ? SGS.Zones.findConversionCard(player, id) : null;
+      const card = entry && entry.card
+        ? entry.card
+        : (player.hand || []).find((c) => c && String(c.id) === String(id));
+      if (card) cards.push(card);
     });
-    for (const card of done) {
+    for (const card of cards) {
       if (game && typeof game.presentCard === 'function') {
         await game.presentCard(card, player, { dest: 'showcase', note: note || '弃置' });
       }
     }
-    for (const card of done) {
-      const removed = (typeof player.removeCard === 'function')
-        ? player.removeCard(card.id) : null;
-      if (removed && game.deck && typeof game.deck.discard === 'function') {
-        game.deck.discard(removed);
+    for (const card of cards) {
+      if (game && typeof game.discardConsumed === 'function') {
+        await game.discardConsumed(player, card);
+      } else {
+        const removed = (typeof player.removeCard === 'function')
+          ? player.removeCard(card.id) : null;
+        if (removed && game && game.deck && typeof game.deck.discard === 'function') {
+          game.deck.discard(removed);
+        }
       }
     }
-    return done.length;
+    return cards.length;
+  }
+
+  /**
+   * AI 的支付素材：先扔手牌里最没用的（复用 ai.pickDiscards 的估值），
+   * 手牌不够再拆装备区 —— 顺序 -1 马 → +1 马 → 防具 → 武器（武器最值钱）。
+   */
+  const AI_EQUIP_ORDER = ['horseMinus', 'horsePlus', 'armor', 'weapon'];
+  function aiPayIds(game, player, n) {
+    const ids = [];
+    const push = (id) => {
+      if (id && ids.length < n && ids.indexOf(id) < 0) ids.push(id);
+    };
+    const ai = game && game.ai;
+    if (ai && typeof ai.pickDiscards === 'function') {
+      const handN = Math.min(n, (player.hand || []).length);
+      const picked = handN > 0 ? ai.pickDiscards(player, handN) : [];
+      (Array.isArray(picked) ? picked : (picked ? [picked] : [])).forEach(push);
+    }
+    if (ids.length < n) {
+      const equips = player.equips || {};
+      AI_EQUIP_ORDER.forEach((k) => push(equips[k] && equips[k].id));
+    }
+    return ids.slice(0, n);
   }
 
   /* ------------------------------------------------------------------ *
@@ -57,10 +96,10 @@
   const MODE_SKILLS = SGS.ModeSkills = {
     /**
      * 飞扬（地主）
-     *   判定阶段开始时，若判定区有牌，可以弃置两张手牌，然后弃置判定区
-     *   里的所有牌 —— 相当于用两张手牌把乐 / 兵 / 闪电一次性清掉。
-     *   ★ 只能弃手牌（描述写的是「两张牌」，但判定区的牌不算自己的牌，
-     *     装备区的牌留着继续生效更合理，因此素材限定为手牌）。
+     *   判定阶段开始时，若判定区有牌，可以弃置两张牌，然后弃置判定区
+     *   里的所有牌 —— 相当于用两张牌把乐 / 兵 / 闪电一次性清掉。
+     *   ★ 支付的两张是「牌」而不是「手牌」：手牌区 + 装备区四槽都算，
+     *     判定区的牌本身不算支付素材（那是要被弃置的对象）。
      */
     飞扬: {
       name: '飞扬',
@@ -70,44 +109,49 @@
         if (!player || player.dead) return 0;
         const delayed = (player.delayed || []).slice();
         if (!delayed.length) return 0;
-        if ((player.hand || []).length < 2) {
+        // ★ 素材 = 手牌 + 装备区（不含判定区）
+        const poolOf = () => ((SGS.Zones && typeof SGS.Zones.disposable === 'function')
+          ? SGS.Zones.disposable(player)
+          : (player.hand || []).map((c) => ({ id: c.id, card: c })));
+        if (poolOf().length < 2) {
           if (SGS.log) {
             SGS.log(player.name + ' 判定区有 ' + delayed.length +
-              ' 张牌，但手牌不足两张，无法发动【飞扬】。', 'sys');
+              ' 张牌，但手牌与装备牌不足两张，无法发动【飞扬】。', 'sys');
           }
           return 0;
         }
         const yes = await game.askOptional(player, {
           name: '飞扬', context: 'feiyang',
           desc: '【飞扬】：你的判定区有 ' + delayed.length +
-            ' 张牌，是否弃置两张手牌，然后弃置判定区所有牌？',
+            ' 张牌，是否弃置两张牌（手牌或装备牌），然后弃置判定区所有牌？',
           yes: '发动', no: '不发动'
         });
         if (!yes) {
           if (SGS.log) SGS.log(player.name + ' 放弃发动【飞扬】。', 'sys');
           return 0;
         }
-        // 选两张手牌：真人点手牌区，AI 按「最没用的两张」自动挑
+        // 选两张牌：真人点手牌区 / 装备区，AI 按「最没用的两张」自动挑
         let ids = [];
         if (SGS.isDecider(player) && game.ui && typeof game.ui.waitPick === 'function') {
           ids = await game.ui.waitPick(player, game, {
             need: 2,
+            allowEquip: true,
             confirmLabel: '弃置',
-            hint: '【飞扬】：请点选两张手牌弃置（弃完后判定区的牌全部进弃牌堆）。'
+            hint: '【飞扬】：请点选两张牌弃置（手牌或装备区），弃完后判定区的牌全部进弃牌堆。'
           });
-        } else if (game.ai && typeof game.ai.pickDiscards === 'function') {
-          ids = game.ai.pickDiscards(player, 2);
+        } else {
+          ids = aiPayIds(game, player, 2);
         }
         if (!Array.isArray(ids)) ids = ids ? [ids] : [];
         ids = ids.slice(0, 2);
         while (ids.length < 2) {
-          const spare = (player.hand || []).find((c) => c && ids.indexOf(c.id) < 0);
+          const spare = poolOf().find((e) => e && ids.indexOf(e.id) < 0);
           if (!spare) break;
           ids.push(spare.id);
         }
-        const n = await discardHandIds(game, player, ids, '飞扬弃置');
+        const n = await discardOwnCards(game, player, ids, '飞扬弃置');
         if (SGS.log) {
-          SGS.log(player.name + ' 发动【飞扬】，弃置 ' + n + ' 张手牌。', 'sys');
+          SGS.log(player.name + ' 发动【飞扬】，弃置 ' + n + ' 张牌。', 'sys');
         }
         // 判定区所有牌一并弃置（闪电也直接进弃牌堆，不再往下家传）
         const judgeCards = (player.delayed || []).slice();
