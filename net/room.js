@@ -981,6 +981,14 @@
       }
       return this.assign ? this.assign.seatOfSlot.indexOf(n) : -1;
     }
+    /** 槽位 → 座位号（`slotOfSeat` 的反向；斗地主走 `ddzSeats()`） */
+    seatOfSlot(slot) {
+      const i = Number(slot);
+      if (this.kind === 'ddz' && typeof this.ddzSeats === 'function') {
+        return this.ddzSeats()[i];
+      }
+      return this.assign ? this.assign.seatOfSlot[i] : null;
+    }
     slotBySeat(seat) {
       const slot = this.slotOfSeat(seat);
       return slot >= 0 ? this.slots[slot] : null;
@@ -1091,8 +1099,10 @@
         return;
       }
       if (frame.t === 'act') {
-        if (!slot || !this.assign) return;
-        const seat = this.assign.seatOfSlot[slot.slot];
+        if (!slot) return;
+        // ★ 必须按房间类型取座位：斗地主没有 assign，以前这里
+        //   `!this.assign` 直接 return —— 客机的出牌 / 选牌 / 应答全部丢失。
+        const seat = this.seatOfSlot(slot.slot);
         const rui = seat != null ? this.remoteBySeat[seat] : null;
         if (rui) rui.onAct(frame.id, frame.value);
         return;
@@ -1100,8 +1110,9 @@
       // ★ 客机拖动整理了手牌顺序：房主是唯一权威，改完推一份快照回去。
       //   只是顺序偏好，不涉及牌面 / 张数，因此不需要额外校验。
       if (frame.t === 'handOrder') {
-        if (!slot || !this.assign || !this.game) return;
-        const seat = this.assign.seatOfSlot[slot.slot];
+        if (!slot || !this.game) return;
+        const seat = this.seatOfSlot(slot.slot);
+        if (seat == null) return;
         const p = (this.game.players || []).find(
           (x) => x && String(x.seat) === String(seat));
         if (!p || typeof SGS.reorderHandByIds !== 'function') return;
