@@ -3164,6 +3164,8 @@
       meta = meta || {};
       const opts = {
         card: ctx.card, target: target, source: againstPlayer,
+        // ★ 牌名兜底（AI 判断有害 / 有益用）：转化锦囊的 card 可能是素材牌副本
+        cardName: (ctx.card && ctx.card.name) || '',
         user: ctx.user,
         // 嵌套链提示用：上一张无懈是谁打的、当前「若不抵消」原锦囊的结局
         lastWuXie: meta.lastWuXie || null,

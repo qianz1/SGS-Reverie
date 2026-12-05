@@ -247,7 +247,7 @@
     const zhangba = need === 'sha' && player.hand.length >= 2 &&
       SGS.Equipment && SGS.Equipment.hasZhangba(player);
     const zb = zhangba ? '，或点左侧武器栏的【丈八蛇矛】用两张手牌当【杀】' : '';
-    if (selected) return '已选【' + needName + '】，点上方操作区的【' + act + '】确认响应。';
+    if (selected) return '已选【' + needName + '】，点下方操作区的【' + act + '】确认响应。';
     // need='sha' 时【火杀】【雷杀】也算可用的杀
     const has = player.hand.some((c) => SGS.Cards.matchesRespond(c, need));
     const skill = activeSkill(player);
@@ -4296,7 +4296,7 @@
 
     /**
      * list: [{ label, cls, disabled, onClick, slot }]
-     * slot === 'skill' 的按钮进入右下技能按钮位（裸按钮），其余进入手牌上方操作区。
+     * slot === 'skill' 的按钮进入右下技能按钮位（裸按钮），其余进入操作区（手牌上方、提示下方）。
      * ★ 技能位没有按钮时，补该角色「全部技能」的灰色占位（skillNamesOf 口径），
      *   而不是只补一个场景短名 —— 摸牌 / 出牌飞牌 / 结算动画期间 pending 为 null，
      *   refreshActions() 会走这里，之前只显示「火计」一个按钮就是这么来的。
@@ -4465,7 +4465,7 @@
 
       } else if (pd.mode === 'peek') {
         // ★【火计·火攻】：查看目标手牌，选一张展示；确认按钮与【使用牌】
-        //   同处手牌上方操作区，右下仍完整列出全部技能（此刻全为灰色占位）。
+        //   同处操作区（手牌上方），右下仍完整列出全部技能（此刻全为灰色占位）。
         const list = [
           {
             label: pd.selected ? '展示所选牌' : '请点选一张牌展示',
@@ -4528,7 +4528,7 @@
         this.setActions(list, { noSkillPlaceholder: true });
 
       } else if (pd.mode === 'optional') {
-        // 「可以」类装备技能：询问是否发动，两个按钮都在手牌上方操作区。
+        // 「可以」类装备技能：询问是否发动，两个按钮都在操作区（手牌上方）。
         // 右下仍完整列出全部技能，但此刻不能中途发动，统一灰色占位。
         const list = [
           {
@@ -4542,7 +4542,7 @@
         this.setActions(list, { noSkillPlaceholder: true });
 
       } else if (pd.mode === 'zhangba') {
-        // 【丈八蛇矛】：确认按钮与正常使用牌同处手牌上方操作区。
+        // 【丈八蛇矛】：确认按钮与正常使用牌同处操作区（手牌上方）。
         // 出牌阶段当【杀】使用要看次数；响应阶段只是「打出」杀，不受限。
         const zbShaOk = pd.zhangbaScene === 'play' ? pd.player.canPlaySha() : true;
         const list = [
@@ -4566,7 +4566,7 @@
         //   响应 / 无懈场景打出的【杀】不算「使用」，不受次数限制。
         const usable = picked > 0 &&
           conversionUsable(pd.player, conv, pd.scene, !!pd.noShaCount);
-        // 确认发动与「使用【杀】」同处手牌上方操作区；右下仍完整展示
+        // 确认发动与「使用【杀】」同处操作区（手牌上方）；右下仍完整展示
         // 全部技能，但这次转化进行中不能中途改发动，统一灰色占位。
         // ★ 两张同花色转化时按钮标出张数，避免「选了 2 张却没确认感」。
         const list = [
@@ -4740,7 +4740,7 @@
         : (multi ? '至多两张同花色的牌（手牌或装备区）' : '一张牌（手牌或装备区）');
       this.setHint('点选' + srcText + '发动「' + btnName + '」' +
         (dirText ? '（' + dirText + '）' : '') +
-        '，再点上方操作区的「' + btnName + '」确认。');
+        '，再点下方操作区的「' + btnName + '」确认。');
       this.refreshActions();
       this.render(pd.game);
     }
@@ -4790,13 +4790,18 @@
 
     /** 技能选牌模式下的引导文案（含「还可以再选一张」的提示） */
     skillPickHint(pd, btnName) {
+      // ★ 技能名一律以「当前点开的那一个」为准：杜预的【破竹】是【昭讨】
+      //   觉醒后获得的派生技，角色的 sk.name 仍是「三陈」，用
+      //   skillNameFor 会把引导词写成「点选牌发动【三陈】」。
       const name = btnName ||
+        pd.skillName ||
+        (pd.conversion && pd.conversion.skill) ||
         SGS.skillNameFor(pd.player, pd.scene) ||
         (pd.skill && pd.skill.name) || '';
       const cards = Array.isArray(pd.cards) ? pd.cards : [];
       const max = (pd.conversion && pd.conversion.maxCards) || 1;
       if (!cards.length) {
-        return '点选牌发动【' + name + '】，再点上方操作区的【' + name + '】确认。';
+        return '点选牌发动【' + name + '】，再点下方操作区的【' + name + '】确认。';
       }
       const suitName = { '\u2665': '♥', '\u2666': '♦',
         '\u2663': '♣', '\u2660': '♠' }[cards[0].suit] || '';
@@ -4804,7 +4809,7 @@
         return '已选 ' + cards.length + ' 张（' + suitName +
           '），可再点一张同花色的牌，或点【' + name + '】确认发动。';
       }
-      return '已选 ' + cards.length + ' 张，点上方操作区的【' + name + '】确认发动。';
+      return '已选 ' + cards.length + ' 张，点下方操作区的【' + name + '】确认发动。';
     }
 
     /** 技能选牌模式下这张牌此刻能否点（多选时只放行同花色 / 已选的牌） */
@@ -4890,7 +4895,7 @@
 
       // ★「牌」= 手牌 + 装备区：技能选牌模式下点装备栏，把已装上的牌
       //   选为转化素材（【龙魂】/【渐营】/【火计】/【看破】等）。
-      //   与点手牌完全一致：再点一次取消，确认按钮在上方操作区。
+      //   与点手牌完全一致：再点一次取消，确认按钮在操作区（提示下方）。
       if (pd.mode === 'skill' && pd.player === pd.game.human) {
         const card = pd.player.equips && pd.player.equips[slotKey];
         if (!card) return;
@@ -4955,7 +4960,7 @@
       pd.justPicked = null;
       this.setHint('【丈八蛇矛】：点选两张手牌当【杀】' +
         (scene === 'play' ? '使用' : '打出') +
-        '，再点上方操作区的【丈八蛇矛】确认。');
+        '，再点下方操作区的【丈八蛇矛】确认。');
       this.refreshActions();
       this.render(pd.game);
     }
@@ -5004,9 +5009,12 @@
         pd.selected = pd.selected === id ? null : id;
         const skill = activeSkill(pd.player);
         if (card.type === 'shan') {
+          // ★ 技能名取「这张牌真正能走的转化」对应的技能（杜预 → 破竹，不是三陈）
+          const conv = findConversion(pd.player, card, 'play');
           this.setHint(skill
             ? '【闪】不能在出牌阶段直接使用；可点右下的【' +
-              (SGS.skillNameFor(pd.player, 'play') || skill.name) + '】按技能规则转化。'
+              ((conv && conv.skill) || SGS.skillNameFor(pd.player, 'play') ||
+                skill.name) + '】按技能规则转化。'
             : '【闪】只能在响应【杀】等需要【闪】的牌时打出。');
         } else if (card.type === 'tao') {
           this.setHint(pd.player.hp >= pd.player.maxHp
@@ -5050,8 +5058,8 @@
         const conv = findConversion(pd.player, card, pd.scene, pd.respondNeed, pd.skillName);
         if (!conv) {
           this.log('这张牌不能用于【' +
-            (SGS.skillNameFor(pd.player, pd.scene) || pd.skill.name) +
-            '】在当前场景的转化。', 'warn');
+            (pd.skillName || SGS.skillNameFor(pd.player, pd.scene) ||
+              pd.skill.name) + '】在当前场景的转化。', 'warn');
           return;
         }
         // ★ 至多两张同花色（【龙魂】）：多选由 skillPickCard 统一处理
@@ -5074,7 +5082,8 @@
           this.log(skill
             ? '普通响应只能打出真正的【' + needName + '】；用其他牌当【' + needName +
               '】请点右下的【' +
-              (SGS.skillNameFor(pd.player, 'respond') || skill.name) + '】。'
+              (pd.skillName || SGS.skillNameFor(pd.player, 'respond') ||
+                skill.name) + '】。'
             : '普通响应只能打出真正的【' + needName + '】。', 'warn');
           return;
         }
@@ -5119,7 +5128,7 @@
 
       } else if (pd.mode === 'brink') {
         // ★ 濒死选牌：只能点【桃】/【酒】，与出牌 / 响应 / 弃牌共用
-        //   sel + picked 上浮动画；点已选牌取消，确认按钮在上方操作区。
+        //   sel + picked 上浮动画；点已选牌取消，确认按钮在操作区（提示下方）。
         const saves = pd.saves || [];
         if (!saves.some((c) => c.id === id)) {
           this.log('濒死时只能使用【桃】或【酒】自救。', 'warn');
@@ -5128,7 +5137,7 @@
         pd.selected = pd.selected === id ? null : id;
         const chosen = saves.find((c) => c.id === pd.selected);
         this.setHint(chosen
-          ? '已选【' + chosen.name + '】，点上方操作区的【使用】确认自救。'
+          ? '已选【' + chosen.name + '】，点下方操作区的【使用】确认自救。'
           : '你已濒死！点选真【桃】/【酒】，或点技能按钮用手牌/装备区的「牌」转化当【桃】。');
         this.render(pd.game);
         this.refreshActions();
@@ -5801,7 +5810,7 @@
         this.pending = { mode: 'brink', player, game, resolve, saves: list, selected: null };
         this.setHint('你已濒死！可点选手牌里的【桃】/【酒】；' +
           '也可点右下技能按钮，用手牌或装备区的「牌」转化当【桃】' +
-          '（每张回复 1 点体力），再点上方操作区确认，或放弃。');
+          '（每张回复 1 点体力），再点下方操作区确认，或放弃。');
         this.refreshActions();
         this.render(game);
       });
@@ -5938,7 +5947,7 @@
         (waiting
           ? '<div class="wugu-wait">' +
               (this.pending && this.pending.mode === 'wuxie'
-                ? '请先在上方处理【无懈可击】询问，再点牌选取'
+                ? '请先在下方处理【无懈可击】询问，再点牌选取'
                 : (s.turn
                   ? '轮到 ' + escText(s.turn.name) + ' 选牌，暂不能点'
                   : '等待轮到本机选牌…')) +
@@ -5956,7 +5965,7 @@
       //   必须给出明确提示，不能静默 return —— 否则玩家会一直点牌，
       //   主机一直等无懈答复，观感就是「无法选牌 / 全员卡死」。
       if (pd && pd.mode === 'wuxie') {
-        this.log('五谷丰登的牌暂时不能选：请先在上方处理【无懈可击】询问。', 'warn');
+        this.log('五谷丰登的牌暂时不能选：请先在下方处理【无懈可击】询问。', 'warn');
         this.setHint('请先处理【无懈可击】询问：使用 / 不使用 / 本轮不使用。');
         return;
       }
@@ -6673,7 +6682,7 @@
     /**
      * 「可以」类装备技能询问（【八卦阵】判定闪 /【朱雀羽扇】普通杀改火杀）。
      * 与角色技能按钮（右下）不同，这里只问「发动 / 不发动」两个按钮，
-     * 放在手牌上方操作区，避免抢占技能位。返回 boolean。
+     * 放在操作区（手牌上方），避免抢占技能位。返回 boolean。
      *
      * opts：name 技能名、desc 引导文案、yes / no 可自定义按钮文案。
      * AI 侧不走这里，由 ai.askOptional() 直接决策。

@@ -649,15 +649,24 @@
       return true;
     }
 
-    /** 这张锦囊对目标是否「有害」（用于 2v2 的无懈决策） */
-    harmfulTrick(card) {
+    /**
+     * 这张锦囊对目标是否「有害」（用于组队 / 斗地主的无懈决策）。
+     * ★ 第二个参数是「牌名兜底」：转化使用的锦囊（【破竹】→【出其不意】）
+     *   在某些旧调用点会把**素材牌**当 card 传进来（type 仍是杀 / 闪），
+     *   只看 type 会把【出其不意】误判成「无害牌」，进而对敌人打出的
+     *   「有益牌」逻辑出手，等于替敌人挡了自己的伤害。牌名兜底堵住这条。
+     */
+    harmfulTrick(card, cardName) {
       const list = ['wanjian', 'nanman', 'juedou', 'huogong', 'chubuyi',
         'shunshou', 'guohe', 'lebusishu', 'bingliangcunduan', 'jiedaosharen',
         // ★ 铁索本身不掉血，但「被连住」等于把属性伤害放大到自己身上，
         //   对目标方是明确的负面效果。缺了它，己方 AI（如神赵云）会把
         //   「队友对敌方用的铁索」当成有益锦囊去【无懈可击】抵消 —— 帮了敌人。
         'tiesuolianhuan'];
-      return !!card && list.indexOf(card.type) >= 0;
+      if (card && list.indexOf(card.type) >= 0) return true;
+      const name = String(cardName || (card && (card.asName || card.name)) || '');
+      return !!name && ['出其不意', '万箭齐发', '南蛮入侵', '决斗', '火攻', '顺手牵羊',
+        '过河拆桥', '乐不思蜀', '兵粮寸断', '借刀杀人', '铁索连环'].indexOf(name) >= 0;
     }
 
     /**
@@ -674,7 +683,7 @@
       //   当前状态已经等于期望时就不出无懈（包括「反无懈」的来回链）。
       const g = this.game;
       if (g && g.teamMode && opts && opts.card) {
-        const harmful = this.harmfulTrick(opts.card);
+        const harmful = this.harmfulTrick(opts.card, opts.cardName);
         const target = opts.target || opts.user;
         const mine = target ? this.isTeammate(player, target) : false;
         // ★ 锦囊是队友打出的、且正在生效中：即使指向我方，也当配合处理，
