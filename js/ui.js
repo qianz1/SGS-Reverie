@@ -853,6 +853,11 @@
     restartGame() {
       // ① 静默：旧局残留流程的 render / log / setHint 全部丢弃
       this._paused = true;
+      // ①b ★ 战斗 BGM 一并停掉并复位：重开回到选将界面时不该还有战斗音乐，
+      //    新局真正开局（main.js / 联机会话）会重新 startBgm 从头播放。
+      try {
+        if (SGS.Audio && typeof SGS.Audio.stopBgm === 'function') SGS.Audio.stopBgm();
+      } catch (e) { /* 音频不可用不影响重开 */ }
       // ② 读秒与红色读秒框先收（必须在 resolve 之前，避免超时回调再走一遍）
       this.clearAskTimer();
       this.clearSeatTimer();
@@ -4611,14 +4616,20 @@
         const equipIds = pd.allowEquip && Array.isArray(pd.equipSelected)
           ? pd.equipSelected.slice() : [];
         const count = pd.selected.length + equipIds.length;
+        const minPick = pd.minPick || pd.need;
+        const maxPick = pd.maxPick || pd.need;
+        // ★ 变长选牌（minPick < maxPick）：显示「已选 n（至少 m 张）」，
+        //   选到 m 张即可确认，最多 maxPick 张。
+        const countText = minPick !== maxPick
+          ? '（已选 ' + count + '，至少 ' + minPick + ' 张）'
+          : (pd.need > 1 ? '（' + count + '/' + pd.need + '）' : '');
         const list = [{
-          label: (pd.confirmLabel || '确认') +
-            (pd.need > 1 ? '（' + count + '/' + pd.need + '）' : ''),
+          label: (pd.confirmLabel || '确认') + countText,
           cls: 'primary',
-          disabled: count !== pd.need,
+          disabled: count < minPick || count > maxPick,
           onClick: () => {
             const ids = pd.selected.slice().concat(equipIds);
-            this.finish(pd.need === 1 ? (ids[0] || null) : ids);
+            this.finish(maxPick === 1 ? (ids[0] || null) : ids);
           }
         }];
         if (pd.cancelLabel) {
@@ -4634,7 +4645,7 @@
           const okCard = (c) => !!c && (!pd.pickFilter || pd.pickFilter(c));
           const okCount = (pd.player.hand || []).filter(okCard).length +
             eqCards.filter(okCard).length;
-          if (okCount < pd.need) {
+          if (okCount < (pd.minPick || pd.need)) {
             list.push({ label: '取消', onClick: () => this.finish(null) });
           }
         }
@@ -4922,11 +4933,12 @@
         const arr = Array.isArray(pd.equipSelected) ? pd.equipSelected : [];
         const i = arr.indexOf(card.id);
         const total = pd.selected.length + arr.length;
+        const maxPick = pd.maxPick || pd.need;
         if (i >= 0) arr.splice(i, 1);
-        else if (total < pd.need) {
+        else if (total < maxPick) {
           arr.push(card.id);
-          if (pd.need === 1) pd.selected = [];
-        } else { this.log('最多只能选 ' + pd.need + ' 张。', 'warn'); return; }
+          if (maxPick === 1) pd.selected = [];
+        } else { this.log('最多只能选 ' + maxPick + ' 张。', 'warn'); return; }
         pd.equipSelected = arr;
         pd.justPicked = card.id;
         this.refreshActions();
@@ -5151,16 +5163,17 @@
         }
         const equipCount = pd.allowEquip && Array.isArray(pd.equipSelected)
           ? pd.equipSelected.length : 0;
+        const maxPick = pd.maxPick || pd.need;
         const i = pd.selected.indexOf(id);
         if (i >= 0) {
           pd.selected.splice(i, 1);
-        } else if (pd.need === 1) {
+        } else if (maxPick === 1) {
           pd.selected = [id];   // 单选：点另一张直接换选
           if (pd.allowEquip) pd.equipSelected = [];
-        } else if (pd.selected.length + equipCount < pd.need) {
+        } else if (pd.selected.length + equipCount < maxPick) {
           pd.selected.push(id);
         } else {
-          this.log('最多只能选 ' + pd.need + ' 张。', 'warn');
+          this.log('最多只能选 ' + maxPick + ' 张。', 'warn');
         }
         this.render(pd.game);
         this.refreshActions();
@@ -5768,10 +5781,15 @@
     _waitPick(player, game, opts) {
       opts = opts || {};
       const need = opts.need || 1;
+      // ★ 变长选牌（【晏如】「弃置至少半数手牌」）：minPick ~ maxPick 之间
+      //   都算选够，确认按钮一按就结算；缺省仍是「恰好 need 张」。
+      const minPick = Math.max(1, Math.min(opts.minPick || need, 99));
+      const maxPick = Math.max(minPick, opts.maxPick || need);
       return new Promise((resolve) => {
         this.pending = {
           mode: 'pick', player, game, resolve,
-          need, selected: [], pickFilter: opts.filter || null,
+          need, minPick, maxPick,
+          selected: [], pickFilter: opts.filter || null,
           allowEquip: !!opts.allowEquip,
           equipSelected: [],
           confirmLabel: opts.confirmLabel || '确认',

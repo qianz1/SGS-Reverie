@@ -137,6 +137,9 @@
       //   ★ 这里只【排队】，不在当前同步栈里立刻摸牌 —— 见 queueHandBelowX。
       this._handBelowXPending = [];
       this._handBelowXFlush = null;
+      // ★【和衷】的「手牌数变为 1」复查与【伤逝】共用同一条延后队列，
+      //   这里只记「谁需要查 onHandOne」，flush 时一并处理。
+      this._handOnePending = [];
       // ★ 手牌离手的唯一收口（Player.removeCard 回调）：
       //   ① 通知【伤逝】复查「手牌数 < X」；
       //   ② 手牌**恰好归零**时通知【空城】这类锁定技（发动时机 + 语音）。
@@ -146,8 +149,15 @@
       SGS.onHandRemoved = (player) => {
         this.queueHandBelowX(player);
         if (!player || player.dead) return;
-        if ((player.hand || []).length) return;
-        if (typeof player.hook === 'function') player.hook('onHandEmpty', this);
+        const left = (player.hand || []).length;
+        if (!left) {
+          if (typeof player.hook === 'function') player.hook('onHandEmpty', this);
+          return;
+        }
+        // ★ 手牌**恰好剩一张**的那一刻（【和衷】）：与【伤逝】同一条延后
+        //   队列 —— removeCard 往往发生在别人那套动画中间，立刻摸牌 / 弹
+        //   询问会插进对方的流程（详见 queueHandBelowX 的注释）。
+        if (left === 1) this.queueHandOne(player);
       };
       this.ai = new SGS.AI(this);
 
@@ -809,7 +819,48 @@
         // deferred：手牌离手后的延后复查。濒死自救期间（hp<=0）不在这里
         // 弹「是否发动」，否则会和自救面板抢同一个 pending。
         await this.checkHandBelowX(p, { deferred: true });
+        // ★ 同一条队列里还有「手牌数变为 1」（【和衷】）：每个角色只查一次，
+        //   查完从名单里摘掉（下次再降到 1 才会重新入队）。
+        const one = this._handOnePending;
+        const i = one ? one.indexOf(p) : -1;
+        if (i >= 0) {
+          one.splice(i, 1);
+          await this.checkHandOne(p);
+        }
       }
+    }
+
+    /**
+     * ★【和衷】登记：手牌恰好剩一张时延后复查（与【伤逝】同一队列）。
+     * 两个入口都会调它：Player.removeCard（降到 1）与 Game.noteHandGained（涨到 1）。
+     */
+    queueHandOne(player) {
+      if (!player) return;
+      const list = this._handOnePending || (this._handOnePending = []);
+      if (list.indexOf(player) < 0) list.push(player);
+      this.queueHandBelowX(player);
+    }
+
+    /**
+     * ★ 手牌**增加**后的复查（【和衷】的「0 → 1 也算变为 1」）。
+     * 摸牌（drawCards）与各种「获得牌」（顺手牵羊 / 五谷丰登 / 借刀杀人的武器）
+     * 都会让手牌数变化；只要变化后**恰好是 1 张**，与「离手到 1 张」同样触发。
+     * 只登记、不在这里结算 —— 复用【伤逝】那条延后队列，避免摸牌动画插进
+     * 调用方还没走完的流程里。
+     */
+    noteHandGained(player) {
+      if (!player || player.dead || this.over) return;
+      if ((player.hand || []).length !== 1) return;
+      this.queueHandOne(player);
+    }
+
+    /** ★【和衷】统一检查入口：手牌数恰好为 1 时询问是否发动（角色自己记账） */
+    async checkHandOne(player) {
+      if (!player || player.dead || this.over) return;
+      if ((player.hand || []).length !== 1) return;
+      const hook = player.skill && player.skill.onHandOne;
+      if (typeof hook !== 'function') return;
+      await hook(player, this);
     }
 
     /** 等排队中的复查全部结算完（收尾 / 自测用） */
@@ -869,6 +920,9 @@
         cards.forEach((c) => p.hand.push(c));
         this.ui.render(this);
       }
+      // ★【和衷】的「0 → 1」也算法：摸牌让手牌数**变成** 1 时同样触发
+      //   （与「用牌 / 弃牌降到 1」共用同一条延后队列）。
+      this.noteHandGained(p);
       return cards;
     }
 

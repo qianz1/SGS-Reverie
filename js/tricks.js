@@ -586,6 +586,8 @@
           game.ui.render(game);
         }
       });
+      // ★【和衷】：获得牌让手牌数变成 1（0 → 1）同样触发
+      if (typeof game.noteHandGained === 'function') game.noteHandGained(user);
       if (game.onEquipmentLost) await game.onEquipmentLost(target, weapon);
       log(user.name + ' 获得 ' + target.name + ' 的【' + weapon.name + '】，加入手牌。', 'sys');
     }
@@ -657,6 +659,7 @@
         public: true,
         onArrive: () => { t.hand.push(picked); game.ui.render(game); }
       });
+      if (typeof game.noteHandGained === 'function') game.noteHandGained(t);
       log(t.name + ' 获得【' + picked.name + '】。', 'sys');
       await SGS.sleep(160);
     }
@@ -788,88 +791,124 @@
     game.ui.render(game);
     await SGS.sleep(220);
 
+    // ★「本回合使用的下一张普通锦囊牌多结算一次」（【和衷】）：
+    //   判定与记账全在角色钩子里（点数比较 / 每回合一次），这里只拿返回值。
+    //   延时锦囊进判定区，不进这里的二次结算。
+    const extraRound = (!SGS.Cards.isDelayed(card.type) &&
+      SGS.Cards.isTrick(card.type) && typeof user.hook === 'function')
+      ? !!user.hook('extraTrickResolve', game, card)
+      : false;
+
     // ★【无懈可击】在目标锦囊的使用动画（飞入展示区 + 黄线）全部结束后、
     //   效果真正生效之前才询问：展示区里先有目标锦囊，之后才飞入无懈。
     if (!SGS.Cards.isDelayed(card.type) && singleMode) {
       singleBlocked = await game.askWuXie(wxCtx, target, user);
     }
 
-    if (!singleBlocked) {
-      if (card.type === 'wuzhong') {
-        // ③ 无中生有：摸两张牌（走 drawCards 的背面叠放摸牌动画；
-        //    摸牌堆空时 Deck 会自动洗回弃牌堆）
-        const got = await game.drawCards(user, 2);
-        log(user.name + ' 摸了 ' + got.length + ' 张牌。', 'sys');
-
-      } else if (card.type === 'guohe' || card.type === 'shunshou') {
-        // ④⑤ 过河拆桥 / 顺手牵羊：弹目标牌区面板，选中的那张才结算。
-        //    可来自手牌区、装备区四槽或判定区，取牌时已从对应区域移除。
-        const entry = await pickTargetCard(game, user, target, card);
-        if (entry && card.type === 'guohe') {
-          await game.presentCard(entry.card, target, {
-            from: 'hero', dest: 'showcase', note: '过河拆桥弃置'
-          });
-          game.deck.discard(entry.card);
-          log(user.name + ' 弃置了 ' + target.name + ' 的【' +
-            SGS.Zones.zoneText(entry) + '·' + entry.card.name + '】。', 'sys');
-          game.ui.render(game);   // 装备区 / 判定区立即空出来
-        } else if (entry) {
-          await game.presentCard(entry.card, target, {
-            from: 'hero', dest: user.isHuman ? 'hand' : 'ai-hero',
-            // ★ 获得者显式下发：联机层按座位号判「谁能看正面」
-            //   （provide=target / receive=user，其余玩家一律牌背）。
-            toPlayer: user,
-            // ★ 玩家自己获得牌：一律正面插入手牌区（与摸牌同款 FLIP 动画）；
-            //   AI 获得牌仍按来源明暗区分（暗手牌背面朝上，装备/判定区明牌正面）。
-            faceDown: user.isHuman ? false : !entry.faceUp,
-            onArrive: () => {
-              user.hand.push(entry.card);
-              game.ui.render(game);
-            }
-          });
-          log(user.name + ' 获得 ' + target.name + ' 的【' +
-            SGS.Zones.zoneText(entry) + '·' + entry.card.name + '】，加入手牌。', 'sys');
-        }
-
-        // ★ 拆掉 / 牵走装备区的牌，也算「失去装备区里的牌」：白银狮子回血
-        if (entry && entry.zone === 'equip' && game.onEquipmentLost) {
-          await game.onEquipmentLost(target, entry.card);
-        }
-
-      } else if (card.type === 'wanjian') {
-        // ★ 从使用者下家起逆时针
-        await resolveAOE(game, user,
-          orderAoeTargets(game, user, chosen, false), 'shan', '万箭齐发', wxCtx);
-
-      } else if (card.type === 'nanman') {
-        await resolveAOE(game, user,
-          orderAoeTargets(game, user, chosen, false), 'sha', '南蛮入侵', wxCtx);
-
-      } else if (card.type === 'taoyuan') {
-        // ★ 从使用者本人起逆时针
-        await resolveTaoyuan(game, orderAoeTargets(game, user, chosen, true), user, wxCtx);
-
-      } else if (card.type === 'juedou') {
-        await resolveDuel(game, user, target, wxCtx);
-
-      } else if (card.type === 'huogong') {
-        await resolveHuogong(game, user, target, card, wxCtx);
-
-      } else if (card.type === 'chubuyi') {
-        await resolveChubuyi(game, user, target, card, wxCtx);
-
-      } else if (card.type === 'jiedaosharen') {
-        await resolveBorrow(game, user, target, chosen[1], card, wxCtx);
-
-      } else if (card.type === 'wugufengdeng') {
-        await resolveWugu(game, user,
-          orderAoeTargets(game, user, chosen, true), card, wxCtx);
-
-      } else if (card.type === 'tiesuolianhuan') {
-        await resolveTiesuo(game, user, chosen, card, wxCtx);
+    // 结算轮数：默认 1 轮，【和衷】把它变成 2 轮（其余结算完全同款）
+    const rounds = extraRound ? 2 : 1;
+    for (let round = 0; round < rounds; round++) {
+      if (round > 0 && SGS.log) {
+        // 只写「再结算一次」，技能名由角色的 extraTrickResolve 自己记录
+        log('【' + card.name + '】再结算一次。', 'sys');
       }
-    } else if (SGS.log) {
-      log('【' + card.name + '】被【无懈可击】抵消，对 ' + target.name + ' 的效果不生效。', 'trick');
+      // ★ 第二轮重新开一份无懈上下文：第一轮已被抵消的目标不能在第二轮
+      //   直接沿用「已抵消」，否则等于白送一次无懈。
+      const ctx = round === 0
+        ? wxCtx : game.createWuXieCtx(card, user, chosen.length);
+      let blocked = singleBlocked;
+      if (round > 0) {
+        blocked = false;
+        if (!SGS.Cards.isDelayed(card.type) && singleMode) {
+          blocked = await game.askWuXie(ctx, target, user);
+        }
+      }
+
+      if (!blocked) {
+        if (card.type === 'wuzhong') {
+          // ③ 无中生有：摸两张牌（走 drawCards 的背面叠放摸牌动画；
+          //    摸牌堆空时 Deck 会自动洗回弃牌堆）
+          const got = await game.drawCards(user, 2);
+          log(user.name + ' 摸了 ' + got.length + ' 张牌。', 'sys');
+
+        } else if (card.type === 'guohe' || card.type === 'shunshou') {
+          // ④⑤ 过河拆桥 / 顺手牵羊：弹目标牌区面板，选中的那张才结算。
+          //    可来自手牌区、装备区四槽或判定区，取牌时已从对应区域移除。
+          const entry = await pickTargetCard(game, user, target, card);
+          if (entry && card.type === 'guohe') {
+            await game.presentCard(entry.card, target, {
+              from: 'hero', dest: 'showcase', note: '过河拆桥弃置'
+            });
+            game.deck.discard(entry.card);
+            log(user.name + ' 弃置了 ' + target.name + ' 的【' +
+              SGS.Zones.zoneText(entry) + '·' + entry.card.name + '】。', 'sys');
+            game.ui.render(game);   // 装备区 / 判定区立即空出来
+          } else if (entry) {
+            await game.presentCard(entry.card, target, {
+              from: 'hero', dest: user.isHuman ? 'hand' : 'ai-hero',
+              // ★ 获得者显式下发：联机层按座位号判「谁能看正面」
+              //   （provide=target / receive=user，其余玩家一律牌背）。
+              toPlayer: user,
+              // ★ 玩家自己获得牌：一律正面插入手牌区（与摸牌同款 FLIP 动画）；
+              //   AI 获得牌仍按来源明暗区分（暗手牌背面朝上，装备/判定区明牌正面）。
+              faceDown: user.isHuman ? false : !entry.faceUp,
+              onArrive: () => {
+                user.hand.push(entry.card);
+                game.ui.render(game);
+              }
+            });
+            if (typeof game.noteHandGained === 'function') {
+              game.noteHandGained(user);
+            }
+            log(user.name + ' 获得 ' + target.name + ' 的【' +
+              SGS.Zones.zoneText(entry) + '·' + entry.card.name + '】，加入手牌。', 'sys');
+          }
+
+          // ★ 拆掉 / 牵走装备区的牌，也算「失去装备区里的牌」：白银狮子回血
+          if (entry && entry.zone === 'equip' && game.onEquipmentLost) {
+            await game.onEquipmentLost(target, entry.card);
+          }
+
+        } else if (card.type === 'wanjian') {
+          // ★ 从使用者下家起逆时针
+          await resolveAOE(game, user,
+            orderAoeTargets(game, user, chosen, false), 'shan', '万箭齐发', ctx);
+
+        } else if (card.type === 'nanman') {
+          await resolveAOE(game, user,
+            orderAoeTargets(game, user, chosen, false), 'sha', '南蛮入侵', ctx);
+
+        } else if (card.type === 'taoyuan') {
+          // ★ 从使用者本人起逆时针
+          await resolveTaoyuan(game, orderAoeTargets(game, user, chosen, true), user, ctx);
+
+        } else if (card.type === 'juedou') {
+          await resolveDuel(game, user, target, ctx);
+
+        } else if (card.type === 'huogong') {
+          await resolveHuogong(game, user, target, card, ctx);
+
+        } else if (card.type === 'chubuyi') {
+          await resolveChubuyi(game, user, target, card, ctx);
+
+        } else if (card.type === 'jiedaosharen') {
+          await resolveBorrow(game, user, target, chosen[1], card, ctx);
+
+        } else if (card.type === 'wugufengdeng') {
+          await resolveWugu(game, user,
+            orderAoeTargets(game, user, chosen, true), card, ctx);
+
+        } else if (card.type === 'tiesuolianhuan') {
+          await resolveTiesuo(game, user, chosen, card, ctx);
+        }
+      } else if (SGS.log) {
+        log('【' + card.name + '】被【无懈可击】抵消，对 ' + target.name +
+          ' 的效果不生效。', 'trick');
+      }
+      if (round + 1 < rounds) {
+        game.ui.render(game);
+        await SGS.sleep(220);
+      }
     }
 
     game.ui.render(game);

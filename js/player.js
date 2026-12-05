@@ -182,6 +182,24 @@
     /** 手牌数小于 X 后触发（【伤逝】：X = 已损失体力值，摸至 X 张） */
     onHandBelowX(player, game) {
       return undefined;
+    },
+    /**
+     * ★ 手牌数**变为 1** 的那一刻（【和衷】）。
+     * 与 onHandEmpty 同一条收口（Player.removeCard → Game 的延后队列），
+     * 只是「恰好剩一张」这个时刻。参数顺序：经 player.hook() 分发，
+     * 第一个参数恒为玩家本人。
+     */
+    onHandOne(player, game) {
+      return undefined;
+    },
+    /**
+     * ★ 这张牌是否「多结算一次」（【和衷】：本回合下一张点数大于 / 小于
+     *   展示牌点数的普通锦囊牌结算两次）。
+     * 由 Tricks.use() 在结算效果之前询问；返回 true 表示多跑一轮效果，
+     * 记账（本回合只剩这一次）由角色自己负责。
+     */
+    extraTrickResolve(player, game, card) {
+      return false;
     }
   };
 
@@ -250,6 +268,14 @@
       this.turnDamageCount = 0;      // 【矢北】本回合受到伤害的次数（所有角色每回合重置）
       this.shibeiHealed = false;     // 【矢北】旧版状态字段，现规则不需要，保留兼容
       this.jianmieUsed = false;      // 【翦灭】出牌阶段限一次
+      // ★【晏如】（费祎）：出牌阶段两个分支各限一次（奇数 / 偶数）
+      this.yanruOddUsed = false;      // 奇数分支（摸三张后弃至少半数）
+      this.yanruEvenUsed = false;     // 偶数分支（弃至少半数后摸三张）
+      // ★【和衷】（费祎）：每回合一次；展示后「点数大于 / 小于」各一次多结算
+      this.hezhongUsed = false;
+      this.hezhongHigh = false;       // 下一张点数更大的锦囊多结算一次
+      this.hezhongLow = false;        // 下一张点数更小的锦囊多结算一次
+      this.hezhongRank = 0;           // 展示牌的点数（A=1 … K=13）
       // ★【苦肉】/【诈降】（黄盖）：出牌阶段限一次 / 本阶段的红杀强化
       this.lijianUsed = false;       // 【离间】出牌阶段限一次
       this.jieyinUsed = false;       // 【结姻】出牌阶段限一次
@@ -467,6 +493,13 @@
       this.turnDamageCount = 0;
       this.shibeiHealed = false;
       this.jianmieUsed = false;
+      // ★【晏如】/【和衷】（费祎）：回合开始重置两个分支的限次与锦囊加成
+      this.yanruOddUsed = false;
+      this.yanruEvenUsed = false;
+      this.hezhongUsed = false;
+      this.hezhongHigh = false;
+      this.hezhongLow = false;
+      this.hezhongRank = 0;
       this.lijianUsed = false;
       this.jieyinUsed = false;
       this.kurouUsed = false;

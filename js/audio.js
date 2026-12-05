@@ -145,7 +145,10 @@
     '观星': 'GuanXing',
     '空城': 'KongCheng',
     '倾国': 'QingGuo',
-    '洛神': 'LuoShen'
+    '洛神': 'LuoShen',
+    // ★ 中才之相·费祎
+    '晏如': 'YanRu',
+    '和衷': 'HeZhong'
   };
 
   let bgm = null;
@@ -434,6 +437,29 @@
   }
 
   /**
+   * ★ 彻底停掉战斗 BGM 并复位（「重开」/「再来一局」时调用）：
+   *   pauseBgm 只是「暂停」，重开回到选将界面时音乐还会继续播；
+   *   这里暂停 + 回到开头 + 清掉播放状态，新局 startBgm 会从头重放。
+   */
+  function stopBgm() {
+    bgmPaused = false;
+    bgmStarted = false;
+    // 自动播放被拦时挂的一次性手势补播也一并取消（否则下次点击会
+    // 把「已经停掉的音乐」重新拉起来）
+    const fn = bgmRetryFn;
+    if (fn) {
+      try {
+        document.removeEventListener('pointerdown', fn, true);
+        document.removeEventListener('keydown', fn, true);
+      } catch (e) { /* 忽略 */ }
+      bgmRetryFn = null;
+    }
+    if (!bgm) return;
+    try { bgm.pause(); } catch (e) { /* 静默 */ }
+    try { bgm.currentTime = 0; } catch (e) { /* 部分环境只读 */ }
+  }
+
+  /**
    * 技能触发：与技能大字同一个入口（ui.skillFX）调用。
    * ★ 同一技能有多段语音时**随机挑一段**：
    *   · 段数由 ensureVoiceSet 在后台探测（开局 prewarm 通常会先探好）；
@@ -628,6 +654,7 @@
     init: init,
     startBgm: startBgm,
     pauseBgm: pauseBgm,
+    stopBgm: stopBgm,
     playSkill: playSkill,
     playDeath: playDeath,
     reset: reset,
