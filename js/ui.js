@@ -337,14 +337,18 @@
       this._dragSuppressUntil = 0;
       // ★ 联机会话（Session 构造时注入）：客机把「手牌顺序」上送权威端
       this.netSession = null;
+      // ★ 游戏内重开：置 true 后旧对局残留的异步流程（render / 日志 / 提示）
+      //   一律丢弃，直到新一局 bindGame() 把它清掉。没有这个开关，旧局
+      //   在主循环退出前最后几次渲染会把选将层下面的战场刷回旧局面。
+      this._paused = false;
     }
 
     init() {
       // 注入全局日志函数，供纯逻辑层调用
       SGS.log = (msg, cls) => this.log(msg, cls);
 
-      $('btn-restart').addEventListener('click', () => location.reload());
-      $('btn-again').addEventListener('click', () => location.reload());
+      $('btn-restart').addEventListener('click', () => this.restartGame());
+      $('btn-again').addEventListener('click', () => this.restartGame());
 
       // 顶栏玩家侧开关（AI 托管 / 技能自动摸牌）
       this.initOptions();
@@ -821,6 +825,9 @@
 
     bindGame(game) {
       this.game = game;
+      // ★ 新一局开始：解除「重开过渡期」的静默，旧局的残留流程从此被
+      //   render 的 game 身份校验挡掉（见 restartGame）。
+      this._paused = false;
       // ★ 每局回到默认值：AI 托管关闭、【伤逝/渐营】自动摸牌勾选。
       //   放在 bindGame（新开一局的唯一入口）里重置，避免上一局的勾选残留。
       if (SGS.Options) {
@@ -831,6 +838,115 @@
       if (ai) ai.checked = false;
       this._optSig = '';
       this.syncOptions(game);
+    }
+
+    /**
+     * ★ 游戏内重开（「再来一局」/ 顶栏「重开」）：**不刷新网页**。
+     *   · 先进静默态（_paused）：旧局主循环退出前还可能有几次异步 render，
+     *     没有这层就会把选将层下面的战场刷回旧局面；
+     *   · 停读秒 / 收红框 / 释放等待中的询问（resolve(null)，调用方当作取消，
+     *     随后各处 `if (game.over) return` 会立刻退出）；
+     *   · 收起所有交互面板，清空展示区 / 手牌 / 日志 / 飞牌 / 结算层；
+     *   · 联机：先退出当前会话（房间 / 1v1 会话），本局不再上送任何帧；
+     *   · 最后回到选将界面，沿用当前模式（与原来「刷新网页」的效果等价）。
+     */
+    restartGame() {
+      // ① 静默：旧局残留流程的 render / log / setHint 全部丢弃
+      this._paused = true;
+      // ② 读秒与红色读秒框先收（必须在 resolve 之前，避免超时回调再走一遍）
+      this.clearAskTimer();
+      this.clearSeatTimer();
+      try { this.paintAskOwner(null); } catch (e) { /* 无角色框 */ }
+      // ③ 释放等待中的询问
+      const pd = this.pending;
+      this.pending = null;
+      if (pd && typeof pd.resolve === 'function') {
+        try { pd.resolve(null); } catch (e) { /* 调用方可能已结束 */ }
+      }
+      // ④ 收起交互面板
+      try {
+        this.clearTargetPickMarks();
+        this.closeTargetPanel();
+        this.closePeekPanel();
+        this.closeGuanyingPanel();
+        this.closeRevealPanel();
+        this.closeWuguPanel();
+        this.closeChainHint();
+      } catch (e) { /* 面板本来就没开 */ }
+      // ⑤ 联机：退出会话（房间 / 单挑）；钩子一并摘掉，避免继续推快照
+      const sess = this.netSession;
+      this.netSession = null;
+      if (sess && typeof sess.close === 'function') {
+        try { sess.close(); } catch (e) { /* 已断开 */ }
+      }
+      this._netHost = false;
+      this._netView = false;
+      this._pickNetInfo = null;
+      this.onRender = null;
+      this.onLog = null;
+      this.onAskOwner = null;
+      // ⑥ 中止旧局（在选将界面点「重开」时没有 game，直接重进选将）
+      const old = this.game;
+      if (old && typeof old.abandon === 'function') old.abandon();
+      // ⑦ 清战场
+      this.clearBattlefield();
+      // ⑧ 回选将：沿用当前模式与启动回调（斗地主会重新问一次叫地主）
+      const onPick = this._pickOnPick;
+      const mode = this._pickMode;
+      if (typeof onPick === 'function') this.showStartScreen(onPick, mode);
+      else this.backToModeScreen();
+    }
+
+    /**
+     * 清空战场里的临时状态与 DOM（游戏内重开 / 离开对局用）。
+     * 只动「与对局实例绑定」的东西：展示区、手牌、日志、操作区、面板、
+     * 在途飞牌、结算层；角色框本身留着，新一局 render 会整块重画。
+     */
+    clearBattlefield() {
+      const setHTML = (id, html) => { const el = $(id); if (el) el.innerHTML = html; };
+      setHTML('table-card', '');
+      setHTML('log', '');
+      setHTML('me-hand', '');
+      setHTML('actions', '');
+      setHTML('skill-actions', '');
+      setHTML('me-judge-marks', '');
+      const box = $('table-card');
+      if (box && box.style) box.style.setProperty('--show-overlap', '0px');
+      // 手牌叠放 / 悬停 / 拖动 / 在途牌
+      const hand = $('me-hand');
+      if (hand && hand.classList) hand.classList.remove('stacked');
+      if (hand && hand.style) hand.style.setProperty('--hand-overlap', '0px');
+      this._handHoverEl = null;
+      this._handDrag = null;
+      this._departing = {};
+      this._arriving = {};
+      this._handFlipGen += 1;
+      // 顶栏提示 / 计数
+      const hint = $('hint');
+      if (hint) hint.textContent = '';
+      this._hintText = '';
+      const round = $('round-info');
+      if (round) round.textContent = '';
+      const deck = $('deck-info');
+      if (deck) deck.textContent = '';
+      // 在途动画（飞牌 / 技能横幅）与读秒胶囊
+      if (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
+        Array.prototype.forEach.call(
+          document.querySelectorAll('.fly-card, .skill-banner, .hero-timer'), (el) => {
+            if (!el) return;
+            if (typeof el.remove === 'function') el.remove();
+            else if (el.parentNode) el.parentNode.removeChild(el);
+          });
+      }
+      // 结算层 / 联机房间 / 斗地主叫地主层
+      ['result-screen', 'room-screen', 'team-pick', 'ddz-call'].forEach((id) => {
+        const el = $(id);
+        if (el && el.classList) el.classList.add('hidden');
+      });
+      if (typeof document !== 'undefined' && document.body && document.body.classList) {
+        document.body.classList.remove('room-picking');
+      }
+      this._optSig = '';
     }
 
     /* ---------------- 顶栏玩家侧开关 ---------------- */
@@ -1380,12 +1496,13 @@
     setPhase() {}
 
     setHint(text) {
+      if (this._paused) return;      // 重开静默期：旧局提示不再覆盖新界面
       this._hintText = text || '';
       this._paintHint();
     }
 
     /**
-     * ★ 重画顶部提示：读秒进行中时在文案后面追加一个「15s」徽标。
+     * ★ 重画顶部提示：读秒进行中时在文案后面追加一个「Ns」徽标。
      *   用 textContent + 独立 span，避免把提示文案当 HTML 解析。
      */
     _paintHint() {
@@ -1421,19 +1538,19 @@
 
     /**
      * 各类交互的秒数：
-     *   · play     出牌阶段 15s（每用一张牌 / 一个技能都会重开一轮）
-     *   · discard  弃牌阶段 12s（要一张张权衡留哪张，8s 太赶）
+     *   · play     出牌阶段 20s（每用一张牌 / 一个技能都会重开一轮）
+     *   · discard  弃牌阶段 15s（要一张张权衡留哪张，8s 太赶）
      *   · pick / trick / choice / optional
-     *              技能发动过程中的选牌 / 二选一 12s
+     *              技能发动过程中的选牌 / 二选一 15s
      *              （三陈弃牌、称象选牌、顺手牵羊选牌、仁心是否发动…）
      *   · 其余（响应闪杀 / 濒死求桃 / 无懈 / 选目标）保持 8s
      */
     askSecondsFor(mode) {
-      if (mode === 'play') return 15;
+      if (mode === 'play') return 20;
       if (mode === 'discard' || mode === 'pick' || mode === 'trick' ||
-          mode === 'choice' || mode === 'optional') return 12;
+          mode === 'choice' || mode === 'optional') return 15;
       // ★【观星】要拖牌排序，给与「选牌」同档的时间
-      if (mode === 'guanying') return 12;
+      if (mode === 'guanying') return 15;
       return 8;
     }
 
@@ -3007,6 +3124,10 @@
 
     render(game) {
       if (!game) return;
+      // ★ 游戏内重开：静默期与「非当前对局」的渲染一律丢弃 ——
+      //   旧局主循环退出前的最后几次异步 render 否则会把新界面刷回旧局面。
+      if (this._paused) return;
+      if (this.game && game !== this.game) return;
       // ★ 联机钩子：主机每次状态渲染都推一次按座位裁剪的权威快照。
       //   客机不设置此钩子，避免「收快照 → render → 再发快照」的循环。
       if (this.onRender) { try { this.onRender(game); } catch (e) {} }
@@ -4157,6 +4278,7 @@
     /* ---------------- 日志 ---------------- */
 
     log(msg, cls) {
+      if (this._paused) return;      // 重开静默期：旧局日志不再写入新记录
       // ★ 技能发动动画：从「XX 发动【技能】」日志里兜底识别，统一播横幅
       try { this.maybeSkillFX(msg, cls); } catch (e) { /* 动画不影响日志 */ }
       const line = document.createElement('div');
@@ -4213,6 +4335,7 @@
 
     /** 根据 pending 状态刷新按钮区 */
     refreshActions() {
+      if (this._paused) return;      // 重开静默期：旧局的按钮刷新不生效
       // ★ 读秒与 pending 对齐：所有 waitXxx 建完 pending 都会走到这里，
       //   因此不需要在每个等待方法里各写一遍 startTimer。
       this._syncAskTimer();
@@ -6645,7 +6768,7 @@
     /* ---------------- 结算 ---------------- */
 
     showGameOver(win, game) {
-      // 结算画面出现后 BGM 停止（再来一局走 reload，会重新启动）
+      // 结算画面出现后 BGM 停止（再来一局走游戏内重开，新局会重新 startBgm）
       try { if (SGS.Audio && SGS.Audio.pauseBgm) SGS.Audio.pauseBgm(); }
       catch (e) { /* 静默 */ }
       const g = game || this.game;

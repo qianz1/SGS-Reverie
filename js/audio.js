@@ -426,7 +426,7 @@
     armBgmRetry();
   }
 
-  /** 结算画面出现时暂停 BGM（「再来一局」走 reload，会重新 startBgm） */
+  /** 结算画面出现时暂停 BGM（「再来一局」走游戏内重开，新局会重新 startBgm） */
   function pauseBgm() {
     bgmPaused = true;
     if (!bgm) return;

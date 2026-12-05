@@ -204,7 +204,7 @@
         tip.textContent = mode === 'seat'
           ? '按房间座位分配：一号位当地主，另两人当农民'
           : mode === 'call'
-            ? '先展示武将 → 依次叫 / 抢地主 → 地主多两张将池 → 三人选将'
+            ? '先展示武将 → 依次叫 / 抢地主（最后回到叫地主者再抢一次）→ 地主多两张将池 → 三人选将'
             : '随机指定一名地主，其余两人为农民';
       }
     },
@@ -968,12 +968,25 @@
     slotByPeer(peerId) {
       return this.slots.find((s) => s && s.peerId === peerId) || null;
     }
+    /**
+     * ★ 座位号 → 槽位。2v2 用 `assign.seatOfSlot`，斗地主用 `ddzSeats()`
+     *   （地主 1 号位、两名农民 2 / 3 号位）。斗地主**没有 assign**，
+     *   只查 assign 会让 `peerBySeat()` 永远返回 null —— init / 快照 /
+     *   结算帧全都发不出去，表现就是「只有房主进了游戏」。
+     */
+    slotOfSeat(seat) {
+      const n = Number(seat);
+      if (this.kind === 'ddz' && typeof this.ddzSeats === 'function') {
+        return this.ddzSeats().indexOf(n);
+      }
+      return this.assign ? this.assign.seatOfSlot.indexOf(n) : -1;
+    }
     slotBySeat(seat) {
-      const slot = this.assign ? this.assign.seatOfSlot.indexOf(Number(seat)) : -1;
+      const slot = this.slotOfSeat(seat);
       return slot >= 0 ? this.slots[slot] : null;
     }
     peerBySeat(seat) {
-      const slot = this.assign ? this.assign.seatOfSlot.indexOf(Number(seat)) : -1;
+      const slot = this.slotOfSeat(seat);
       const s = slot >= 0 ? this.slots[slot] : null;
       return s && !s.host ? s : null;
     }
@@ -1370,6 +1383,10 @@
       this.broadcastRoom();
       this.slots.forEach((s) => {
         if (!s || s.host) return;
+        // ★ 先发「进入选将」再发私人将池：客机要靠这一帧把房间层收起来，
+        //   否则选将面板会被仍显示着的 #room-screen 盖住（看起来停在房间里）。
+        //   random / seat 直接进选将，call 是竞价结束后的第二次切换。
+        this.relayTo(s.peerId, { t: 'ddzstart', kind: 'pick' });
         this.relayTo(s.peerId, this.ddzPickFrame(s.slot));
       });
       RoomUI.showPickBackdrop(this.ui, this.room);
@@ -1432,7 +1449,11 @@
 
     /* ---------------- 斗地主：叫地主 / 抢地主 ---------------- */
 
-    /** 开始竞价：随机一人先叫，其余两人按房间座位顺序决定抢 / 不抢 */
+    /**
+     * 开始竞价：随机一人先叫；有人叫了之后，其余两人按房间座位顺序决定
+     * 「抢 / 不抢」，**最后回到最初叫地主的人再给一次「抢」的机会** ——
+     * 他若抢，最终地主就是他（标准斗地主的「反抢」）。
+     */
     startCallRound() {
       const start = Math.floor(Math.random() * 3) % 3;
       this.call = {
@@ -1490,6 +1511,13 @@
           st.caller = slot;
           st.lastBidder = slot;
           st.state[slot] = '叫地主';
+          // ★ 抢一圈之后回到最初叫地主的人，再给他一次「抢」的机会：
+          //   把 caller 追加到竞价顺序末尾（只追加一次）。
+          //   他若抢 → lastBidder 变成他 → 最终地主就是他。
+          if (!st.reAsked) {
+            st.reAsked = true;
+            st.order.push(slot);
+          }
         } else {
           st.passed[slot] = true;
           st.state[slot] = '不叫';
@@ -1499,7 +1527,10 @@
         st.state[slot] = '抢地主';
       } else {
         st.passed[slot] = true;
-        st.state[slot] = '不抢';
+        // ★ 最初叫地主的人最后「不抢」且没人抢过 → 他依然是地主，
+        //   状态字保持「叫地主」；写成「不抢」会让人误以为他不是地主。
+        st.state[slot] = (slot === st.caller && st.lastBidder === slot)
+          ? '叫地主' : '不抢';
       }
       st.idx++;
       this.broadcastCall();
@@ -1545,7 +1576,10 @@
       } else if (meTurn) {
         tip = st.kind === 'call'
           ? (myNick + '（你）是否叫地主？')
-          : (callerNick + '叫地主，是否抢地主？');
+          // ★ 回到最初叫地主的人「反抢」时，在昵称后标「（你）」，
+          //   否则「xxx叫地主，是否抢地主？」会让人分不清是不是在问自己。
+          : (callerNick + (st.turnSlot === mySlot && mySlot === st.caller ? '（你）' : '') +
+             '叫地主，是否抢地主？');
       } else if (st.kind === 'call') {
         tip = turnNick + ' 正在决定是否叫地主…';
       } else {
@@ -1964,10 +1998,18 @@
             m.kind === 'call' ? '叫地主中' : '正在选将');
           return true;
         // ★ 斗地主：自己的私人将池（地主 6、农民 4；叫地主阶段先锁定不可选）
-        case 'ddzpool':
+        case 'ddzpool': {
           this._ddz = m;
+          // ★ 兜底：ddzstart 丢失 / 乱序时房间层会把选将面板盖住，
+          //   收到将池就再确认一次「房间层已收起」。
+          const roomEl = $('room-screen');
+          if (roomEl && roomEl.classList && !roomEl.classList.contains('hidden')) {
+            RoomUI.showPickBackdrop(this.ui, this.room,
+              m.locked ? '叫地主中' : '正在选将');
+          }
           RoomUI.openDdzPick(m, { onPick: (id) => this.send({ t: 'ddzpick', charId: id }) });
           return true;
+        }
         // ★ 斗地主：竞价进度 / 提示语 / 是否轮到自己
         case 'ddzcall':
           if (this._ddz) {

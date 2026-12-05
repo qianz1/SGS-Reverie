@@ -4020,6 +4020,17 @@
       await SGS.sleep(1000);
     }
 
+    /**
+     * ★ 游戏内重开 / 中途退出：只中止主循环，不做任何结算。
+     *   等待中的询问由 UI 侧释放（ui.restartGame 先 resolve 掉 pending），
+     *   否则主循环会永远挂在那个 await 上。各阶段 / 结算函数里的
+     *   `if (this.over) return` 会保证后续流程立刻退出。
+     */
+    abandon() {
+      this.over = true;
+      this.aborted = true;
+    }
+
     gameOver(winner) {
       this.over = true;
       // 无来源伤害（如【闪电】）致人死亡时，从存活角色里推胜负方
