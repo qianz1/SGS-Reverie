@@ -4740,7 +4740,13 @@
      */
     invokeSkillAction(pd, scene, name) {
       if (!pd || !pd.player) return;
-      if (!SGS.canUseSkillAction(pd.player, name, scene)) return;
+      if (!SGS.canUseSkillAction(pd.player, name, scene)) {
+        // ★ 兜底：面板渲染与点击之间状态变了（联机客机看到的是主机快照，
+        //   极端点下去时主机那边已经用掉）—— 不要静默吞掉，写一行提示，
+        //   免得玩家以为「点了没反应 = 卡住了」。
+        if (SGS.log) SGS.log('【' + name + '】此刻无法发动。', 'warn');
+        return;
+      }
       this.finish({ type: 'skillAction', name: name, scene: scene });
     }
 

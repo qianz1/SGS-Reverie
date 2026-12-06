@@ -352,6 +352,35 @@
 
   /* ---------------- 主机 → 客机：按座位裁剪的权威快照 ---------------- */
   /**
+   * ★ 角色自定义的「每阶段 / 每回合限一次」状态（不是 Game 统一管的那些）。
+   *   客机的技能按钮能不能亮，就靠这些字段：usable() 里读 player.xxxUsed。
+   *   漏同步的症状：「已经发动过一次，客机端按钮还是亮的，点下去没反应」
+   *   （主机 run() 里复核发现次数已用，直接 return false，客机什么都看不到）。
+   *   ★ 新增角色只要用 player.xxxUsed 控制 usable()，就必须登记在这里；
+   *   makeSnapshot / applySnapshot 都走这张表，不要再各写一遍。
+   */
+  const TURN_STATE_FLAGS = [
+    // 费祎【晏如】两个分支各限一次 +【和衷】每回合各一次
+    'yanruOddUsed', 'yanruEvenUsed',
+    'hezhongUsed', 'hezhongHigh', 'hezhongLow',
+    // 貂蝉【离间】/ 黄盖【苦肉】/ 孙尚香【结姻】：出牌阶段限一次
+    'lijianUsed', 'kurouUsed', 'jieyinUsed'
+  ];
+
+  /** 打包上述状态（只发布尔，不发牌面信息） */
+  function turnStateData(p) {
+    const out = {};
+    TURN_STATE_FLAGS.forEach((k) => { out[k] = !!(p && p[k]); });
+    return out;
+  }
+
+  /** 应用回来；老版本 / 缺字段一律按「没用过」处理，与构造函数初值一致 */
+  function applyTurnState(p, d) {
+    const src = d || {};
+    TURN_STATE_FLAGS.forEach((k) => { p[k] = !!src[k]; });
+  }
+
+  /**
    * 只发「客机应该看见的」：自己的手牌全量，对手手牌仅张数。
    * 牌堆顺序（deck.cards）、未亮出的判定牌一律不下发。
    */
@@ -380,6 +409,9 @@
       sanchenNoTarget: !!p.sanchenNoTarget,
       pozhuDisabled: !!p.pozhuDisabled,
       trickUsedThisTurn: !!p.trickUsedThisTurn,
+      // ★ 角色自己的「限一次」状态（晏如 / 离间 / 苦肉 / 结姻…）：客机的
+      //   技能按钮亮不亮全靠它，漏了就会「用过了还亮、点了没反应」。
+      turnState: turnStateData(p),
       // ★ 涅槃等局中获得的技能 / 已用掉的一次性技能：客机按钮与技能栏要同步
       skills: (p.acquiredSkills || []).slice(),
       // ★ 斗地主身份技能（飞扬 / 跋扈 / 共苦）：客机的角色信息浮层也要显示
@@ -474,6 +506,8 @@
       p.sanchenNoTarget = !!d.sanchenNoTarget;
       p.pozhuDisabled = !!d.pozhuDisabled;
       p.trickUsedThisTurn = !!d.trickUsedThisTurn;
+      // ★ 角色自己的「限一次」状态（晏如 / 离间 / 苦肉 / 结姻…）
+      applyTurnState(p, d.turnState);
       // ★ 斗地主身份技能：客机角色信息 / 身份面板据此显示「身份技」
       p.modeSkills = (d.modeSkills || []).slice();
       // 重建本玩家的技能视图：char.skill 不共享，避免污染另一个座位
