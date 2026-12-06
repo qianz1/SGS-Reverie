@@ -18,6 +18,12 @@
  *       **点数大于**这张牌点数的锦囊牌多结算一次，**点数小于**它的锦囊牌也
  *       多结算一次 —— 两个方向各自一次机会，互不占用。
  *     · 点数相同 = 两个方向都不满足，且不消耗任何一次机会（留给之后的锦囊）。
+ *     · ★ 询问时机在**这张牌结算之前**：手牌离手（用牌 / 弃牌 / 交给别人…）
+ *       降到 1 张后立刻问，问完和衷才开始结算这张锦囊 —— 也就是说手里
+ *       两张牌、使用一张锦囊时，若是这张锦囊自己满足「大于 / 小于」，
+ *       它同样吃到多结算一次（Tricks.use 在结算前 await 延后队列）。
+ *     · ★「每回合」按**游戏回合**算，不限制在自己回合：别人的回合里手牌
+ *       变为 1 同样可以发动（Player.resetTurnScoped 每回合对所有人清零）。
  *     · 触发点走 SGS.onHandRemoved（Player.removeCard 统一收口），与
  *       【伤逝】共用同一条「延后结算」队列（见 Game.queueHandBelowX），
  *       避免摸牌动画插进调用方还没走完的流程里。
@@ -215,9 +221,19 @@
       if (player.hezhongUsed) return;
       if (handCount(player) !== 1) return;      // 队列是延后结算的，需要复核
       // 「你可以」：先问真人是否发动。AI / 无界面一律按发动处理。
-      // ★ 界面正忙着别的询问时不抢 pending（与【伤逝】同款容错），
-      //   这一项是纯收益，直接当作发动。
-      if (SGS.isDecider(player) && !(game.ui && game.ui.pending)) {
+      // ★ 界面上正开着别的询问（例如别的技能面板 / 选牌）时**不能抢 pending**：
+      //   抢了会把对方的 Promise 永远悬着，延后队列就此卡住，之后所有
+      //   选牌 / 弃牌都停在「等待中」—— 斗地主【飞扬】踩过这个坑。
+      //   这里改成「等对方问完再问」：界面空闲下来再弹和衷面板。
+      //   （等待期间本方法的 Promise 仍挂在延后队列上，下一处要开面板的
+      //   流程会先 await handBelowXSettled()，不会插队。）
+      if (SGS.isDecider(player)) {
+        for (let i = 0; i < 20 && game.ui && game.ui.pending; i++) {
+          await SGS.sleep(300);
+          if (!player || player.dead || game.over) return;
+        }
+        if (handCount(player) !== 1) return;    // 等面板的这段时间手牌又变了
+        if (game.ui && game.ui.pending) return; // 一直忙着：这一次不发动（绝不静默代替玩家决定）
         const yes = await game.askOptional(player, {
           name: '和衷', context: 'hezhong',
           desc: '【和衷】：你的手牌数为 1，是否展示此牌并摸一张牌？' +

@@ -746,6 +746,9 @@
           typeof this.onEquipmentLost === 'function') {
         await this.onEquipmentLost(player, real);
       }
+      // ★ 牌离手 → 手牌数可能变为 1：【和衷】的询问属于「插入结算」，
+      //   当前效果必须停在这里等它问完并结算完（详见 settleHandBelowX）。
+      await this.settleHandBelowX();
       return entry;
     }
 
@@ -812,21 +815,29 @@
 
     /** 依次结算排队中的「手牌数 < X」复查 */
     async flushHandBelowX() {
-      for (;;) {
-        const q = this._handBelowXPending;
-        if (!q || !q.length) return;
-        const p = q.shift();
-        // deferred：手牌离手后的延后复查。濒死自救期间（hp<=0）不在这里
-        // 弹「是否发动」，否则会和自救面板抢同一个 pending。
-        await this.checkHandBelowX(p, { deferred: true });
-        // ★ 同一条队列里还有「手牌数变为 1」（【和衷】）：每个角色只查一次，
-        //   查完从名单里摘掉（下次再降到 1 才会重新入队）。
-        const one = this._handOnePending;
-        const i = one ? one.indexOf(p) : -1;
-        if (i >= 0) {
-          one.splice(i, 1);
-          await this.checkHandOne(p);
+      // ★ 标记「正在队列内部结算」：钩子（【和衷】展示摸牌、【伤逝】摸牌）
+      //   里会再次触发摸牌 / 弃牌，那些入口会调 settleHandBelowX() ——
+      //   必须让它立刻返回，否则队列会等自己，永远解不开。
+      this._handBelowXBusy = true;
+      try {
+        for (;;) {
+          const q = this._handBelowXPending;
+          if (!q || !q.length) return;
+          const p = q.shift();
+          // deferred：手牌离手后的延后复查。濒死自救期间（hp<=0）不在这里
+          // 弹「是否发动」，否则会和自救面板抢同一个 pending。
+          await this.checkHandBelowX(p, { deferred: true });
+          // ★ 同一条队列里还有「手牌数变为 1」（【和衷】）：每个角色只查一次，
+          //   查完从名单里摘掉（下次再降到 1 才会重新入队）。
+          const one = this._handOnePending;
+          const i = one ? one.indexOf(p) : -1;
+          if (i >= 0) {
+            one.splice(i, 1);
+            await this.checkHandOne(p);
+          }
         }
+      } finally {
+        this._handBelowXBusy = false;
       }
     }
 
@@ -866,6 +877,32 @@
     /** 等排队中的复查全部结算完（收尾 / 自测用） */
     handBelowXSettled() {
       return this._handBelowXFlush || Promise.resolve();
+    }
+
+    /**
+     * ★【和衷】的「插入结算」闸门：把当前这条效果**暂停**在这里，等
+     * 「手牌数变为 1」的询问与结算（展示 + 摸牌 + 多结算记账）全部做完，
+     * 再继续往下跑。
+     *
+     * 为什么必须这样：延后队列是异步的（牌离手的同一个同步栈里不能弹面板），
+     * 如果调用方不等它，效果会继续跑完、甚至整个回合都结束了，而和衷的
+     * 面板还挂着 —— 玩家拖到自己回合才点「发动」，就变成「在自己回合发动
+     * 和衷」（回合开始的限次已经重置），明显不是该技能的结算方式。
+     *
+     * 调用点（都要 await）：
+     *   · Game.discardConsumed —— 任何「牌离手」（出牌 / 打出 / 弃置 / 转化）
+     *   · Game.drawCards —— 摸牌让手牌「涨到 1」（与 noteHandGained 对应）
+     *   · Tricks.use —— 多结算前 + 一整张锦囊结算完之后（拆顺 / 五谷 / 借刀）
+     *   · Game.runTurn —— 每个阶段结束、回合推进之前
+     *   · 斗地主【飞扬】—— 弃掉两张牌之后
+     * ★ 队列自己正在跑（_handBelowXBusy）时直接返回：钩子里再摸牌 / 弃牌
+     *   不能等自己，否则死锁。
+     */
+    async settleHandBelowX() {
+      if (this._handBelowXBusy) return;
+      if (typeof this.handBelowXPending !== 'function' ||
+          !this.handBelowXPending()) return;
+      await this.handBelowXSettled();
     }
 
     /** 是否有排队中的「手牌数 < X」复查（可能正在弹【伤逝】询问） */
@@ -923,6 +960,8 @@
       // ★【和衷】的「0 → 1」也算法：摸牌让手牌数**变成** 1 时同样触发
       //   （与「用牌 / 弃牌降到 1」共用同一条延后队列）。
       this.noteHandGained(p);
+      // ★ 涨到 1 张 → 和衷的询问是插入结算：等它问完、结算完再往下摸 / 用牌。
+      await this.settleHandBelowX();
       return cards;
     }
 
@@ -1074,7 +1113,13 @@
       p.resetTurn();
       // ★【矢北】「每回合第一次回血，此后每次失去体力」：每个回合开始时，
       //   所有角色的受伤计数都清零（不只行动方），对手回合里挨打也要计数。
-      this.players.forEach((q) => { q.turnDamageCount = 0; q.shibeiHealed = false; });
+      // ★同理【和衷】的「每回合各限一次」也不限在自己回合：手牌在别人的
+      //   回合里变为 1 同样能发动，所以两个方向的机会也要对所有人每回合清零。
+      this.players.forEach((q) => {
+        q.turnDamageCount = 0;
+        q.shibeiHealed = false;
+        if (typeof q.resetTurnScoped === 'function') q.resetTurnScoped();
+      });
       if (SGS.log) SGS.log('── 第 ' + this.round + ' 轮 · ' + p.name + ' 的回合 ──', 'turn');
 
       // ★ 翻面（背面朝上）：回合开始的瞬间先翻回正面，然后直接跳过整个回合
@@ -1095,6 +1140,10 @@
         this.ui.setPhase(ph.key);
         this.ui.render(this);
         await this.runPhase(ph.key, p);
+        // ★【和衷】插入结算：阶段结束后先把「手牌数变为 1」的询问 / 结算
+        //   跑完，才进入下一阶段（或推进到下一个回合）—— 否则和衷面板会
+        //   悬到玩家自己的回合才被点，等于在自己回合发动。
+        await this.settleHandBelowX();
         if (this.over) return;          // 有人在阶段中阵亡，立即结束
         // ★ 2v2：行动方在本回合内阵亡（闪电 / 决斗反伤等），
         //   后续阶段不再执行 —— 死人不能继续摸牌出牌。

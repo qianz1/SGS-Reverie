@@ -153,6 +153,16 @@
         if (SGS.log) {
           SGS.log(player.name + ' 发动【飞扬】，弃置 ' + n + ' 张牌。', 'sys');
         }
+        // ★ 弃置后手牌可能正好剩 1 张 →【和衷】/【伤逝】这类「手牌数变化」
+        //   的询问已登记在延后队列里。这里必须先等它问完再继续：否则和衷/
+        //   伤逝的面板会和后面清判定区 / 无懈 / 摸牌的面板抢同一个 pending，
+        //   被覆盖的那条 Promise 永远悬着，延后队列卡死，之后所有选牌 / 弃牌
+        //   都停在「等待中」（地主点了【飞扬】就卡住的根因）。
+        if (typeof game.settleHandBelowX === 'function') {
+          await game.settleHandBelowX();
+        } else if (typeof game.handBelowXSettled === 'function') {
+          await game.handBelowXSettled();
+        }
         // 判定区所有牌一并弃置（闪电也直接进弃牌堆，不再往下家传）
         const judgeCards = (player.delayed || []).slice();
         for (const card of judgeCards) {

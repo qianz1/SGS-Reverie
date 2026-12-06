@@ -156,6 +156,14 @@
    * 取牌动作本身由 SGS.Zones.take() 完成，它会从对应区域真正移除这张牌。
    */
   async function pickTargetCard(game, user, target, card) {
+    // ★ 目标身上已经没有任何牌（典型：【和衷】/ 其它「再结算一次」时，
+    //   第一轮把唯一的牌拆走 / 牵走，第二轮无牌可选）：
+    //   直接返回 null 跳过这一次结算 —— 绝不能再去弹「目标牌区」面板，
+    //   面板里没有任何可点的牌，玩家点不动、也退不出来，就卡死在等待中。
+    if (SGS.Zones && typeof SGS.Zones.list === 'function' &&
+        !SGS.Zones.list(target).length) {
+      return null;
+    }
     let id = null;
     if (game.ui && typeof game.ui.waitTrickCard === 'function') {
       id = await game.ui.waitTrickCard(game, user, target, card);
@@ -791,6 +799,18 @@
     game.ui.render(game);
     await SGS.sleep(220);
 
+    // ★ 这张牌已经离手（discardConsumed / 置入判定区），手牌数可能因此
+    //   变为 1 → 登记在延后队列里的【和衷】会在微任务里弹询问。
+    //   ★★ 必须在这里 await 到队列结算完毕：既保证「和衷的询问在这张牌
+    //   结算之前」，也让这张牌自己吃到刚拿到的「点数大于 / 小于」加成
+    //   （下面 extraTrickResolve 才判定）。顺带避免和衷的询问面板与
+    //   后面的无懈 / 目标面板互相覆盖（那会让延后队列永远悬着）。
+    if (typeof game.settleHandBelowX === 'function') {
+      await game.settleHandBelowX();
+    } else if (typeof game.handBelowXSettled === 'function') {
+      await game.handBelowXSettled();
+    }
+
     // ★「本回合使用的下一张普通锦囊牌多结算一次」（【和衷】）：
     //   判定与记账全在角色钩子里（点数比较 / 每回合一次），这里只拿返回值。
     //   延时锦囊进判定区，不进这里的二次结算。
@@ -845,8 +865,7 @@
             game.ui.render(game);   // 装备区 / 判定区立即空出来
           } else if (entry) {
             await game.presentCard(entry.card, target, {
-              from: 'hero', dest: user.isHuman ? 'hand' : 'ai-hero',
-              // ★ 获得者显式下发：联机层按座位号判「谁能看正面」
+              from: 'hero', dest: user.isHuman ? 'hand' : 'ai-hero',              // ★ 获得者显式下发：联机层按座位号判「谁能看正面」
               //   （provide=target / receive=user，其余玩家一律牌背）。
               toPlayer: user,
               // ★ 玩家自己获得牌：一律正面插入手牌区（与摸牌同款 FLIP 动画）；
@@ -862,6 +881,10 @@
             }
             log(user.name + ' 获得 ' + target.name + ' 的【' +
               SGS.Zones.zoneText(entry) + '·' + entry.card.name + '】，加入手牌。', 'sys');
+          } else {
+            // ★ 目标身上已经没有牌可选（多结算 / 拆顺队友判定区为空等）：
+            //   这一次计结算直接跳过，不弹面板、不空等。
+            log('【' + card.name + '】没有可选的牌，本次结算跳过。', 'warn');
           }
 
           // ★ 拆掉 / 牵走装备区的牌，也算「失去装备区里的牌」：白银狮子回血
@@ -913,6 +936,12 @@
 
     game.ui.render(game);
     await SGS.sleep(240);
+    // ★ 整张锦囊结算完再放行「手牌数变为 1」的复查：拆顺 / 五谷 / 借刀
+    //   这类效果是直接取牌 / 给牌（不走 discardConsumed），目标手牌可能
+    //   刚好剩 1 张 —— 和衷同样要插入到这一步之后再往下跑。
+    if (typeof game.settleHandBelowX === 'function') {
+      await game.settleHandBelowX();
+    }
     // 展示区保留到回合结束，由 Game.runTurn 统一清空
     return true;
   }

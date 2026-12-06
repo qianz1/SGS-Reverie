@@ -974,8 +974,44 @@
       // （联机 onAsk 会在调用后立刻读 ui.pending，延迟一拍就会当成放弃）。
       if (game && typeof game.handBelowXPending === 'function' && game.handBelowXPending()) {
         try {
-          return Promise.resolve(game.handBelowXSettled()).then(
+          const wait = Promise.resolve(game.handBelowXSettled()).then(
             () => undefined, () => undefined);
+          // ★ 兜底：延后队列迟迟不结束（典型是它自己的询问面板被更晚的面板
+          //   顶掉，那条 Promise 永远悬着）。宁可放弃这一次复查，也绝不能让
+          //   之后所有选牌 / 弃牌 / 出牌都排在它后面 —— 「整局停在等待中」
+          //   就是这么来的（斗地主【飞扬】踩过）。
+          //   ★ 只在「界面上一个面板都没有」时才算卡死：有面板在等你操作说明
+          //   队列是在正常等玩家回答（读秒到点会自行结算），不能抢它的面板。
+          const guard = new Promise((resolve) => {
+            let done = false;
+            let timer = null;
+            let idle = 0;
+            const finish = () => {
+              if (done) return;
+              done = true;
+              if (timer && typeof clearTimeout === 'function') {
+                try { clearTimeout(timer); } catch (e) { /* 忽略 */ }
+              }
+              resolve();
+            };
+            const tick = () => {
+              if (done) return;
+              if (!game._handBelowXFlush) { finish(); return; }
+              if (this.pending) { idle = 0; }        // 有面板：正常等待
+              else idle++;
+              if (idle >= 4) {                       // 连续 ~2.4s 全空 → 判卡死
+                game._handBelowXFlush = null;
+                if (SGS.log) SGS.log('（手牌数复查超时，已放弃本次复查）', 'warn');
+                finish();
+                return;
+              }
+              if (typeof setTimeout === 'function') timer = setTimeout(tick, 600);
+              else finish();
+            };
+            if (typeof setTimeout === 'function') timer = setTimeout(tick, 600);
+            wait.then(finish, finish);
+          });
+          return guard.then(() => undefined);
         } catch (e) { /* 忽略 */ }
       }
       return null;
@@ -6606,6 +6642,21 @@
       const excludeDelayed = !!opts.excludeDelayed;
       const need = Math.max(1, opts.need || 1);
       const multi = need > 1;
+      // ★ 防御：目标区域里根本没有可选牌时不再等玩家点牌 —— 面板里一个
+      //   可点的格子都没有，确认按钮也永远点不亮，玩家只能卡在「等待中」。
+      //   典型场景：【和衷】多结算时第二次【过河拆桥】/【顺手牵羊】，
+      //   第一轮已经把目标唯一的牌拆走 / 牵走，第二轮无牌可选。
+      const zoneList = (SGS.Zones && typeof SGS.Zones.list === 'function')
+        ? SGS.Zones.list(target) : [];
+      let pool = opts.handOnly
+        ? zoneList.filter((e) => e.zone === 'hand') : zoneList;
+      if (excludeDelayed) pool = pool.filter((e) => e.zone !== 'delayed');
+      if (opts.onlySuit) pool = pool.filter((e) => e.card && e.card.suit === opts.onlySuit);
+      if (opts.horseOnly) {
+        pool = pool.filter((e) => e.zone === 'equip' &&
+          (e.zoneKey === 'horsePlus' || e.zoneKey === 'horseMinus'));
+      }
+      if (!pool.length) return Promise.resolve(multi ? [] : null);
       return new Promise((resolve) => {
         this.pending = {
           mode: 'trick', player: user, target, trickCard, game, resolve,

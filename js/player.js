@@ -272,6 +272,9 @@
       this.yanruOddUsed = false;      // 奇数分支（摸三张后弃至少半数）
       this.yanruEvenUsed = false;     // 偶数分支（弃至少半数后摸三张）
       // ★【和衷】（费祎）：每回合一次；展示后「点数大于 / 小于」各一次多结算
+      //   ★ 「每回合」指**游戏的一轮回合**（别人的回合里手牌变为 1 同样触发），
+      //   所以这些字段由 Game.runTurn 在每个回合开始时对**所有角色**复位
+      //   （resetTurnScoped），而不是只在费祎自己的回合开始才清。
       this.hezhongUsed = false;
       this.hezhongHigh = false;       // 下一张点数更大的锦囊多结算一次
       this.hezhongLow = false;        // 下一张点数更小的锦囊多结算一次
@@ -480,6 +483,22 @@
       return this.hp <= 0;
     }
 
+    /**
+     * ★「按**游戏回合**计」的状态复位：每个回合开始（不论是谁的回合）
+     * 对场上所有角色各跑一次。
+     *   · 【和衷】「每回合各限一次」不限制在自己回合 —— 别人的回合里手牌
+     *     变为 1 同样可以发动，所以限次要按「一个回合」清零，而不是按
+     *     「费祎自己的回合」。
+     *   · 展示后给的两个方向（点数大于 / 小于）也是「本回合下次使用」，
+     *     回合结束自然失效，resetTurn 里同样走这里。
+     */
+    resetTurnScoped() {
+      this.hezhongUsed = false;
+      this.hezhongHigh = false;
+      this.hezhongLow = false;
+      this.hezhongRank = 0;
+    }
+
     /** 回合开始时重置 per-turn 状态（含【酒】的限用与伤害加成） */
     resetTurn() {
       this.shaUsed = 0;
@@ -493,13 +512,11 @@
       this.turnDamageCount = 0;
       this.shibeiHealed = false;
       this.jianmieUsed = false;
-      // ★【晏如】/【和衷】（费祎）：回合开始重置两个分支的限次与锦囊加成
+      // ★【晏如】/【和衷】（费祎）：两个分支的限次 + 每回合的锦囊加成
       this.yanruOddUsed = false;
       this.yanruEvenUsed = false;
-      this.hezhongUsed = false;
-      this.hezhongHigh = false;
-      this.hezhongLow = false;
-      this.hezhongRank = 0;
+      // 【和衷】的 per-game-turn 状态统一走 resetTurnScoped（所有人每回合都清）
+      if (typeof this.resetTurnScoped === 'function') this.resetTurnScoped();
       this.lijianUsed = false;
       this.jieyinUsed = false;
       this.kurouUsed = false;
