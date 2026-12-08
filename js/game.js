@@ -2473,6 +2473,12 @@
           pool = pool.filter((e) => e.zone === 'equip' &&
             (e.zoneKey === 'horsePlus' || e.zoneKey === 'horseMinus'));
         }
+        // ★【利驭】：吕布有队友时优先拿非装备牌 —— 拿装备会换来「被拿牌的一方
+        //   指定吕布那边的人挨【决斗】」。与 ui.trickZoneFilter 共用同一口径。
+        if (opts.type === 'liyu' && !SGS.isDecider(user) && this.ai &&
+            typeof this.ai.liyuPreferPool === 'function') {
+          pool = this.ai.liyuPreferPool(this, user, pool);
+        }
         return pool;
       };
       const entries = [];

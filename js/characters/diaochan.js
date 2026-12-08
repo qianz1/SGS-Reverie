@@ -10,6 +10,8 @@
  *       男性角色 A / B → A 视为对 B 使用一张【决斗】（Tricks.use，
  *       可被【无懈可击】抵消；若其中一方是吕布，【无双】照常生效）。
  *     · 场上不足两名男性角色时按钮为灰（1v1 单挑里永远不满足）。
+ *     · ★ AI 人选（`aiPair`）：两名男性敌人互殴；或「男性队友 + 仅一名男性敌人」
+ *       且（队友手里有【杀】或敌方没有手牌）→ 队友视为对敌方使用【决斗】。
  *   闭月（结束阶段，可以）
  *     · onEnd()：摸一张牌；若此时没有手牌则改为摸两张。
  *       默认自动（顶栏可取消勾选改为询问），与【伤逝】/【渐营】同一套开关。
@@ -64,6 +66,44 @@
     if (!id) return null;
     const hit = pool.find((e) => String(e.id) === String(id));
     return hit ? hit.card : null;
+  }
+
+  /** 这名角色手里有没有能当【杀】打出的牌（【决斗】的响应素材） */
+  function hasShaCard(player) {
+    const hand = (player && player.hand) || [];
+    return hand.some((c) => c && (
+      (SGS.Cards && typeof SGS.Cards.isSha === 'function' && SGS.Cards.isSha(c.type)) ||
+      (typeof player.canUseAsSha === 'function' && player.canUseAsSha(c))));
+  }
+
+  /**
+   * ★ AI 的【离间】人选（`aiChoice` 与 `run()` 共用同一口径）：
+   *   ① 有两名及以上男性敌人 → 敌人互殴（血多的打血最少的）；
+   *   ② 只有**一名男性敌人**、且场上有**男性队友** → 若队友手里有【杀】
+   *      或敌方**没有手牌** → 队友视为对敌方使用【决斗】：
+   *      · 敌方没手牌 → 出不了【杀】，必吃 1 点伤害；
+   *      · 队友有【杀】 → 自己那边不会先吃亏。
+   *   ③ 其余情况不发动：让队友去和能出【杀】的敌人决斗，等于白弃一张牌。
+   * @returns {Array|null} [发起者, 【决斗】目标]
+   */
+  function aiPair(game, player) {
+    const males = aliveMales(game);
+    if (males.length < 2) return null;
+    const isAlly = (p) => !!(p && p !== player && typeof game.isTeammate === 'function' &&
+      game.isTeammate(player, p));
+    const foes = males.filter((p) => p !== player && !isAlly(p));
+    if (foes.length >= 2) {
+      const attacker = foes.slice().sort((a, b) => (b.hp || 0) - (a.hp || 0))[0];
+      const defender = foes.filter((p) => p !== attacker)
+        .sort((a, b) => (a.hp || 0) - (b.hp || 0))[0];
+      return (attacker && defender) ? [attacker, defender] : null;
+    }
+    const mate = males.find((p) => isAlly(p));
+    const enemy = foes[0];
+    if (!mate || !enemy) return null;
+    const enemyEmpty = ((enemy.hand || []).length === 0);
+    if (!enemyEmpty && !hasShaCard(mate)) return null;
+    return [mate, enemy];
   }
 
   /** —— 角色数据 —— */
@@ -133,15 +173,9 @@
         aiChoice(game, player, scene) {
           if (!game || !player ||
               !SGS.canUseSkillAction(player, '离间', scene)) return null;
-          const males = aliveMales(game);
-          if (males.length < 2) return null;
-          // 只挑「两名敌人」互殴：让队友去和敌人决斗未必划算
-          if (typeof game.isTeammate === 'function') {
-            const foes = males.filter((p) => !game.isTeammate(player, p));
-            if (foes.length >= 2) return '离间';
-            return null;
-          }
-          return '离间';
+          // ★ 人选口径见 aiPair()：两名敌人互殴，或「男性队友 + 唯一男性敌人」
+          //   且（队友有【杀】或敌方没手牌）时让队友去打敌方。
+          return aiPair(game, player) ? '离间' : null;
         },
         async run(game, player) {
           const males = aliveMales(game);
@@ -176,21 +210,9 @@
               '第二个是【决斗】的目标，选完点【确认】。',
               { pickSpec: { kind: 'male' } });
           } else if (!SGS.isDecider(player)) {
-            // AI：两名敌人互殴；只有一个敌人时让敌人去打「血最少的另一个男性」
-            let pool = males;
-            if (typeof game.isTeammate === 'function') {
-              const foes = males.filter((p) => !game.isTeammate(player, p));
-              if (foes.length >= 2) pool = foes;
-            }
-            const first = pool.slice().sort((a, b) => (b.hp || 0) - (a.hp || 0))[0];
-            const rest = males.filter((p) => p !== first);
-            let pool2 = rest;
-            if (typeof game.isTeammate === 'function') {
-              const foes = rest.filter((p) => !game.isTeammate(player, p));
-              if (foes.length) pool2 = foes;
-            }
-            const second = pool2.slice().sort((a, b) => (a.hp || 0) - (b.hp || 0))[0];
-            if (first && second) picks = [first, second];
+            // AI：与 aiChoice 同一口径（见 aiPair）——敌人互殴，或队友打唯一
+            // 的男性敌人（队友有【杀】或敌方无手牌时才值得）。
+            picks = aiPair(game, player);
             await SGS.sleep(80);
           }
           if (!picks || picks.length < 2 || picks[0] === picks[1]) {

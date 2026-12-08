@@ -104,6 +104,49 @@
     }
 
     /**
+     * ★ 处于连环状态的「友方」人数（**包含自己**）。
+     *   用途：【闪电】的判定伤害是**雷电**属性，会沿铁索传给所有被连的角色 ——
+     *   己方被连了两人及以上时用闪电，等于给自己埋一颗传导雷。
+     *   非组队模式（1v1）里「友方」只有自己，返回 0/1。
+     */
+    chainedAllyCount(player) {
+      if (!player) return 0;
+      let n = player.chained ? 1 : 0;
+      this.alliesOf(player).forEach((m) => { if (m && m.chained) n++; });
+      return n;
+    }
+
+    /**
+     * ★【闪电】此刻是不是「自伤牌」：敌方有改判角色（【鬼才】能把判定改成
+     *   ♠2~9 劈自己），或己方已被连了两人及以上（雷电伤害会顺着铁索传开）。
+     */
+    lightningIsTrap(player) {
+      return this.hasEnemyJudgeHack(player) || this.chainedAllyCount(player) >= 2;
+    }
+
+    /** 这名角色有没有存活的队友（2v2 / 斗地主的农民；1v1 与地主恒 false） */
+    hasAliveTeammate(player) {
+      return this.alliesOf(player).length > 0;
+    }
+
+    /**
+     * ★【利驭】选牌口径（`game.pickDisposables({type:'liyu'})` 与
+     *   `ui.trickZoneFilter` 共用）：吕布拿到**装备牌**时会触发「被拿牌的角色
+     *   指定另一名角色，吕布视为对其使用【决斗】」—— 而对方一定会指「吕布那边
+     *   的人」（见 `lvbu.pickDuelVictim`），等于替对手打自己的队友。
+     *   所以**吕布有存活队友**、且目标区域里有**非装备牌**可选时，优先拿非装备牌
+     *   （手牌 / 判定区）；没有非装备牌、或吕布孤军（1v1 / 斗地主地主）时照常可选。
+     * @returns {Array} 收窄后的候选（顺序不变）
+     */
+    liyuPreferPool(game, user, entries) {
+      const list = (entries || []).slice();
+      if (!list.length) return list;
+      if (!this.hasAliveTeammate(user)) return list;    // 孤军 → 装备照拿
+      const nonEquip = list.filter((e) => !(e.card && e.card.category === 'equip'));
+      return nonEquip.length ? nonEquip : list;
+    }
+
+    /**
      * ★ 这名角色有没有改判能力（司马懿【鬼才】等）。
      *   规则层统一走 SGS.Judge.canModifyJudge()，AI 只认这一个口径。
      */
@@ -154,10 +197,13 @@
       //      限一次 / 限定技用完后 canUseSkillAction 会变 false，循环自然结束。
       //    ★ aiAfterEquip：**等装备牌用完之后**才发动的主动技（【结姻】）——
       //      先把手里的装备穿起来，再把装备区里用不上的那件送给队友。
+      //    ★ aiAfterCards：**牌用到无可用时**才发动的主动技（【晏如】）——
+      //      留到第 11 步；发动完再回头打一轮牌，然后接着问第二次。
       let deferredAction = null;
       for (let step = 0; step < 4; step++) {
         const action = SGS.availableSkillActions(player, 'play').find((a) => {
           if (a.aiAfterEquip) return false;      // 留到第 2.5 步
+          if (a.aiAfterCards) return false;      // 留到第 11 步
           const name = typeof a.aiChoice === 'function'
             ? a.aiChoice(g, player, 'play') : a.name;
           return name === a.name;
@@ -172,6 +218,47 @@
         if (!SGS.canUseSkillAction(player, action.name, 'play')) break;
         await SGS.sleep(200);
       }
+
+      // 1)~9) 用牌：吃桃 → 装备 → 锦囊 → 转化 → 出杀。
+      //       ★ 抽成 useCards()，让 aiAfterCards 类技能（【晏如】）能
+      //       「牌用到无可用 → 发动技能 → 再打一轮牌」，见第 11 步。
+      await this.useCards(player);
+
+      // 10) 末尾一次性主动技（【涅槃】）：牌都打完了再弃光重来，
+      //     否则刚摸到的三张会跟着被弃掉。
+      if (deferredAction && !g.over && !player.dead &&
+          SGS.canUseSkillAction(player, deferredAction, 'play')) {
+        await g.useSkillAction(player, deferredAction, 'play');
+      }
+
+      // 11) aiAfterCards：**牌用到无可用时才发动**的主动技（【晏如】）。
+      //     发动后（摸牌 / 弃牌改变了手牌）回到第 1~9 步再打一轮牌，然后
+      //     再问一次 —— 费祎「奇偶各一次」因此会分成两次、隔着用牌发动：
+      //     先用牌用到无可用 → 晏如一次 → 再用牌用到无可用 → 晏如第二次。
+      for (let round = 0; round < 3; round++) {
+        if (g.over || player.dead) return;
+        const action = SGS.availableSkillActions(player, 'play').find((a) => {
+          if (!a.aiAfterCards) return false;
+          const name = typeof a.aiChoice === 'function'
+            ? a.aiChoice(g, player, 'play') : a.name;
+          return name === a.name;
+        });
+        if (!action) break;
+        const done = await g.useSkillAction(player, action.name, 'play');
+        if (g.over || done === false) break;
+        await SGS.sleep(200);
+        await this.useCards(player);
+      }
+    }
+
+    /**
+     * 出牌阶段的「用牌」部分（原第 1~9 步）：吃桃 / 装备（含 2.5 步的
+     * aiAfterEquip 主动技）/ 锦囊 / 各种转化 / 出杀。
+     * ★ 抽成独立方法是为了让 aiAfterCards 类技能（【晏如】）能反复调用它：
+     *   牌用到无可用 → 发动技能 → 再打一轮牌 → 再问一次。
+     */
+    async useCards(player) {
+      const g = this.game;
 
       // 1) 受伤就吃桃（满血不吃）；★【龙魂】没有真【桃】时可用 ♥ 当【桃】
       let guard = 0;
@@ -386,13 +473,6 @@
           }
         }
       }
-
-      // 10) 末尾一次性主动技（【涅槃】）：牌都打完了再弃光重来，
-      //     否则刚摸到的三张会跟着被弃掉。
-      if (deferredAction && !g.over && !player.dead &&
-          SGS.canUseSkillAction(player, deferredAction, 'play')) {
-        await g.useSkillAction(player, deferredAction, 'play');
-      }
     }
 
     /**
@@ -430,12 +510,14 @@
 
     /** 选一张此刻确实可用的锦囊（已过目标 / 距离校验） */
     pickTrick(game, player) {
+      // ★ 数值越大越晚用。【借刀杀人】/【铁索连环】价值最低 —— 收益依赖
+      //   别人的手牌 / 站位，AI 一律放到所有锦囊的最后才考虑。
       const priority = {
         wuzhong: 0, wugufengdeng: 0.5, huogong: 0.6,
-        jiedaosharen: 0.7, tiesuolianhuan: 0.8,
         lebusishu: 0.9, bingliangcunduan: 0.95, shandian: 1,
         taoyuan: 1, shunshou: 2, guohe: 3,
-        juedou: 4, wanjian: 5, nanman: 6
+        juedou: 4, wanjian: 5, nanman: 6,
+        jiedaosharen: 8, tiesuolianhuan: 8.5
       };
       const team = !!(game && game.teamMode);
       const list = player.hand
@@ -448,7 +530,9 @@
         .filter((c) => !team || this.trickWorthForTeam(game, player, c))
         // ★ 敌方有司马懿（【鬼才】可改判）时绝不使用【闪电】：
         //   判定牌能被改成 ♠2~9，电死的是自己。
-        .filter((c) => !(c.type === 'shandian' && this.hasEnemyJudgeHack(player)))
+        // ★ 己方（含自己）已被连了两人及以上时也不用：闪电判定造成的是
+        //   **雷电**伤害，会沿铁索把伤害传导给所有被连的友方。
+        .filter((c) => !(c.type === 'shandian' && this.lightningIsTrap(player)))
         // ★ 神赵云【龙魂】：♥ 牌少于三张时锁在手里当【桃】，不当锦囊用掉
         .filter((c) => !this.heartBlocked(player, c))
         // ★ 拆顺类：目标身上没有「该拆的牌」时不用（1v1 同样适用）——
@@ -858,8 +942,11 @@
       const rank = {
         wuzhong: 0, shunshou: 0, guohe: 0, juedou: 0,
         wanjian: 0, nanman: 0, taoyuan: 0, tao: 0, jiu: 0,
-        huogong: 0, jiedaosharen: 0,
-        wugufengdeng: 0, tiesuolianhuan: 0,
+        huogong: 0,
+        wugufengdeng: 0,
+        // ★【借刀杀人】/【铁索连环】AI 价值最低（出牌阶段也是最后才用），
+        //   弃牌时比【杀】还先扔。
+        jiedaosharen: 2.2, tiesuolianhuan: 2.2,
         // 重复摸到的装备牌（同槽已装）价值低，排在闪之前先弃
         zhugeliannu: 1.5, jueying: 1.5, chitu: 1.5, renwangdun: 1.5,
         zixing: 1.5, dilu: 1.5, zhuahuangfeidian: 1.5, dayuan: 1.5,
@@ -871,7 +958,9 @@
       // ★ 敌方有司马懿（【鬼才】可改判）时，手里的【闪电】就是「自伤牌」：
       //   迟早会落到自己判定区，判定牌还能被对手改成 ♠2~9 劈自己 3 点。
       //   这种局里它比【闪】还没用，弃牌阶段第一个扔。
-      const lightningTrap = this.hasEnemyJudgeHack(player);
+      // ★ 同理：己方（含自己）被连了两人及以上时，闪电的雷电伤害会顺着
+      //   铁索传导给友方 → 同样优先弃置。
+      const lightningTrap = this.lightningIsTrap(player);
       const rankOf = (c) => (lightningTrap && c && c.type === 'shandian')
         ? 9 : (rank[c && c.type] ?? 1);
       // ★【藏拙】：本回合未用锦囊时锦囊牌不计入手牌上限，AI 弃牌应优先

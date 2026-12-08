@@ -24,6 +24,11 @@
  *         - 拿到的不是装备牌 → 该角色摸一张牌；
  *         - 拿到的是装备牌   → 该角色指定另一名角色（不含自己与吕布），
  *           吕布视为对其使用一张【决斗】（走 Tricks.use，可被【无懈可击】抵消）。
+ *           ★ AI（以及真人点「随机指定」时的兜底）优先指定**吕布那边的人** ——
+ *             对手的队友就是「敌方其他角色」，等于让吕布去打自己人。
+ *           ★ 配套：AI 吕布**有存活队友**时优先拿**非装备牌**（`ai.liyuPreferPool`），
+ *             有手牌 / 判定区的牌可选就不去拿装备，避免白送对手一次「打吕布队友」
+ *             的机会；只有装备可选、或吕布孤军（1v1 / 斗地主地主）时照拿。
  *       1v1 里没有「另一名角色」可选，因此只为「拿牌 + 对方摸一张」。
  *
  * 立绘按规则应为 assets/characters/QUN-LvBu.webp；素材缺失时 UI 现有的
@@ -233,8 +238,10 @@
   /**
    * 【利驭】的「另一名角色」：由被伤害的角色自己指定。
    *  · 不能是自己，也不能是吕布（否则就成了吕布与自己【决斗】）
-   *  · 真人 → 点高亮的角色卡；AI → 优先挑「吕布的敌人」（也就是自己的队友），
-   *    其次挑血少的，尽量别让吕布去打好打的人
+   *  · 真人 → 点高亮的角色卡；AI（以及真人点「随机指定」时的兜底）→
+   *    **优先指定「吕布那边的人」**：对被指定方来说那才是敌方 ——
+   *    等于让吕布去和自己的队友【决斗】，我方不吃亏；没有这种人（1v1 / 斗地主
+   *    吕布单阵营）时退化成「血最少的那个」。
    */
   async function pickDuelVictim(game, player, target) {
     const cands = (game.players || []).filter((p) =>
@@ -243,10 +250,11 @@
     const probe = makeDuel();
     probe.name = '决斗（由 ' + target.name + ' 指定）';
     const fallback = () => {
-      // AI / 玩家点「随机指定」时的兜底：吕布的敌人（= 自己的队友）优先，其次血最少
+      // ★ 站位口径：以**选择方**（被拿走牌的角色）的阵营判断谁是「敌方」——
+      //   吕布的队友就是选择方的敌方，优先让他们挨这一张【决斗】。
       let pool = cands;
       if (typeof game.isTeammate === 'function') {
-        const foes = cands.filter((p) => !game.isTeammate(player, p));
+        const foes = cands.filter((p) => !game.isTeammate(target, p));
         if (foes.length) pool = foes;
       }
       pool = pool.slice().sort((a, b) => (a.hp || 0) - (b.hp || 0));

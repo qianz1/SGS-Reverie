@@ -6786,7 +6786,14 @@
       const g = game || this.game;
       const ally = !!(g && g.teamMode && typeof g.isTeammate === 'function' &&
         g.isTeammate(user, target));
-      return list.filter((e) => (ally ? e.zone === 'delayed' : e.zone !== 'delayed'));
+      const out = list.filter((e) => (ally ? e.zone === 'delayed' : e.zone !== 'delayed'));
+      // ★【利驭】：吕布有存活队友时优先拿非装备牌 —— 拿装备会触发「对手指定
+      //   吕布那边的人挨【决斗】」（lvbu.pickDuelVictim），等于替对手打队友。
+      //   与 game.pickDisposables 共用 ai.liyuPreferPool 这一份口径。
+      if (t === 'liyu' && g && g.ai && typeof g.ai.liyuPreferPool === 'function') {
+        return g.ai.liyuPreferPool(g, user, out);
+      }
+      return out;
     }
 
     /**
