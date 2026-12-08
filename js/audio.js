@@ -155,6 +155,54 @@
   let bgmStarted = false;
   let bgmPaused = false;
   let bgmRetryFn = null;          // 自动播放被拦时的一次性手势补播
+
+  /**
+   * ★ 战斗 BGM 的用户音量档位（0~100，**相对 BGM_VOLUME 基准**，默认 100）。
+   *   顶栏滑块的语义就是它：拖到 60% = 0.34 × 60% ≈ 0.204。
+   *   只作用于背景音乐，语音 / 牌音 / 特效各用各的常量，互不影响。
+   *   纯本地表现层设置（联机两端各调各的），存 localStorage 跨局保留。
+   */
+  const BGM_SCALE_KEY = 'sgs_bgm_scale';
+  let bgmScale = null;            // 懒读：第一次用到时再从 localStorage 取
+
+  /** 读音量档位（0~100）；localStorage 不可用 / 值非法时回落到 100 */
+  function readBgmScale() {
+    if (bgmScale != null) return bgmScale;
+    bgmScale = 100;
+    try {
+      if (typeof localStorage !== 'undefined' && localStorage) {
+        const raw = parseInt(localStorage.getItem(BGM_SCALE_KEY), 10);
+        if (!isNaN(raw)) bgmScale = Math.max(0, Math.min(100, raw));
+      }
+    } catch (e) { /* 隐私模式 / file:// 受限：用默认值 */ }
+    return bgmScale;
+  }
+
+  /** 当前实际音量（0~1）：基准 × 档位，夹在合法区间内 */
+  function bgmVolumeNow() {
+    const v = BGM_VOLUME * (readBgmScale() / 100);
+    return Math.max(0, Math.min(1, v));
+  }
+
+  /**
+   * 设置 BGM 音量档位（0~100，归一化后返回实际生效值）。
+   * 正在播放时**立即**改 audio.volume，不用等下一局。
+   */
+  function setBgmScale(pct) {
+    let v = Number(pct);
+    if (!isFinite(v)) v = 100;
+    v = Math.max(0, Math.min(100, Math.round(v)));
+    bgmScale = v;
+    try {
+      if (typeof localStorage !== 'undefined' && localStorage) {
+        localStorage.setItem(BGM_SCALE_KEY, String(v));
+      }
+    } catch (e) { /* 存不了就只在本次会话有效 */ }
+    if (bgm) {
+      try { bgm.volume = bgmVolumeNow(); } catch (e) { /* 只读环境 */ }
+    }
+    return v;
+  }
   const failed = new Set();       // 探测/播放失败过的 url，不再反复请求
   const dead = new Set();         // 本局已播过阵亡语音的角色，避免重复
   /** 技能语音段数缓存：`<立绘前缀>_<技能拼音>` → { count, done } */
@@ -373,7 +421,7 @@
   /** 尽早建立 BGM 实例（preload），但不播放；无 Audio 环境安全 no-op */
   function init() {
     if (bgm || failed.has(BGM_URL)) return;
-    bgm = make(BGM_URL, BGM_VOLUME, true);
+    bgm = make(BGM_URL, bgmVolumeNow(), true);
   }
 
   /**
@@ -421,6 +469,8 @@
     }
     init();
     if (!bgm) return;
+    // 每次开局都按当前档位对齐（上一局中途调过音量也能生效）
+    try { bgm.volume = bgmVolumeNow(); } catch (e) { /* 只读环境 */ }
     bgmPaused = false;
     if (bgmStarted && !bgm.paused) return;   // 已经在播，不重复 play
     bgmStarted = true;
@@ -655,6 +705,10 @@
     startBgm: startBgm,
     pauseBgm: pauseBgm,
     stopBgm: stopBgm,
+    // ★ 顶栏滑块：BGM 音量档位（0~100，相对 BGM_VOLUME 基准）
+    getBgmScale: readBgmScale,
+    setBgmScale: setBgmScale,
+    bgmVolume: bgmVolumeNow,
     playSkill: playSkill,
     playDeath: playDeath,
     reset: reset,

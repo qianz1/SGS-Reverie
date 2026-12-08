@@ -687,6 +687,10 @@
 
     async presentCard(card, fromPlayer, opts) {
       opts = opts || {};
+      // ★ 旧局已被中止（重开 / 离开对局）：这条异步链是上一局残留的，
+      //   绝不能再往界面里放牌。典型症状：【晏如】停在弃牌面板上点「重开」，
+      //   旧流程 resolve(null) 后继续飞牌，新局一开局先播上一局的弃牌动画。
+      if (this.aborted) return;
       // ★ 若这张实体牌此刻装备在身上（技能把装备区的「牌」当素材使用/打出），
       //   飞牌起点自动改成对应装备槽，而不是错误地从手牌区出发。
       //   只在调用方没有显式指定 from 时补，过河拆桥 / 替换旧装备等不受影响。
@@ -734,6 +738,8 @@
      */
     async discardConsumed(player, card) {
       if (!player || !card) return null;
+      // ★ 旧局已中止：不再改牌堆 / 不再弹「手牌数变为 1」的询问（重开后残留流程）
+      if (this.aborted) return null;
       const entry = (SGS.Zones && SGS.Zones.findConversionCard)
         ? SGS.Zones.findConversionCard(player, card.id) : null;
       if (!entry) return null;
@@ -761,6 +767,8 @@
     async presentCards(cards, fromPlayer, opts) {
       cards = (cards || []).filter(Boolean);
       if (!cards.length) return;
+      // ★ 旧局已中止：批量飞牌同样不再落到新界面上（与 presentCard 同口径）
+      if (this.aborted) return;
       // ★ 来源可能混合：手牌 + 装备区（【三陈】这类「弃置三张牌」）。批量
       //   飞牌只支持同一来源，于是逐张走 presentCard —— 它会给装备区的牌
       //   自动补 from:'equip' + slot，从对应装备槽起飞而不是手牌区。
@@ -945,6 +953,8 @@
      * 摸牌阶段（2 张）/ 无中生有（2 张）/ 重铸 / 雌雄双股剑等都走这里。
      */
     async drawCards(p, n) {
+      // ★ 旧局已中止：残留的摸牌链不再抽牌堆、不再播摸牌动画（重开后会串到新局）
+      if (this.aborted) return [];
       const cards = this.deck.draw(n);
       if (!cards.length) return cards;
       let handled = false;
@@ -3427,6 +3437,8 @@
      */
     async askOptional(player, opts) {
       opts = opts || {};
+      // ★ 旧局已中止：残留流程不许再弹「是否发动」面板盖到新局上（重开场景）
+      if (this.aborted) return false;
       if (SGS.isDecider(player)) {
         if (this.ui && typeof this.ui.waitOptional === 'function') {
           return !!(await this.ui.waitOptional(player, this, opts));

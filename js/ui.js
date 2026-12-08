@@ -1039,6 +1039,29 @@
           names.forEach((n) => { SGS.Options.skillAuto[n] = !!sk.checked; });
         });
       }
+
+      // ★ 背景音乐音量滑块（纯本地表现层设置，不影响对局 / 联机同步）：
+      //   拖动即时生效（正在播的 BGM 立刻改 volume），并记住档位。
+      //   100% = 默认基准（Audio.BGM_VOLUME），60% = 基准的六成。
+      const bgmInput = $('opt-bgm-volume');
+      if (bgmInput && bgmInput.addEventListener) {
+        const apply = (v) => {
+          const A = SGS.Audio || {};
+          const pct = (typeof A.setBgmScale === 'function') ? A.setBgmScale(v) : v;
+          bgmInput.value = String(pct);
+          const label = $('opt-bgm-value');
+          if (label) label.textContent = Math.round(pct) + '%';
+          // 滑轨已填充部分（金色）—— 纯 CSS 变量，不影响取值
+          if (bgmInput.style && typeof bgmInput.style.setProperty === 'function') {
+            bgmInput.style.setProperty('--bgm-fill', pct + '%');
+          }
+        };
+        const cur = (SGS.Audio && typeof SGS.Audio.getBgmScale === 'function')
+          ? SGS.Audio.getBgmScale() : 100;
+        apply(cur);
+        bgmInput.addEventListener('input', () => apply(bgmInput.value));
+        bgmInput.addEventListener('change', () => apply(bgmInput.value));
+      }
     }
 
     /**
@@ -3596,6 +3619,7 @@
       opts = opts || {};
       cards = (cards || []).filter(Boolean);
       if (!cards.length) return Promise.resolve();
+      if (this.staleFx(fromPlayer)) return Promise.resolve();
       const app = $('app');
       // ★ opts.batch：客机重放主机「玩家批量弃牌」时用。客机视角下那位玩家
       //   落在 aiPlayer（isHuman=false），单靠 isHuman 判定会退化成逐张飞、
@@ -3644,8 +3668,25 @@
      * 出发时画出一张「框那么大的牌」。
      * 动画返回 Promise，供主循环 await，因此后续结算一定发生在落地之后。
      */
+    /**
+     * ★ 这条动画是不是「上一局残留」的？
+     *   · 重开静默期（`_paused`）：旧局已 abandon、新局还没 bindGame，
+     *     此时 DOM 已经清空，任何残留飞牌都不该再往界面里放；
+     *   · 发起方不属于当前对局：新局已经开始，旧链才走到这里。
+     * 命中就整条动画丢掉（连 onArrive / 展示区都不碰）。
+     * 典型症状：手牌奇数点【晏如】，在弃牌面板上点「重开」→ 下一局开局
+     * 先播上一局的弃牌动画。
+     */
+    staleFx(fromPlayer) {
+      if (this._paused) return true;
+      if (fromPlayer && this.game && Array.isArray(this.game.players) &&
+          this.game.players.indexOf(fromPlayer) < 0) return true;
+      return false;
+    }
+
     flyCard(card, fromPlayer, opts) {
       opts = opts || {};
+      if (this.staleFx(fromPlayer)) return Promise.resolve();
       const dest = opts.dest || 'showcase';
       const app = $('app');
       // ★ 玩家自己出牌进展示区时，会在飞牌起飞前先把真牌放进队列
@@ -4216,6 +4257,10 @@
      * @returns {Promise<boolean>} 是否已在内部完成入队
      */
     animateDraw(cards, player, game) {
+      // ★ 跨局保险：旧局的摸牌链（重开后残留）不许往新界面上动画
+      if (this._paused || (game && this.game && game !== this.game)) {
+        return Promise.resolve(false);
+      }
       const app = $('app');
       const canAnimate = app && typeof app.appendChild === 'function' &&
         typeof app.getBoundingClientRect === 'function' &&

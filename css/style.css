@@ -200,6 +200,62 @@ body input, body textarea, body [contenteditable="true"] {
 .opt-check:hover { color: var(--gold); }
 .opt-check.hidden { display: none; }
 
+/* 顶栏背景音乐音量滑块（本地设置，拖动即时生效） */
+.opt-range {
+  display: inline-flex; align-items: center; gap: 6px;
+  cursor: pointer; user-select: none;
+  color: var(--muted);
+  font-size: inherit;
+  line-height: 1;
+  white-space: nowrap;
+}
+.opt-range:hover { color: var(--gold); }
+.opt-range-icon {
+  font-size: 1.05em;
+  line-height: 1;
+  opacity: .85;
+}
+.opt-range input[type="range"] {
+  -webkit-appearance: none; appearance: none;
+  margin: 0;
+  width: clamp(46px, 8vh, 82px);
+  height: clamp(3px, .5vh, 5px);
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--gold) var(--bgm-fill, 100%),
+              rgba(255, 255, 255, .16) var(--bgm-fill, 100%));
+  cursor: pointer;
+  outline: none;
+}
+.opt-range input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none; appearance: none;
+  width: clamp(9px, 1.4vh, 13px);
+  height: clamp(9px, 1.4vh, 13px);
+  border-radius: 50%;
+  background: var(--gold);
+  border: 1px solid rgba(0, 0, 0, .35);
+  box-shadow: 0 0 4px rgba(0, 0, 0, .45);
+}
+.opt-range input[type="range"]::-moz-range-thumb {
+  width: 11px; height: 11px;
+  border-radius: 50%;
+  background: var(--gold);
+  border: 1px solid rgba(0, 0, 0, .35);
+}
+.opt-range input[type="range"]::-moz-range-track {
+  height: 4px; border-radius: 999px; background: rgba(255, 255, 255, .16);
+}
+.opt-range-val {
+  min-width: 2.8em;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+/* 极矮 / 窄屏：顶栏挤不下百分比文字时只留滑块（数字仍可由拖动感知） */
+@media (max-height: 360px), (max-width: 700px) {
+  .opt-range { gap: 4px; }
+  .opt-range input[type="range"] { width: 46px; }
+  .opt-range-val { display: none; }
+}
+
 /* ================= 武将卡（角色框） ================= */
 .hero-card {
   /* ── 竖排名字的区间参数（ui.render 会写入 --name-scale / --hp-pips）──
