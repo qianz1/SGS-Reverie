@@ -286,7 +286,13 @@
         (SGS.Equipment ? SGS.Equipment.distanceBonus(to) : 0);
       const reduce = (from.distanceReduce || 0) +
         (SGS.Equipment ? SGS.Equipment.distanceReduce(from) : 0);
-      d += bonus - reduce;
+      // ★ 角色技能的距离修正（【飞影】锁定技：其他角色计算与你的距离 +1）。
+      //   与坐骑同层叠加，锁定技不询问；缺省钩子返回 0。
+      const skillBonus = (typeof to.hook === 'function')
+        ? (Number(to.hook('distanceToMe', from)) || 0) : 0;
+      const skillReduce = (typeof from.hook === 'function')
+        ? (Number(from.hook('distanceFromMe', to)) || 0) : 0;
+      d += bonus - reduce + skillBonus - skillReduce;
       return Math.max(1, d);
     }
 

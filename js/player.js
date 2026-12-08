@@ -123,6 +123,24 @@
       return false;
     },
     /**
+     * ★ 距离修正：**其他角色计算与「你」的距离**时额外加多少（【飞影】+1）。
+     * 由 Game.distance() 在坐骑（+1 马 / -1 马）之后叠加，锁定技不询问。
+     * @param {object} player 技能持有者（被算距离的一方）
+     * @param {object} from   发起计算的对方
+     */
+    distanceToMe(player, from) {
+      return 0;
+    },
+    /**
+     * ★ 距离修正：**你计算与别人的距离**时减多少（与 distanceToMe 对称，
+     * 目前没有角色使用，留作「马术」这类 -1 技能的接入点）。
+     * @param {object} player 技能持有者（发起计算的一方）
+     * @param {object} to     被计算的目标
+     */
+    distanceFromMe(player, to) {
+      return 0;
+    },
+    /**
      * ★这张【杀】是否「不能被【闪】响应」（【诈降】的红色【杀】）。
      * Game.useSha() 在询问【闪】之前先问；返回 true 直接命中，
      * 连【八卦阵】这类虚拟【闪】也不再询问。

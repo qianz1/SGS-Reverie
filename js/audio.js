@@ -148,7 +148,9 @@
     '洛神': 'LuoShen',
     // ★ 中才之相·费祎
     '晏如': 'YanRu',
-    '和衷': 'HeZhong'
+    '和衷': 'HeZhong',
+    // ★ 超世之英杰·神曹操（【飞影】没有语音，不登记 → skillUrl 返回 null，不播）
+    '归心': 'GuiXin'
   };
 
   let bgm = null;

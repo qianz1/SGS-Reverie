@@ -1075,8 +1075,8 @@
         '伤逝', '渐营', '闭月',
         // 洛神：勾选语义是「自动获得牌并重复此流程」（默认勾上）
         '洛神',
-        // 称象 / 涯角 / 利驭 / 反馈 / 鬼才：默认不勾（到点询问是否发动）
-        '称象', '涯角', '利驭', '反馈', '鬼才'
+        // 称象 / 涯角 / 利驭 / 反馈 / 鬼才 / 归心：默认不勾（到点询问是否发动）
+        '称象', '涯角', '利驭', '反馈', '鬼才', '归心'
       ];
       return all.filter((n) => titles.indexOf(n) >= 0);
     }
@@ -1301,8 +1301,13 @@
             ? '三人快局 \u00A0·\u00A0 叫地主 / 农民联手，一方全灭即分胜负'
             : '另一位武将由 AI 或联机对手执掌 \u00A0·\u00A0 先阵亡的一方落败';
       }
-      this._pickChars = Object.keys(SGS.Characters)
+      // ★ 选将顺序：先按势力（神 → 晋 → 魏 → 蜀 → 吴 → 群），
+      //   同势力内保持角色登场先后（Object.keys 的原始顺序 = 脚本引入顺序）。
+      //   口径与筛选栏按钮顺序同源（SGS.FACTION_ORDER），别再各写一套。
+      const allChars = Object.keys(SGS.Characters)
         .map((k) => SGS.Characters[k]);
+      this._pickChars = (typeof SGS.sortByFaction === 'function')
+        ? SGS.sortByFaction(allChars) : allChars;
       this._pickOnPick = onPick;
       // 势力筛选 / 搜索状态：过滤只重建 #char-picker，工具栏 DOM 不动，
       // 因此输入过程中输入框不会失焦，光标与已输入内容都保留。

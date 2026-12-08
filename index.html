@@ -271,13 +271,15 @@
                 aria-label="清空搜索">×</button>
       </label>
       <div class="pick-factions" id="pick-factions">
+        <!-- ★ 势力顺序与角色卡排序同源：神 → 魏 → 蜀 → 吴 → 群 → 晋
+             （对应 SGS.FACTION_ORDER，test/pickorder.js 会校验两者一致）。 -->
         <button class="pf-btn active" data-faction="全" type="button">全</button>
+        <button class="pf-btn" data-faction="神" type="button">神</button>
         <button class="pf-btn" data-faction="魏" type="button">魏</button>
         <button class="pf-btn" data-faction="蜀" type="button">蜀</button>
         <button class="pf-btn" data-faction="吴" type="button">吴</button>
         <button class="pf-btn" data-faction="群" type="button">群</button>
         <button class="pf-btn" data-faction="晋" type="button">晋</button>
-        <button class="pf-btn" data-faction="神" type="button">神</button>
       </div>
     </div>
 
@@ -437,6 +439,9 @@
 <script src="js/characters/zhugeliang1.js"></script>
 <script src="js/characters/zhenfu.js"></script>
 <script src="js/characters/feiyi.js"></script>
+<!-- ★ 超世之英杰·神曹操：最新加入的角色，按「新人往后排」的口径放在最后
+     （选将卡片顺序 = 这里的脚本引入顺序）。 -->
+<script src="js/characters/shencaocao.js"></script>
 <script src="js/player.js"></script>
 <!-- ★ 斗地主模式技能（飞扬 / 跋扈 / 共苦）：不属于任何武将，跟身份绑定。 -->
 <script src="js/ddz.js"></script>

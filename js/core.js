@@ -44,7 +44,7 @@
    *   响应都要选「给谁 / 拆谁」的技能，默认应由玩家自己决定 ——
    *   顶栏勾选框默认不勾，到点先问「是否发动」。
    */
-  SGS.SKILL_AUTO_DEFAULT_OFF = ['称象', '涯角', '利驭', '反馈', '鬼才'];
+  SGS.SKILL_AUTO_DEFAULT_OFF = ['称象', '涯角', '利驭', '反馈', '鬼才', '归心'];
 
   /** 该技能是否处于「自动发动」状态（未设置过按技能自己的默认值） */
   SGS.skillAutoEnabled = function (name) {
@@ -216,6 +216,32 @@
   };
   SGS.factionPinyin = function (faction) {
     return SGS.FACTION_PINYIN[faction] || String(faction || 'QUN').toUpperCase();
+  };
+
+  /**
+   * ★ 选将界面的势力排序口径：神 → 魏 → 蜀 → 吴 → 群 → 晋。
+   *   筛选栏按钮顺序（index.html 的 `.pf-btn`）与角色卡排序共用这一份，
+   *   两处必须一致（test/pickorder.js 会同时校验常量、DOM 顺序与渲染结果）。
+   */
+  SGS.FACTION_ORDER = ['神', '魏', '蜀', '吴', '群', '晋'];
+
+  /**
+   * 按势力排序角色列表：先比势力在 `FACTION_ORDER` 中的位次（未知势力排最后），
+   * 同势力内**保持传入顺序** = 角色登场先后（脚本引入顺序 = 加入项目的顺序）。
+   * 不改原数组，返回新数组。
+   * @param {Array} list 角色数据数组（{ faction, ... }）
+   */
+  SGS.sortByFaction = function (list) {
+    const order = SGS.FACTION_ORDER || [];
+    const rank = (c) => {
+      const i = order.indexOf(c && c.faction);
+      return i < 0 ? order.length : i;
+    };
+    // ★ 用「原下标」做第二关键字显式保序：不依赖 sort 是否稳定实现
+    return (list || [])
+      .map((c, i) => ({ c, i }))
+      .sort((a, b) => (rank(a.c) - rank(b.c)) || (a.i - b.i))
+      .map((x) => x.c);
   };
 
   /**
