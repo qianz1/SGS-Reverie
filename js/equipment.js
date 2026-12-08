@@ -270,11 +270,12 @@
 
   /**
    * ★ 这个人是不是「靠多刀吃饭」的角色：手里有【诸葛连弩】就值得换装。
-   *   张春华（伤逝补牌）与沮授（渐营摸牌）都能攒出一手【杀】，
-   *   连弩对他们是质变，别的武器再多一点也不换。
-   *   只认这两名角色，别的 AI 仍按「只填空槽」的老规则，不乱顶装备。
+   *   张春华（伤逝补牌）、沮授（渐营摸牌）都能攒出一手【杀】；费祎【晏如】
+   *   一次摸三张、只弃半数，也常常攒着一堆【杀】—— 连弩对他们是质变，
+   *   别的武器再好一点也不换。只认这三名角色，别的 AI 仍按「只填空槽」的老
+   *   规则，不乱顶装备。
    */
-  const CROSSBOW_SEEKERS = { zhangchunhua: true, jushou: true };
+  const CROSSBOW_SEEKERS = { zhangchunhua: true, jushou: true, feiyi: true };
   function wantsCrossbow(player) {
     const id = player && player.char && player.char.id;
     return !!(id && CROSSBOW_SEEKERS[id]);

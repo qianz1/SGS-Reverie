@@ -255,6 +255,12 @@
   <button id="btn-pick-back" class="pick-back" type="button">
     <span class="pick-back-ico" aria-hidden="true">←</span> 返回主界面
   </button>
+  <!-- ★ 演武（右上角）：自定每个号位的武将 / 身份（阵营）/ 控制方后直接开局。
+       三种模式（单挑 / 组队 / 斗地主）共用这一枚按钮，面板内容按模式生成。 -->
+  <button id="btn-sandbox" class="pick-sandbox" type="button"
+          title="自定双方武将与身份（阵营），立即开局">
+    <span class="pick-sandbox-ico" aria-hidden="true">⚔</span> 演武
+  </button>
   <div class="start-content">
     <div class="start-kicker"><i></i>CHARACTER SELECT &nbsp;/&nbsp; 选择武将<i></i></div>
     <h2 class="start-title">选择你的武将</h2>
@@ -287,6 +293,11 @@
     <p class="start-tip">悬停或点击角色框查看技能 &nbsp;·&nbsp; 点「选择此将」开始对局</p>
   </div>
 </div>
+
+<!-- ★ 演武面板：自定每个号位的「武将 / 身份（阵营）/ 控制方（你 · AI）」，内置开局。
+     内容由 js/sandbox.js 按当前模式（单挑 / 组队 / 斗地主）生成，整层不透明。 -->
+<div id="sandbox-panel" class="sandbox-panel hidden" role="dialog" aria-modal="true"
+     aria-label="演武 · 自定义对局"></div>
 
 <!-- ★ 2v2 组队房间：四个位置两两一组（左列队伍一 / 右列队伍二）
      背景与战斗界面同一张底图（background3.webp，缺失时回退纯 CSS 远景）；
@@ -448,6 +459,8 @@
 <script src="js/ai.js"></script>
 <script src="js/ui.js"></script>
 <script src="js/game.js"></script>
+<!-- ★ 演武（选将界面右上角）：自定武将 / 身份后直接建局，单机专用。 -->
+<script src="js/sandbox.js"></script>
 <!-- 联机：MQTT 只做建连信令，WebRTC DataChannel 直传游戏数据；
      主机权威跑完整 Game，客机只收按座位裁剪的快照。纯静态、无构建步骤。 -->
 <script src="net/mqtt.js"></script>

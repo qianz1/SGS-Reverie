@@ -362,9 +362,10 @@
       //    ★ 必须先确认这张杀真的能打出去：坐骑 / 武器会改变距离，
       //      防具也可能让杀完全无效。打不到就不喝，否则 jiuBuff 会在
       //      回合重置时被清空，白白浪费一张【酒】。
-      if (!player.jiuUsed && this.canLandSha(g, player)) {
-        // ★ 神赵云【龙魂】：♥ 的【酒】也锁住（它同时是【桃】的素材）
-        const jiu = player.findByType('jiu').find((c) => !this.heartBlocked(player, c));
+      //    ★ 多刀 + 多杀时酒要留给**最后一张**（见 shouldJiuBeforeSha）：这里
+      //      只处理「现在就喝」的情况，留给最后一张的那次由第 5 步循环补。
+      if (this.shouldJiuBeforeSha(g, player)) {
+        const jiu = this.pickJiu(player);
         if (jiu) {
           await g.useJiu(player, jiu);
           await SGS.sleep(300);
@@ -379,6 +380,15 @@
       while (guard++ < 20) {
         const card = this.pickUsableSha(g, player);
         if (!card) break;
+        // ★ 酒留给最后一张：轮到「打完这张之后再没有能落地的【杀】」时补喝
+        if (this.shouldJiuBeforeSha(g, player)) {
+          const jiu = this.pickJiu(player);
+          if (jiu) {
+            await g.useJiu(player, jiu);
+            await SGS.sleep(300);
+            if (g.over) return;
+          }
+        }
         await g.useSha(player, card);
         await SGS.sleep(400);
         if (g.over) return;
@@ -834,6 +844,49 @@
         player.canUseAsSha(c) && !this.heartBlocked(player, c) &&
         targets.some((t) => this.shaLandsOn(player, t, c))
       );
+    }
+
+    /** 本回合还能打几张【杀】（上限 − 已用；【咆哮】/【诸葛连弩】为 Infinity） */
+    shaPlaysLeft(player) {
+      const limit = (player && typeof player.shaLimit === 'function')
+        ? player.shaLimit() : 1;
+      if (!isFinite(limit)) return Infinity;
+      return Math.max(0, limit - ((player && player.shaUsed) || 0));
+    }
+
+    /** 手里能喝的【酒】（神赵云 ♥ 冻结时 ♥ 的【酒】也锁着） */
+    pickJiu(player) {
+      const list = (player && typeof player.findByType === 'function')
+        ? player.findByType('jiu') : [];
+      return (list || []).find((c) => !this.heartBlocked(player, c)) || null;
+    }
+
+    /**
+     * ★ 这一次（这张【杀】之前）要不要喝【酒】？
+     *   · 本回合已经喝过 / 次数用光 / 没有能落地的【杀】或目标 → 不喝；
+     *   · **本回合还能出 ≥2 张【杀】**且**手里有 ≥2 张能落地的【杀】**时，
+     *     酒留给**最后一张** —— 前面几张先把对手的【闪】（【无双】要两张）
+     *     逼掉，最后这一刀带 +1 伤害最容易见血；判据是「打出它之后再没有
+     *     能落地的【杀】」（`landable.length === 1`）；
+     *   · 其余情况（只能出一刀 / 手里只有一张杀）→ 能落地就先喝，
+     *     不浪费这回合的加伤。
+     *   ⚠️ 第 4 步（出杀循环之前）与第 5 步（每张杀之前）共用这一个判据：
+     *   前者负责「现在就喝」，后者负责「留到最后一张」。
+     */
+    shouldJiuBeforeSha(game, player) {
+      if (!player || player.jiuUsed) return false;
+      if (!this.pickJiu(player)) return false;
+      if (!player.canPlaySha()) return false;
+      const targets = this.shaTargets(game, player);
+      if (!targets.length) return false;
+      const landable = (player.hand || []).filter((c) =>
+        player.canUseAsSha(c) && !this.heartBlocked(player, c) &&
+        targets.some((t) => this.shaLandsOn(player, t, c)));
+      if (!landable.length) return false;
+      if (landable.length >= 2 && this.shaPlaysLeft(player) >= 2) {
+        return landable.length === 1;      // 多刀多杀 → 只给最后一张配酒
+      }
+      return true;
     }
 
     /**

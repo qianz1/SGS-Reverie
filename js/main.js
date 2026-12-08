@@ -22,6 +22,10 @@
   function start() {
     const ui = new SGS.UI();
     ui.init();
+    // ★ 演武：选将界面右上角「自定义武将 / 身份直接开局」的入口（只绑一次）
+    if (SGS.Sandbox && typeof SGS.Sandbox.attach === 'function') {
+      try { SGS.Sandbox.attach(ui); } catch (e) { /* 面板未挂载不影响正常流程 */ }
+    }
 
     // 用户明确选择竖屏查看时，关闭提示层
     const ignore = document.getElementById('btn-ignore-rotate');

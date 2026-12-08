@@ -249,6 +249,7 @@
      * 假 UI（headless 自测）没有这个方法时静默跳过，不影响规则结算。
      */
     announceSkill(player, name) {
+      if (this.aborted) return;
       if (this.ui && typeof this.ui.skillFX === 'function') {
         this.ui.skillFX(player, name);
       }
@@ -601,6 +602,9 @@
      * 八卦阵判定这类「虚拟响应」没有实体牌，不播。
      */
     playCardVoice(player, card, asType) {
+      // ★ 旧局已中止（重开 / 退出）：残留的结算链不许再出声 ——
+      //   否则重开后新局会一直听到上一局决斗里连续的【杀】语音。
+      if (this.aborted) return;
       if (!player || (!card && !asType)) return;
       const type = asType || (card && card.type) || null;
       if (!type) return;
@@ -613,6 +617,7 @@
 
     /** 受到伤害的作用音效：按伤害属性 + 最终点数 + 来源（火攻 / 闪电）选文件 */
     playDamageSound(dmgType, amount, opts) {
+      if (this.aborted) return;      // 同上：旧局的音效一律不再播
       try {
         if (SGS.Audio && typeof SGS.Audio.playDamage === 'function') {
           SGS.Audio.playDamage(dmgType, amount, opts || {});
@@ -627,6 +632,7 @@
      * @returns {number} 实际回复点数
      */
     healPlayer(player, amount) {
+      if (this.aborted) return 0;    // 旧局已中止：不再改体力 / 播加血音效
       if (!player) return 0;
       const before = player.hp;
       player.hp = Math.min(player.maxHp, player.hp + (amount || 1));
@@ -1123,6 +1129,7 @@
 
     /** 单个回合：依次执行六个阶段 */
     async runTurn() {
+      if (this.aborted) return;         // 旧局已中止：不再推进任何阶段
       const p = this.actor;
       // ★ 阵亡角色不再行动：直接轮到下一名存活角色（2v2 里队友继续打，死者观战）。
       if (!p || p.dead) { await this.advanceTurn(); return; }
@@ -2775,6 +2782,7 @@
      * @returns {Promise<boolean>} 是否成功使用
      */
     async useSha(attacker, card, viaSkill, chosenTarget, opts) {
+      if (this.aborted) return false;   // 旧局已中止：这张杀不再结算
       opts = opts || {};
       // AI 由 ai.js 直接调用、未传标记时，按牌面推断它是在发动转化技能。
       // 火杀 / 雷杀本来就是杀，不算「转化」。
@@ -2972,6 +2980,8 @@
       for (let i = 0; i < needShan; i++) {
         const r = await this.askShan(target,
           converted ? convertedName : displayName, { armorNegated });
+        // ★ 询问期间被重开：这张杀不再往下结算（日志 / 命中判定全部收手）
+        if (this.aborted) return false;
         if (!r) break;
         const shan = r.card;
         // ★ 八卦阵 / 丈八蛇矛判定成功是「虚拟响应」：没有实体牌，不移除手牌、
@@ -3360,6 +3370,7 @@
      * 够不成新一轮则结束；无懈总数为奇数时该目标效果被抵消。
      */
     async askWuXie(ctx, target, startPlayer) {
+      if (this.aborted) return false;   // 旧局已中止：不再询问无懈
       if (!ctx || !target || ctx.negated.has(target)) return true;
       let negated = false;
       let start = startPlayer || ctx.user;
@@ -3487,6 +3498,10 @@
      * 丈八由 zhangbaRespond() 自己补一张【杀】。
      */
     async askRespond(target, need, reason, opts) {
+      // ★ 旧局已中止（重开 / 退出）：立刻返回「没有响应」。
+      //   决斗 / 万箭齐发 / 南蛮入侵 / 借刀 这些循环都靠这一句收尾 ——
+      //   否则重开后旧局仍在替两边 AI 反复出【杀】，日志与语音一起漏到新局。
+      if (this.aborted) return null;
       // ★ 有些专项自测会把本方法单独 call 到普通对象上（没有原型链），
       //   所以内部实现与播报都显式走 SGS.Game.prototype，保证这类用法照常工作。
       const res = await SGS.Game.prototype._askRespondInner.call(
@@ -3502,6 +3517,7 @@
     }
 
     async _askRespondInner(target, need, reason, opts) {
+      if (this.aborted) return null;
       need = need || 'shan';
       opts = opts || {};
       const armorNegated = !!opts.armorNegated;   // 【青釭剑】
@@ -3615,6 +3631,9 @@
      *   才参与「造成伤害时」【古锭刀】加伤（绝情转体力流失时不参与）。
      */
     async damage(target, source, amount, dmgType, opts) {
+      // ★ 旧局已中止：绝不再扣血 / 写日志 / 播受击音效。
+      //   残留的决斗 / AOE 循环即使多跑一轮，也只会是「什么都不做」。
+      if (this.aborted) return;
       amount = amount || 1;
       dmgType = dmgType || 'normal';
       opts = opts || {};

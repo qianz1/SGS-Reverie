@@ -1,0 +1,442 @@
+/**
+ * js/sandbox.js — 「演武」：选将界面右上角的自定义对局入口（单机）。
+ *
+ * ── 它解决的问题 ────────────────────────────────────────────
+ * 正常流程里，武将只能由玩家选一个、其余由建局代码随机 / 轮询分配；想复现
+ * 「神曹操 vs 费祎」「费祎当农民对抗地主」这类对局只能反复重开碰运气。
+ * 演武把「每个号位是谁、归哪一方、由谁操作」直接摆出来定好，再内置开局。
+ *
+ * ── 口径（全部复用规则层，不另立一套） ──────────────────────
+ *   · 身份（阵营）跟着号位走，与 `SGS.teamOfSeat` / 斗地主地主位完全一致：
+ *       单挑   1 号位先手，2 号位后手；
+ *       组队   1/4 号位 = 队伍一，2/3 号位 = 队伍二（1 号位先手、4 号位多摸一张）；
+ *       斗地主 1 号位 = 地主（体力上限 +1 + 【飞扬】【跋扈】），2/3 号位 = 农民（【共苦】）。
+ *     所以「设置身份」= 把「你」放到想打的那个号位上（其余号位即对手 / 队友）。
+ *   · 建局走 `new SGS.Game(ui, charId, { mode, roster })` —— 2v2 联机用的那条
+ *     roster（座位 / 武将 / 真人）通道，单机没有网络依赖，行为与联机主机一致。
+ *   · 同一局里武将不可重复（2v2 / 斗地主的将池本来就要求互不相同）。
+ *   · 只允许**一个**本地真人：UI 的下方角色框、手牌区、技能区都绑定
+ *     `game.human`，多个真人没有第二套界面可用。
+ *
+ * ── 与流程的关系 ────────────────────────────────────────────
+ *   · 入口：#start-screen 右上角 `#btn-sandbox`（由 main.js 调 attach 绑定一次）。
+ *   · 开场：直接建局 —— 跳过斗地主的「叫地主」询问（身份已在面板里定好），
+ *     也跳过联机面板。
+ *   · 重开：与普通对局一致，回到该模式的选将界面。
+ *
+ * 不依赖网络；面板渲染全部走字符串拼装，Node 自测里可用假 DOM 直接调纯函数。
+ */
+(function (global) {
+  const SGS = global.SGS || (global.SGS = {});
+
+  const MODE_LABEL = { '1v1': '单挑', '2v2': '组队', ddz: '斗地主' };
+  const FACTIONS = ['全', '神', '魏', '蜀', '吴', '群', '晋'];
+
+  function $(id) {
+    if (typeof document === 'undefined' || !document.getElementById) return null;
+    return document.getElementById(id);
+  }
+  function esc(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  /**
+   * 号位表：号位 → 阵营 / 身份 / 是否先手。与规则层同源，面板里不再另设一套。
+   * @param {string} mode '1v1' | '2v2' | 'ddz'
+   */
+  function seatsOf(mode) {
+    if (mode === '2v2') {
+      return [
+        { seat: 1, place: '1 号位', role: '队伍一', side: 'A', first: true },
+        { seat: 2, place: '2 号位', role: '队伍二', side: 'B' },
+        { seat: 3, place: '3 号位', role: '队伍二', side: 'B' },
+        { seat: 4, place: '4 号位', role: '队伍一', side: 'A' }
+      ];
+    }
+    if (mode === 'ddz') {
+      return [
+        { seat: 1, place: '1 号位', role: '地主', side: 'A', first: true },
+        { seat: 2, place: '2 号位', role: '农民', side: 'B' },
+        { seat: 3, place: '3 号位', role: '农民', side: 'B' }
+      ];
+    }
+    return [
+      { seat: 1, place: '1 号位', first: true },
+      { seat: 2, place: '2 号位' }
+    ];
+  }
+
+  /** 选将顺序：先势力后登场（与选将界面同一个口径） */
+  function allChars() {
+    const list = Object.keys(SGS.Characters || {}).map((k) => SGS.Characters[k]);
+    return (typeof SGS.sortByFaction === 'function') ? SGS.sortByFaction(list) : list;
+  }
+  function charOf(id) { return (SGS.Characters || {})[id] || null; }
+  function nameOf(c) { return (c && (c.displayName || c.name)) || ''; }
+  /** 技能名一行（选将界面用 skill.titles 展示双技能，这里同源） */
+  function skillLineOf(c) {
+    if (!c || !c.skill) return '';
+    return c.skill.titles || c.skill.name || '';
+  }
+
+  /* ---------------- 状态 ---------------- */
+
+  /** 每个模式记住上一次的配置（面板反复开合不必每次重选） */
+  let state = null;
+
+  function defaultRows(mode) {
+    const chars = allChars();
+    return seatsOf(mode).map((s, i) => Object.assign({}, s, {
+      charId: chars[i] ? chars[i].id : '',
+      isHuman: i === 0
+    }));
+  }
+
+  /** 打开面板（沿用上次同模式配置） */
+  function open(ui, mode) {
+    const m = (mode || (ui && ui._pickMode) || '1v1');
+    if (ui && ui._pickNetInfo) {           // 联机选将中：演武是单机功能
+      if (ui.showModeToast) ui.showModeToast('联机对局中不能使用演武');
+      return null;
+    }
+    if (!state || state.mode !== m) {
+      state = { mode: m, rows: defaultRows(m), editing: 0, faction: '全', msg: '' };
+    }
+    render(ui);
+    const panel = $('sandbox-panel');
+    if (panel && panel.classList) panel.classList.remove('hidden');
+    return state;
+  }
+
+  function close(ui) {
+    const panel = $('sandbox-panel');
+    if (!panel) return;
+    if (panel.classList) panel.classList.add('hidden');
+    panel.innerHTML = '';
+  }
+
+  function rowOf(seat) {
+    if (!state) return null;
+    return state.rows.find((r) => Number(r.seat) === Number(seat)) || null;
+  }
+  function indexOfSeat(seat) {
+    if (!state) return -1;
+    return state.rows.findIndex((r) => Number(r.seat) === Number(seat));
+  }
+
+  /**
+   * 给某个号位换武将。同一局里不可重复 —— 返回 {ok, reason}，由界面给出提示。
+   */
+  function setChar(seat, charId) {
+    const row = rowOf(seat);
+    const c = charOf(charId);
+    if (!row) return { ok: false, reason: '没有这个号位' };
+    if (!c) return { ok: false, reason: '未知武将' };
+    const dup = state.rows.find((r) => r !== row && r.charId === charId);
+    if (dup) return { ok: false, reason: '「' + nameOf(charOf(charId)) + '」已在 ' + dup.place };
+    row.charId = charId;
+    return { ok: true };
+  }
+
+  /** 「你」是单选：点哪个号位，真人就在哪个号位，其余全部交给 AI */
+  function setHuman(seat) {
+    const row = rowOf(seat);
+    if (!row) return false;
+    state.rows.forEach((r) => { r.isHuman = (r === row); });
+    state.editing = indexOfSeat(seat);
+    return true;
+  }
+
+  /** 随机 AI 武将（保留真人的选择，AI 之间不重复） */
+  function randomizeAi(rng) {
+    if (!state) return;
+    const rand = typeof rng === 'function' ? rng : Math.random;
+    const used = state.rows.filter((r) => r.isHuman).map((r) => r.charId);
+    const pool = allChars().map((c) => c.id).filter((id) => used.indexOf(id) < 0);
+    for (let i = pool.length - 1; i > 0; i--) {
+      const j = Math.floor(rand() * (i + 1));
+      const t = pool[i]; pool[i] = pool[j]; pool[j] = t;
+    }
+    let k = 0;
+    state.rows.forEach((r) => {
+      if (r.isHuman) return;
+      if (k < pool.length) r.charId = pool[k++];
+    });
+  }
+
+  /** 面板状态 → 建局用的 roster（{ charId, seat, isHuman }） */
+  function rosterOf(st) {
+    const s = st || state;
+    if (!s) return [];
+    return s.rows.map((r) => ({ charId: r.charId, seat: r.seat, isHuman: !!r.isHuman }));
+  }
+
+  /** 配置是否可开局（武将齐全 + 恰好一个真人） */
+  function canStart(st) {
+    const s = st || state;
+    if (!s || !s.rows || !s.rows.length) return false;
+    if (s.rows.some((r) => !charOf(r.charId))) return false;
+    return s.rows.filter((r) => r.isHuman).length === 1;
+  }
+
+  /**
+   * 内置开局：收起选将层 / 主界面，按 roster 建局并跑主循环。
+   * @param {SGS.UI} ui
+   * @param {object} [st]  面板状态（缺省用当前 state）
+   * @param {object} [opts] { dryRun: true } = 只建局不 bind / run（自测用）
+   * @returns {?SGS.Game}
+   */
+  function startWith(ui, st, opts) {
+    const s = st || state;
+    if (!ui || !canStart(s)) return null;
+    const mode = s.mode;
+    const roster = rosterOf(s);
+    const human = roster.find((r) => r.isHuman) || roster[0];
+    close(ui);
+    ['start-screen', 'mode-screen'].forEach((id) => {
+      const el = $(id);
+      if (el && el.classList) el.classList.add('hidden');
+    });
+    if (!(opts && opts.dryRun)) {
+      // 这次点击是真实用户手势，允许音频自动播放（缺失 / 被拒都静默处理）
+      try { if (SGS.Audio && SGS.Audio.startBgm) SGS.Audio.startBgm(); }
+      catch (e) { /* 音频不可用不影响开局 */ }
+    }
+    const game = new SGS.Game(ui, human.charId, { mode, roster });
+    if (opts && opts.dryRun) return game;
+    ui.bindGame(game);
+    ui.render(game);
+    ui.refreshActions();
+    game.run();      // 内部一直循环到分出胜负
+    return game;
+  }
+
+  /* ---------------- 面板渲染 ---------------- */
+
+  function headHTML() {
+    const mode = state.mode;
+    return '<div class="sb-shell">' +
+      '<header class="sb-head">' +
+        '<div class="sb-head-main">' +
+          '<div class="sb-kicker">DRILL &nbsp;/&nbsp; 演武</div>' +
+          '<h2 class="sb-title">自定义对局' +
+            '<span class="sb-mode">' + esc(MODE_LABEL[mode] || '单挑') + '</span></h2>' +
+          '<p class="sb-sub">' + esc(modeRuleText(mode)) + '</p>' +
+        '</div>' +
+        '<button id="sb-close" class="sb-close" type="button" aria-label="关闭">✕</button>' +
+      '</header>';
+  }
+
+  /** 各模式的「身份 / 阵营」说明：号位决定阵营，面板不另设开关 */
+  function modeRuleText(mode) {
+    if (mode === '2v2') {
+      return '1 / 4 号位同属队伍一，2 / 3 号位同属队伍二 · 1 号位先手，4 号位起手多摸一张';
+    }
+    if (mode === 'ddz') {
+      return '1 号位为地主（体力上限 +1，得【飞扬】【跋扈】）· 2 / 3 号位为农民（得【共苦】）';
+    }
+    return '1 号位先手，2 号位后手 · 一方阵亡即分出胜负';
+  }
+
+  /**
+   * 武将卡面：**复用选将界面同一个生成器**（`ui.pickHeroHTML`）—— 立绘、势力纯文字、
+   * 竖排名字、体力圆点、长按看技能，两处外观完全一致。
+   * 没有真界面（自测 / 极简环境）时退化成同结构的简版卡面，DOM 契约不变。
+   */
+  function cardHTML(ui, c, cls) {
+    if (!c) return '';
+    if (ui && typeof ui.pickHeroHTML === 'function') {
+      return ui.pickHeroHTML(c, { cls: cls });
+    }
+    const faction = c.faction || '群';
+    const shown = nameOf(c);
+    return '<div class="hero-card pick-hero' + (cls ? ' ' + cls : '') + '"' +
+      ' data-id="' + esc(c.id) + '"' +
+      ' data-faction="' + esc(faction) + '"' +
+      ' style="--name-scale:' + (1 / Math.max(1, shown.length)).toFixed(4) +
+      ';--hp-pips:' + Math.max(1, c.maxHp || 1) + '">' +
+      '<div class="hero-faction" data-faction="' + esc(faction) + '">' + esc(faction) + '</div>' +
+      '<div class="hero-name">' + esc(shown) + '</div>' +
+      '<div class="hero-hp">' + esc(c.maxHp || '?') + '/' + esc(c.maxHp || '?') + '</div>' +
+    '</div>';
+  }
+
+  function rowsHTML(ui) {
+    return '<div class="sb-rows">' + state.rows.map((r, i) => {
+      const c = charOf(r.charId);
+      const skills = skillLineOf(c);
+      return '<div class="sb-row' + (i === state.editing ? ' active' : '') +
+          (r.isHuman ? ' mine' : '') + '" data-seat="' + r.seat + '">' +
+        '<div class="sb-row-top">' +
+          '<span class="sb-place">' + esc(r.place) + '</span>' +
+          (r.role
+            ? '<span class="sb-role sb-side-' + esc(r.side || '') + '">' + esc(r.role) + '</span>'
+            : '') +
+          (r.first ? '<span class="sb-first">先手</span>' : '') +
+          '<button class="sb-who' + (r.isHuman ? ' me' : '') + '" data-seat="' + r.seat +
+            '" type="button" title="点一下把「你」换到这个号位">' +
+            (r.isHuman ? '你' : 'AI') + '</button>' +
+        '</div>' +
+        '<div class="sb-row-main">' +
+          cardHTML(ui, c, 'sb-mini') +
+          '<span class="sb-name">' + esc(nameOf(c) || '未选择') +
+            '<i>' + esc(skills || (c ? (c.faction || '群') + ' · ' + (c.maxHp || '?') + ' 体力' : '')) +
+            '</i></span>' +
+        '</div>' +
+      '</div>';
+    }).join('') + '</div>';
+  }
+
+  function gridHTML(ui) {
+    const seats = state.rows;
+    const editing = seats[state.editing] || seats[0];
+    const usedBy = (id) => seats.find((r) => r.charId === id);
+    const chars = allChars().filter((c) =>
+      state.faction === '全' || (c.faction || '群') === state.faction);
+    return '<section class="sb-pick">' +
+      '<div class="sb-pick-head">' +
+        '<span class="sb-pick-title">为 <b>' + esc(editing ? editing.place : '') +
+          '</b> 选择武将</span>' +
+        '<div class="sb-factions">' + FACTIONS.map((f) =>
+          '<button class="sb-fbtn' + (state.faction === f ? ' active' : '') +
+          '" data-faction="' + esc(f) + '" type="button">' + esc(f) + '</button>'
+        ).join('') + '</div>' +
+      '</div>' +
+      '<div id="sb-grid" class="sb-grid">' + chars.map((c) => {
+        const owner = usedBy(c.id);
+        const on = owner && editing && owner.seat === editing.seat;
+        const used = owner && !on;
+        // ★ 与选将界面同款角色框（.hero-card.pick-hero）；号位角标贴在框下沿
+        return '<div class="sb-slot pick-slot' + (on ? ' on' : '') + (used ? ' used' : '') +
+          '" data-id="' + esc(c.id) + '">' +
+          cardHTML(ui, c, 'sb-hero') +
+          (owner ? '<span class="sb-badge">' + esc(owner.place) +
+            (owner.isHuman ? ' · 你' : '') + '</span>' : '') +
+        '</div>';
+      }).join('') + '</div>' +
+    '</section>';
+  }
+
+  function footHTML() {
+    return '<footer class="sb-foot">' +
+      '<span id="sb-hint" class="sb-hint">' + esc(state.msg ||
+        '点角色行切换编辑号位 · 同一武将不可重复 · 「你」只能有一个号位') + '</span>' +
+      '<div class="sb-foot-btns">' +
+        '<button id="sb-random" class="btn tiny" type="button">随机 AI 武将</button>' +
+        '<button id="sb-cancel" class="btn" type="button">取消</button>' +
+        '<button id="sb-start" class="btn primary" type="button"' +
+          (canStart() ? '' : ' disabled') + '>开始对局 →</button>' +
+      '</div>' +
+    '</footer>';
+  }
+
+  function render(ui) {
+    const panel = $('sandbox-panel');
+    if (!panel || !state) return;
+    const grid = $('sb-grid');
+    const keepTop = grid ? grid.scrollTop : 0;
+    panel.innerHTML = headHTML() + '<div class="sb-body">' +
+      rowsHTML(ui) + gridHTML(ui) + '</div>' + footHTML();
+    const next = $('sb-grid');
+    if (next) next.scrollTop = keepTop;
+    // ★ 角色框的长按 / 点击看技能：直接复用局内与选将界面同一个绑定
+    //   （每次重绘都是全新 DOM，绑在新元素上即可，不会重复监听）。
+    if (ui && typeof ui.bindHoldInfo === 'function' &&
+        typeof panel.querySelectorAll === 'function') {
+      const cards = panel.querySelectorAll('.sb-hero');
+      Array.prototype.forEach.call(cards, (el) => {
+        ui.bindHoldInfo(el, { group: () => cards });
+      });
+    }
+    // 提示语（「该武将已在 2 号位」这类）自动淡出：2.2s 后清掉并重绘一次
+    if (state._msgTimer && typeof clearTimeout === 'function') clearTimeout(state._msgTimer);
+    state._msgTimer = null;
+    if (state.msg && typeof setTimeout === 'function') {
+      state._msgTimer = setTimeout(() => {
+        if (!state) return;
+        state.msg = '';
+        const p = $('sandbox-panel');
+        if (!p || !p.classList || p.classList.contains('hidden')) return;
+        render(ui);
+      }, 2200);
+    }
+  }
+
+  /* ---------------- 事件（面板内容每次重绘，一律用委托） ---------------- */
+
+  function onClick(ui, e) {
+    const t = e && e.target;
+    if (!t || typeof t.closest !== 'function' || !state) return;
+    if (t.closest('#sb-close') || t.closest('#sb-cancel')) { close(ui); return; }
+    if (t.closest('#sb-start')) { startWith(ui); return; }
+    if (t.closest('#sb-random')) { randomizeAi(); state.msg = ''; render(ui); return; }
+    const who = t.closest('.sb-who');
+    if (who) { setHuman(who.dataset.seat); state.msg = ''; render(ui); return; }
+    const fb = t.closest('.sb-fbtn');
+    if (fb) { state.faction = fb.dataset.faction || '全'; render(ui); return; }
+    const row = t.closest('.sb-row');
+    if (row) {
+      state.editing = Math.max(0, indexOfSeat(row.dataset.seat));
+      state.msg = '';
+      render(ui);
+      return;
+    }
+    const cell = t.closest('.sb-slot');
+    if (cell) {
+      const editing = state.rows[state.editing] || state.rows[0];
+      const res = setChar(editing.seat, cell.dataset.id);
+      state.msg = res.ok ? '' : res.reason;
+      render(ui);
+    }
+  }
+
+  /**
+   * 挂到 UI 上（只绑一次）：选将界面右上角的「演武」按钮 + 面板内的事件委托。
+   * 由 main.js 在 `ui.init()` 之后调用。
+   */
+  function attach(ui) {
+    const btn = $('btn-sandbox');
+    if (btn && typeof btn.addEventListener === 'function' && !btn._sbBound) {
+      btn._sbBound = true;
+      btn.addEventListener('click', () => open(ui));
+    }
+    const panel = $('sandbox-panel');
+    if (panel && typeof panel.addEventListener === 'function' && !panel._sbBound) {
+      panel._sbBound = true;
+      panel.addEventListener('click', (e) => onClick(ui, e));
+    }
+    // Esc 收起面板（面板是整层覆盖，只留一个 ✕ 不够顺手）
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function' &&
+        !document._sbEscBound) {
+      document._sbEscBound = true;
+      document.addEventListener('keydown', (e) => {
+        if (!e || (e.key !== 'Escape' && e.key !== 'Esc')) return;
+        const p = $('sandbox-panel');
+        if (p && p.classList && !p.classList.contains('hidden')) close(ui);
+      });
+    }
+  }
+
+  SGS.Sandbox = {
+    MODE_LABEL: MODE_LABEL,
+    seatsOf: seatsOf,
+    allChars: allChars,
+    defaultRows: defaultRows,
+    rosterOf: rosterOf,
+    canStart: canStart,
+    setChar: setChar,
+    setHuman: setHuman,
+    randomizeAi: randomizeAi,
+    open: open,
+    close: close,
+    render: render,
+    startWith: startWith,
+    attach: attach,
+    /** 当前面板状态（自测 / 调试用） */
+    peek: function () { return state; },
+    /** 直接塞一份状态（自测用，免去 DOM 操作） */
+    _setState: function (st) { state = st; }
+  };
+})(typeof window !== 'undefined' ? window : globalThis);

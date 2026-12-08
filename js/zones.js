@@ -129,12 +129,20 @@
    *     的负面牌（那等于帮他解控）。
    * 返回的数组为空 = 对这名角色用这张牌是白费 —— 调用方应当「宁可不用」，
    * 而不是退回原集合乱拆（旧实现正是这么做，才会拆掉队友的手牌）。
+   *
+   * ★ 第三个参数 allowDelayed：「这张牌已经用出去了」的场合（【和衷】多结算
+   *   的第二轮）才传 true —— 第一轮把敌人仅有的手牌 / 装备拆光后，若是空手
+   *   收场，这一次结算就白费了；此时退一步只拿**判定区**的牌，仍然不去碰
+   *   其它区域（队友的手牌 / 装备区永远不在回退范围内）。
+   *   第一轮（没传）= 老口径，绝不会拿敌人的判定区，避免替他解控。
    */
-  function stealPool(target, isAlly) {
+  function stealPool(target, isAlly, allowDelayed) {
     const all = list(target);
-    return isAlly
+    const pool = isAlly
       ? all.filter((e) => e.zone === 'delayed')
       : all.filter((e) => e.zone !== 'delayed');
+    if (pool.length || !allowDelayed) return pool;
+    return all.filter((e) => e.zone === 'delayed');
   }
 
   /**

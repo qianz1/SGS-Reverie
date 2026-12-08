@@ -222,6 +222,13 @@
   }
 
   /** 统一构造 Audio 实例：失败静默，不抛到调用方 */
+  /**
+   * ★ 正在播放的「一次性」音频（牌语音 / 技能语音 / 作用音效）。
+   *   重开 / 离开对局时统一掐掉 —— 否则上一局决斗里那串【杀】语音
+   *   会继续响在新对局里（用户实测 bug）。
+   */
+  const oneShots = new Set();
+
   function make(url, volume, loop) {
     const Ctor = AudioCtor();
     if (!Ctor || !url || failed.has(url)) return null;
@@ -244,6 +251,15 @@
   /** play() 可能返回 Promise 也可能不返回；被拒绝 / 抛错都静默 */
   function play(a, url) {
     if (!a || failed.has(url)) return;
+    // 一次性音频登记进来，播完 / 暂停时自动移除（BGM 是 loop，不进这个集合）
+    if (!a.loop) {
+      oneShots.add(a);
+      const off = () => { oneShots.delete(a); };
+      if (typeof a.addEventListener === 'function') {
+        a.addEventListener('ended', off);
+        a.addEventListener('pause', off);
+      }
+    }
     try {
       const p = a.play();
       // 自动播放被策略拒绝 ≠ 文件损坏：只静默，不记入 failed，
@@ -644,6 +660,17 @@
   }
 
   /** 仅供自测：清空内部状态，重新开始一局 */
+  /** ★ 掐掉所有正在播的一次性音频（重开 / 退出对局） */
+  function stopVoices() {
+    oneShots.forEach((a) => {
+      try { a.pause(); } catch (e) { /* 已结束 */ }
+      try { a.currentTime = 0; } catch (e) { /* 只读 */ }
+    });
+    oneShots.clear();
+    lastCard = null;
+    lastSkill = null;
+  }
+
   function reset() {
     if (bgmRetryFn && typeof document !== 'undefined' && document.removeEventListener) {
       try {
@@ -656,6 +683,7 @@
     bgm = null;
     bgmStarted = false;
     bgmPaused = false;
+    oneShots.clear();
     failed.clear();
     dead.clear();
     voiceSets.clear();
@@ -707,6 +735,7 @@
     startBgm: startBgm,
     pauseBgm: pauseBgm,
     stopBgm: stopBgm,
+    stopVoices: stopVoices,
     // ★ 顶栏滑块：BGM 音量档位（0~100，相对 BGM_VOLUME 基准）
     getBgmScale: readBgmScale,
     setBgmScale: setBgmScale,

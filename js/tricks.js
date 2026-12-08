@@ -66,6 +66,14 @@
 
   const log = (msg, cls) => { if (SGS.log) SGS.log(msg, cls); };
 
+  /**
+   * ★ 旧局是否已作废（重开 / 退出对局）。`Game.abandon()` 只置位
+   *   `aborted`，真正的「停」靠每个循环 / await 边界上的这一句：
+   *   否则重开后旧局残留的决斗循环会继续让两边 AI 出【杀】，
+   *   日志与语音一起漏进新对局（用户实测 bug）。
+   */
+  const halted = (game) => !!(game && game.aborted);
+
   /** 十六种锦囊（同时作为 isTrick 的判定来源），目标细节统一读 cards.js */
   const SPECS = {
     wuzhong:  true,
@@ -155,7 +163,12 @@
    * label, faceUp, note} —— 携带来源区域，供后续动画与日志使用。
    * 取牌动作本身由 SGS.Zones.take() 完成，它会从对应区域真正移除这张牌。
    */
-  async function pickTargetCard(game, user, target, card) {
+  async function pickTargetCard(game, user, target, card, opts) {
+    opts = opts || {};
+    // ★【和衷】多结算的第二轮：第一轮可能已经把目标所有「手牌 / 装备区」
+    //   的牌拆光 / 牵走，只剩判定区。这时允许退一步拿判定区的一张 ——
+    //   否则这次结算直接白费（旧实现即如此，AI 会出现「第二轮被取消」）。
+    const allowDelayed = !!opts.allowDelayed;
     // ★ 目标身上已经没有任何牌（典型：【和衷】/ 其它「再结算一次」时，
     //   第一轮把唯一的牌拆走 / 牵走，第二轮无牌可选）：
     //   直接返回 null 跳过这一次结算 —— 绝不能再去弹「目标牌区」面板，
@@ -166,7 +179,8 @@
     }
     let id = null;
     if (game.ui && typeof game.ui.waitTrickCard === 'function') {
-      id = await game.ui.waitTrickCard(game, user, target, card);
+      id = await game.ui.waitTrickCard(game, user, target, card,
+        allowDelayed ? { allowDelayed: true } : undefined);
     }
     if (id) {
       const entry = SGS.Zones.take(target, id);
@@ -175,11 +189,13 @@
     // ★ AI / 自动演示（面板没有给出有效 id）：按「拆顺口径」收窄后再取 ——
     //   队友只拆判定区，敌人只拆手牌 / 装备区；没有符合条件的牌就不拆
     //   （返回 null，效果落空，而不是替敌人解控）。
+    //   allowDelayed 只在多结算的第二轮为 true：此时回退到判定区，
+    //   把这一次结算用足（第一轮不会）。
     if (SGS.Zones && typeof SGS.Zones.stealPool === 'function' &&
         !SGS.isDecider(user)) {
       const ally = !!(game.teamMode && typeof game.isTeammate === 'function' &&
         game.isTeammate(user, target));
-      const pool = SGS.Zones.stealPool(target, ally);
+      const pool = SGS.Zones.stealPool(target, ally, allowDelayed);
       if (!pool.length) return null;
       return SGS.Zones.take(target, pool[Math.floor(Math.random() * pool.length)].id);
     }
@@ -209,6 +225,7 @@
   async function resolveAOE(game, user, targets, need, reason, wxCtx) {
     const needName = SGS.Cards.nameOf(need);
     for (const t of targets) {
+      if (halted(game)) return;        // 旧局已中止：不再逐个目标结算
       if (t.isDead() || game.isEffectNegated(wxCtx, t)) continue;
       // ★ 群体锦囊按使用者起逆时针逐个询问无懈；被无懈的角色完全跳过
       if (wxCtx && await game.askWuXie(wxCtx, t, user)) continue;
@@ -221,6 +238,7 @@
         continue;
       }
       const res = await game.askRespond(t, need, reason);
+      if (halted(game)) return;      // 询问期间被重开：不再写日志 / 不再结算
       if (res) {
         const c = res.card;
         // ★【八卦阵】判定成功是「虚拟响应」：没有实体牌，不移除手牌、
@@ -261,6 +279,7 @@
    */
   async function resolveTaoyuan(game, targets, user, wxCtx) {
     for (const t of targets) {
+      if (halted(game)) return;
       if (t.isDead() || game.isEffectNegated(wxCtx, t)) continue;
       if (wxCtx && await game.askWuXie(wxCtx, t, user)) continue;
       if (t.hp >= t.maxHp) {
@@ -293,6 +312,9 @@
     const shaPlayed = new Map();
     let guard = 0;
     while (guard++ < 40) {
+      // ★ 旧局已中止（重开 / 退出）：立刻收手。这一句是「两个 AI 决斗时
+      //   点重开」不再把【杀】刷进新局日志、也不再反复播【杀】语音的关键。
+      if (halted(game)) return;
       // ★【无双】：与无双角色【决斗】的一方，每次需要连续打出 2 张【杀】。
       //   张数由「上一手打出杀的一方」（other，也就是本轮的对手）的技能钩子
       //   决定，缺省 1 张 —— 无双只约束对手，不会让技能持有者自己多出杀。
@@ -300,7 +322,9 @@
         ? other.hook('duelRespondCount', game, cur) : 1) || 1);
       let failed = false;
       for (let k = 0; k < need; k++) {
+        if (halted(game)) return;
         const res = await game.askRespond(cur, 'sha', '决斗');
+        if (halted(game)) return;      // 询问期间被重开：不写日志、不再结算
         if (!res) { failed = true; break; }
         const c = res.card;
         if (!res.virtual && c) {
@@ -316,6 +340,8 @@
               '】将【' + c.name + '】当【杀】打出'
             : '打出【杀】';
         shaPlayed.set(cur, (shaPlayed.get(cur) || 0) + 1);
+        // ★ 出牌动画期间可能被点了「重开」：写日志前再确认一次
+        if (halted(game)) return;
         log(cur.name + ' ' + txt + ' 响应【决斗】' +
           (need > 1 ? '（第 ' + (k + 1) + '/' + need + ' 张）' : '') + '。', 'sha');
         game.ui.render(game);
@@ -333,6 +359,7 @@
         log(cur.name + (need > 1
           ? ' 无法再打出足够的【杀】（需要 ' + need + ' 张），受到 '
           : ' 无法再打出【杀】，受到 ') + other.name + ' 造成的 ' + amount + ' 点伤害。', 'warn');
+        if (halted(game)) return;
         await game.damage(cur, other, amount);
         return;
       }
@@ -375,6 +402,7 @@
    *   「牌」与「手牌」的区分由 SGS.Zones.conversionCards() 统一约定。
    */
   async function resolveHuogong(game, user, target, card, wxCtx) {
+    if (halted(game)) return;
     if (game.isEffectNegated(wxCtx, target)) return;
     const rule = (user && user.skill && user.skill.huogongRule) || null;
     const peek = !!(rule && rule.peek);
@@ -403,6 +431,7 @@
         // AI（或玩家取消）：优先挑一张使用者手里有同色手牌可弃的
         shown = pickForPeek(user, hand, byColor) || hand[0];
       }
+      if (halted(game)) return;
       log(user.name + ' 发动【' + (SGS.skillNameFor(user, 'play') || '火计') +
         '】，查看 ' + target.name +
         ' 的手牌并展示其中一张。', 'sys');
@@ -488,6 +517,7 @@
    * ★ 主要来源是【破竹】：一张手牌当【出其不意】使用，此时花色取素材牌。
    */
   async function resolveChubuyi(game, user, target, card, wxCtx) {
+    if (halted(game)) return;
     let dealt = false;
     try {
       if (game.isEffectNegated(wxCtx, target)) return false;
@@ -520,6 +550,7 @@
         dest: 'showcase', note: '出其不意展示', keepInHand: true,
         from: target.isHuman ? undefined : 'hero'
       });
+      if (halted(game)) return;
       log(user.name + ' 展示 ' + target.name + ' 的手牌【' + shown.name + '】' +
         (shown.suit || '') + '。', 'trick');
       game.ui.render(game);
@@ -556,6 +587,7 @@
       return;
     }
     const res = await game.askRespond(target, 'sha', '借刀杀人');
+    if (halted(game)) return;
     if (res) {
       // ★ 目标真的使用【杀】：把黄线从目标角色再拉到另一名角色
       //   （与借刀使用阶段那条同轨，走 lane 1 便于和第一条区分）
@@ -563,6 +595,7 @@
         game.ui.showTargetLine(target, other, { lane: 1 });
       }
       await SGS.sleep(300);
+      if (halted(game)) return;
       let sha = res.card;
       if (!sha || res.virtual) {
         sha = {
@@ -594,6 +627,7 @@
           game.ui.render(game);
         }
       });
+      if (halted(game)) return;
       // ★【和衷】：获得牌让手牌数变成 1（0 → 1）同样触发
       if (typeof game.noteHandGained === 'function') game.noteHandGained(user);
       if (game.onEquipmentLost) await game.onEquipmentLost(target, weapon);
@@ -640,6 +674,7 @@
     await SGS.sleep(200);
 
     for (let i = 0; i < order.length && pool.length; i++) {
+      if (halted(game)) return;
       const t = order[i];
       // ★ 五谷丰登也是按座次逐个结算，逐目标询问无懈；被无懈者本轮不拿牌
       if (game.isEffectNegated(wxCtx, t)) continue;
@@ -693,6 +728,7 @@
    */
   async function resolveTiesuo(game, user, targets, card, wxCtx) {
     for (const t of targets) {
+      if (halted(game)) return;
       if (!t || t.isDead()) continue;
       // ★ 铁索连环对每名目标分别询问无懈；重铸不是使用，不进这个函数
       if (game.isEffectNegated(wxCtx, t)) continue;
@@ -714,6 +750,7 @@
    */
   async function use(game, user, card, opts) {
     opts = opts || {};
+    if (halted(game)) return false;    // 旧局已中止：这张锦囊不再开始结算
     const check = canUse(game, user, card);
     if (!check.ok) {
       log(check.reason, 'warn');
@@ -828,6 +865,7 @@
     // 结算轮数：默认 1 轮，【和衷】把它变成 2 轮（其余结算完全同款）
     const rounds = extraRound ? 2 : 1;
     for (let round = 0; round < rounds; round++) {
+      if (halted(game)) return false;
       if (round > 0 && SGS.log) {
         // 只写「再结算一次」，技能名由角色的 extraTrickResolve 自己记录
         log('【' + card.name + '】再结算一次。', 'sys');
@@ -854,7 +892,11 @@
         } else if (card.type === 'guohe' || card.type === 'shunshou') {
           // ④⑤ 过河拆桥 / 顺手牵羊：弹目标牌区面板，选中的那张才结算。
           //    可来自手牌区、装备区四槽或判定区，取牌时已从对应区域移除。
-          const entry = await pickTargetCard(game, user, target, card);
+          //    ★ round > 0（【和衷】多结算的第二轮）：允许在「手牌 / 装备区
+          //    都被拆光」时退一步拿判定区的牌 —— 这张牌已经用出去了，
+          //    宁可拆一张判定区，也不要让这一轮结算白费。
+          const entry = await pickTargetCard(game, user, target, card,
+            { allowDelayed: round > 0 });
           if (entry && card.type === 'guohe') {
             await game.presentCard(entry.card, target, {
               from: 'hero', dest: 'showcase', note: '过河拆桥弃置'

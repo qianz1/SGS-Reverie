@@ -857,6 +857,9 @@
       //    新局真正开局（main.js / 联机会话）会重新 startBgm 从头播放。
       try {
         if (SGS.Audio && typeof SGS.Audio.stopBgm === 'function') SGS.Audio.stopBgm();
+        // ★ 正在播的一次性音频（牌语音 / 技能语音 / 作用音效）也一并掐掉：
+        //   否则上一局残留的一串【杀】会继续响在新对局里。
+        if (SGS.Audio && typeof SGS.Audio.stopVoices === 'function') SGS.Audio.stopVoices();
       } catch (e) { /* 音频不可用不影响重开 */ }
       // ② 读秒与红色读秒框先收（必须在 resolve 之前，避免超时回调再走一遍）
       this.clearAskTimer();
@@ -6720,6 +6723,8 @@
           excludeDelayed: excludeDelayed, need: need, multi: multi,
           handOnly: !!opts.handOnly, onlySuit: opts.onlySuit || null,
           horseOnly: !!opts.horseOnly,
+          // ★【和衷】多结算的第二轮：允许 AI / 自动演示退一步拿判定区的牌
+          allowDelayed: !!opts.allowDelayed,
           allowCancel: !!opts.allowCancel,
           customHint: opts.hint || null
         };
@@ -6745,7 +6750,11 @@
             }
             // ★【顺手牵羊】/【过河拆桥】按「对谁用」收窄素材：
             //   队友只拆判定区，敌人只拿手牌 / 装备区（AI 优化，真人不受限）
-            all = this.trickZoneFilter(all, cur.player, cur.target, cur.trickCard, cur.game);
+            //   ★ 多结算的第二轮（cur.allowDelayed）：收窄后一张都不剩时，
+            //   退一步只拿判定区的牌 —— 这一次结算已经没法退回了，
+            //   与其空过，不如把目标判定区的牌拆掉 / 牵走。
+            all = this.trickZoneFilter(all, cur.player, cur.target,
+              cur.trickCard, cur.game, { allowDelayed: cur.allowDelayed });
             // ★【顺手牵羊】+【张春华】/【沮授】：对面装备区有【诸葛连弩】就先牵它
             //   （连弩对这两个角色是质变，也顺手拆掉对手的多刀）。
             all = this.preferTrickEntries(all, user, cur.trickCard);
@@ -6778,8 +6787,12 @@
      * 没有符合的牌时返回**空数组**：宁可不用，也不乱拆 —— 旧实现会退回
      * 原集合，于是拆掉了队友的手牌 / 替敌人解了控。
      * 真人操作不受此限制：目标牌区面板仍然三个区域都能点。
+     *
+     * opts.allowDelayed（【和衷】多结算的第二轮）：收窄后为空时**只回退到
+     * 判定区**（不含队友的手牌 / 装备区）—— 这张牌已经结算到第二轮，
+     * 空过等于白用一张牌，拆掉目标判定区的一张更划算。
      */
-    trickZoneFilter(entries, user, target, trickCard, game) {
+    trickZoneFilter(entries, user, target, trickCard, game, opts) {
       const list = entries || [];
       const t = trickCard && trickCard.type;
       if (t !== 'shunshou' && t !== 'guohe' && t !== 'liyu') return list;
@@ -6787,6 +6800,10 @@
       const ally = !!(g && g.teamMode && typeof g.isTeammate === 'function' &&
         g.isTeammate(user, target));
       const out = list.filter((e) => (ally ? e.zone === 'delayed' : e.zone !== 'delayed'));
+      // ★ 多结算第二轮的回退：**只**放开判定区，绝不把队友手牌 / 装备搭进来
+      if (!out.length && opts && opts.allowDelayed) {
+        return list.filter((e) => e.zone === 'delayed');
+      }
       // ★【利驭】：吕布有存活队友时优先拿非装备牌 —— 拿装备会触发「对手指定
       //   吕布那边的人挨【决斗】」（lvbu.pickDuelVictim），等于替对手打队友。
       //   与 game.pickDisposables 共用 ai.liyuPreferPool 这一份口径。

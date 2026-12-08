@@ -3862,3 +3862,290 @@ body.room-picking #app .hero-card { box-shadow: 0 0 0 1px rgba(217,178,106,.18) 
 /* ★ .hidden 是按需声明的：房间里的「开始游戏」按钮（客机隐藏）与
    「随机阵营」开关（斗地主隐藏）此前漏了规则，类名加了却依然显示。 */
 .btn.hidden, .room-toggle.hidden { display: none !important; }
+
+/* ==========================================================
+   演武（选将界面右上角）
+   ----------------------------------------------------------
+   · .pick-sandbox：与左上角「返回主界面」同款胶囊按钮，镜像到右上角；
+   · .sandbox-panel：整层**不透明**的全屏面板（半透明会透出下层的角色框 /
+     手牌，看着像花屏 —— 观星面板踩过），布局为
+     上=标题与模式、中=号位行（左）+ 武将网格（右）、下=提示与按钮。
+   · 号位行显示「位次 · 身份（阵营）· 先手」，身份由号位决定（规则层同源），
+     面板里不再提供会与 teamOfSeat 冲突的阵营开关。
+   ========================================================== */
+.pick-sandbox {
+  position: fixed;
+  right: clamp(10px, 2vw, 26px);
+  top: clamp(10px, 2vh, 22px);
+  z-index: 6;
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: clamp(6px, 1vh, 9px) clamp(12px, 1.6vw, 18px);
+  font-family: inherit;
+  font-size: clamp(11px, 1.3vw, 14px);
+  letter-spacing: .1em;
+  color: #ffe6ad;
+  background: linear-gradient(180deg, rgba(48,38,22,.9), rgba(22,16,10,.94));
+  border: 1px solid rgba(240,205,130,.6);
+  border-radius: 999px;
+  cursor: pointer;
+  box-shadow: 0 4px 16px rgba(0,0,0,.5), inset 0 1px 0 rgba(255,236,190,.16);
+  transition: transform .16s ease, border-color .16s ease, color .16s ease;
+}
+.pick-sandbox:hover {
+  color: #fff4d2;
+  border-color: rgba(255,225,150,.95);
+  transform: translateY(-1px);
+}
+.pick-sandbox:active { transform: translateY(0) scale(.98); }
+.pick-sandbox-ico { font-size: 1.05em; line-height: 1; }
+
+/* —— 面板整层 —— */
+.sandbox-panel {
+  position: fixed; inset: 0; z-index: 36;
+  display: flex; flex-direction: column;
+  box-sizing: border-box;
+  padding: clamp(10px, 2.2vh, 22px) clamp(12px, 2.6vw, 36px);
+  color: #e9dfc9;
+  background:
+    radial-gradient(ellipse 78% 56% at 50% -6%, rgba(56,84,116,.62), transparent 72%),
+    linear-gradient(180deg, #0d1727 0%, #101b2b 46%, #0a121c 100%);
+  font-family: "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  overflow: hidden;
+}
+.sandbox-panel.hidden { display: none; }
+.sb-shell {
+  flex: 1 1 auto; min-height: 0;
+  display: flex; flex-direction: column; gap: clamp(6px, 1.4vh, 14px);
+}
+
+/* —— 头部 —— */
+.sb-head {
+  flex: 0 0 auto;
+  display: flex; align-items: flex-start; justify-content: space-between;
+  gap: 12px;
+}
+.sb-head-main { min-width: 0; }
+.sb-kicker {
+  font-size: clamp(9px, 1.15vh, 12px); letter-spacing: .26em;
+  color: rgba(240,207,130,.72);
+}
+.sb-title {
+  margin: 2px 0 4px;
+  display: flex; align-items: center; gap: 10px;
+  font-family: "SGSHanYiWeiBei", "STKaiti", "KaiTi", serif;
+  font-size: clamp(18px, 3.4vh, 30px); letter-spacing: .1em; font-weight: 800;
+  color: #ffe6ad;
+  text-shadow: 0 2px 10px rgba(0,0,0,.8);
+}
+.sb-mode {
+  font-family: inherit; font-size: clamp(10px, 1.4vh, 13px);
+  font-weight: 400; letter-spacing: .18em;
+  color: #cfe4ff; border: 1px solid rgba(140,190,255,.45);
+  border-radius: 999px; padding: 1px 10px;
+}
+.sb-sub {
+  margin: 0; font-size: clamp(10px, 1.35vh, 13px); line-height: 1.5;
+  letter-spacing: .04em; color: rgba(206,196,174,.84);
+}
+.sb-close {
+  flex: 0 0 auto;
+  width: clamp(28px, 4.2vh, 38px); height: clamp(28px, 4.2vh, 38px);
+  display: grid; place-items: center;
+  font-family: inherit; font-size: clamp(13px, 2vh, 17px); line-height: 1;
+  color: #e7d8b8; background: rgba(12,10,8,.72);
+  border: 1px solid rgba(214,178,110,.45); border-radius: 50%;
+  cursor: pointer;
+  transition: border-color .16s, color .16s, transform .16s;
+}
+.sb-close:hover { color: #fff2cf; border-color: rgba(255,225,150,.9); transform: rotate(90deg); }
+
+/* —— 中部两栏：号位行 / 武将网格 —— */
+.sb-body {
+  flex: 1 1 auto; min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(228px, 34%) 1fr;
+  gap: clamp(8px, 1.4vw, 18px);
+}
+.sb-rows {
+  min-height: 0; overflow-y: auto;
+  display: flex; flex-direction: column; gap: clamp(5px, 1vh, 10px);
+  padding-right: 2px;
+  overscroll-behavior: contain;
+}
+.sb-row {
+  flex: 0 0 auto;
+  padding: clamp(5px, 1vh, 9px) clamp(8px, 1.1vw, 12px);
+  border: 1px solid rgba(214,178,110,.26);
+  border-radius: 10px;
+  background: rgba(20,17,12,.7);
+  cursor: pointer;
+  transition: border-color .16s, background .16s, box-shadow .16s;
+}
+.sb-row:hover { border-color: rgba(240,205,130,.62); }
+.sb-row.active {
+  border-color: #f0cf82;
+  background: linear-gradient(180deg, rgba(52,40,18,.9), rgba(26,20,12,.92));
+  box-shadow: 0 0 0 1px rgba(240,205,130,.35) inset, 0 6px 20px rgba(0,0,0,.45);
+}
+.sb-row-top {
+  display: flex; align-items: center; gap: 6px;
+  font-size: clamp(9px, 1.3vh, 12px);
+  color: rgba(214,222,232,.74);
+}
+.sb-place { letter-spacing: .14em; color: #f0cf82; }
+.sb-role {
+  border-radius: 999px; padding: 0 8px; line-height: 1.7;
+  border: 1px solid rgba(160,200,255,.35); color: #bcd6f7;
+}
+.sb-side-A { border-color: rgba(240,205,130,.5); color: #ffe0a3; }
+.sb-side-B { border-color: rgba(150,215,235,.5); color: #bfeaf7; }
+.sb-first {
+  border-radius: 999px; padding: 0 8px; line-height: 1.7;
+  border: 1px solid rgba(240,152,120,.45); color: #ffc7ad;
+}
+.sb-who {
+  margin-left: auto;
+  font-family: inherit; font-size: clamp(9px, 1.25vh, 12px);
+  padding: 1px 11px; border-radius: 999px;
+  color: #e7d8b8; background: rgba(10,9,7,.85);
+  border: 1px solid rgba(214,178,110,.5);
+  cursor: pointer;
+  transition: background .16s, color .16s, border-color .16s;
+}
+.sb-who:hover { border-color: rgba(255,225,150,.9); }
+.sb-who.me {
+  color: #0b1a15; background: #7fe3c0; border-color: #7fe3c0; font-weight: 700;
+}
+.sb-row-main {
+  display: flex; align-items: center; gap: clamp(6px, .9vw, 10px);
+  margin-top: clamp(3px, .6vh, 6px);
+}
+/* ★ 号位行里的武将 = 选将界面同一个 .hero-card.pick-hero，只改尺寸变量。
+   名字 / 势力 / 体力圆点 / 立绘全部沿用角色框自己的规则，不做另一套画法。 */
+.sb-mini {
+  --hero-h: clamp(72px, 12.5vh, 94px);
+  --faction-fs: 10px;
+  --pip-size: 5px;
+  --pip-gap: 2px;
+  --hp-bottom: 9px;
+  --hero-label-left: 4px;
+  --name-top: calc(4px + var(--faction-fs) + 4px);
+  flex: 0 0 auto;
+}
+/* 行内不做上浮（一上浮整行会跟着抖），信息浮层也只在右侧大卡上出现 */
+.sb-mini:hover { transform: none; }
+.sb-mini .hero-info { display: none; }
+.sb-mini .hero-hp .hp-num { top: -11px; font-size: 8px; }
+.sb-name {
+  min-width: 0;
+  display: flex; flex-direction: column;
+  font-size: clamp(12px, 1.85vh, 16px); line-height: 1.25; color: #f4ead6;
+}
+.sb-name i {
+  font-style: normal; font-size: clamp(9px, 1.25vh, 11px);
+  color: rgba(200,190,168,.72);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.sb-pick {
+  min-height: 0; display: flex; flex-direction: column;
+  border: 1px solid rgba(214,178,110,.22);
+  border-radius: 10px;
+  background: rgba(10,14,22,.55);
+  overflow: hidden;
+}
+.sb-pick-head {
+  flex: 0 0 auto;
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 10px; flex-wrap: wrap;
+  padding: clamp(5px, .9vh, 8px) clamp(8px, 1.1vw, 12px);
+  border-bottom: 1px solid rgba(214,178,110,.18);
+}
+.sb-pick-title { font-size: clamp(10px, 1.5vh, 13px); color: #e6d7b4; letter-spacing: .06em; }
+.sb-pick-title b { color: #ffd98a; }
+.sb-factions { display: flex; gap: 4px; flex-wrap: wrap; }
+.sb-fbtn {
+  font-family: inherit; font-size: clamp(9px, 1.3vh, 12px);
+  padding: 2px 9px; border-radius: 999px;
+  color: #d8ccb2; background: rgba(0,0,0,.28);
+  border: 1px solid rgba(214,178,110,.3);
+  cursor: pointer;
+  transition: background .14s, color .14s, border-color .14s;
+}
+.sb-fbtn:hover { border-color: rgba(240,205,130,.75); }
+.sb-fbtn.active {
+  color: #17110a; font-weight: 700;
+  background: linear-gradient(180deg, #ffe6ad, #e2b25a);
+  border-color: #f0cf82;
+}
+.sb-grid {
+  flex: 1 1 auto; min-height: 0; overflow-y: auto;
+  display: grid; align-content: start; justify-items: center;
+  grid-template-columns: repeat(auto-fill, minmax(88px, 1fr));
+  column-gap: clamp(4px, .9vw, 12px);
+  row-gap: clamp(10px, 2vh, 18px);   /* 让出框下沿的号位角标 */
+  padding: clamp(6px, 1vw, 10px);
+  overscroll-behavior: contain;
+}
+/* ★ 网格里的武将同样是选将界面同款角色框，尺寸压小一档 */
+.sb-hero {
+  --hero-h: clamp(100px, 16vh, 126px);
+  --faction-fs: clamp(10px, 1.6vh, 12px);
+  --pip-size: 6px;
+  --pip-gap: 2px;
+  --hp-bottom: 11px;
+  --hero-label-left: 5px;
+  --name-top: calc(4px + var(--faction-fs) + 4px);
+}
+.sb-hero .hero-hp .hp-num { top: -12px; font-size: 8px; }
+.sb-hero .hero-info { font-size: clamp(9px, 1.3vh, 12px); }
+.sb-slot { position: relative; cursor: pointer; }
+.sb-slot.used { cursor: not-allowed; }
+.sb-slot.used .sb-hero {
+  opacity: .4; filter: grayscale(.55);
+  cursor: not-allowed;
+}
+.sb-slot.used:hover .sb-hero { border-color: #8a6d45; }
+.sb-slot.on .sb-hero {
+  border-color: #f0cf82;
+  box-shadow: 0 0 0 2px rgba(240,205,130,.42), 0 8px 22px rgba(0,0,0,.55),
+              inset 0 0 18px rgba(120,80,30,.25);
+}
+/* 号位角标（已占用的武将）：贴在角色框下沿 */
+.sb-badge {
+  position: absolute; left: 50%; bottom: -9px; transform: translateX(-50%);
+  z-index: 6; pointer-events: none;
+  font-size: clamp(8px, 1.1vh, 10px); line-height: 1.6;
+  padding: 0 8px; border-radius: 999px; white-space: nowrap;
+  color: #17110a; background: rgba(240,205,130,.9);
+  border: 1px solid rgba(255,236,190,.9);
+  box-shadow: 0 2px 8px rgba(0,0,0,.5);
+}
+.sb-slot.on .sb-badge { background: #ffd98a; }
+
+/* —— 底部 —— */
+.sb-foot {
+  flex: 0 0 auto;
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 10px; flex-wrap: wrap;
+}
+.sb-hint {
+  font-size: clamp(9px, 1.3vh, 12px); letter-spacing: .04em;
+  color: rgba(240,207,130,.8);
+}
+.sb-foot-btns { display: flex; gap: 8px; margin-left: auto; }
+.btn[disabled] { opacity: .45; cursor: not-allowed; }
+
+/* 窄屏 / 矮屏：两栏改上下，字号收紧 */
+@media (max-width: 760px) {
+  .sb-body { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
+  .sb-rows { max-height: 34vh; }
+  .sb-grid { grid-template-columns: repeat(auto-fill, minmax(76px, 1fr)); }
+  .sb-hero { --hero-h: clamp(78px, 13vh, 96px); }
+}
+@media (max-height: 430px) {
+  .sb-sub { display: none; }
+  .sb-title { font-size: clamp(15px, 3vh, 22px); }
+  .sb-hero { --hero-h: clamp(74px, 17vh, 90px); }
+  .sb-mini { --hero-h: clamp(52px, 15vh, 66px); --faction-fs: 8px; --pip-size: 4px; }
+  .sb-mini .hero-hp .hp-num { display: none; }
+}
