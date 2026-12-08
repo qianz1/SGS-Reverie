@@ -30,6 +30,8 @@
   const SGS = global.SGS || (global.SGS = {});
 
   const MODE_LABEL = { '1v1': '单挑', '2v2': '组队', ddz: '斗地主' };
+  /** 底部提示语默认文案（消息淡出后回落到这句） */
+  const HINT_DEFAULT = '点角色行切换编辑号位 · 同一武将不可重复 · 「你」只能有一个号位';
   const FACTIONS = ['全', '神', '魏', '蜀', '吴', '群', '晋'];
 
   function $(id) {
@@ -102,8 +104,11 @@
       return null;
     }
     if (!state || state.mode !== m) {
-      state = { mode: m, rows: defaultRows(m), editing: 0, faction: '全', msg: '' };
+      state = { mode: m, rows: defaultRows(m), editing: 0, faction: '全', query: '', msg: '' };
     }
+    // 每次打开都回到「全 + 空搜索」，不带着上次的关键词进面板
+    state.faction = '全';
+    state.query = '';
     render(ui);
     const panel = $('sandbox-panel');
     if (panel && panel.classList) panel.classList.remove('hidden');
@@ -242,13 +247,15 @@
 
   /**
    * 武将卡面：**复用选将界面同一个生成器**（`ui.pickHeroHTML`）—— 立绘、势力纯文字、
-   * 竖排名字、体力圆点、长按看技能，两处外观完全一致。
+   * 竖排名字、体力圆点，两处外观完全一致。
+   * ★ 演武只挑武将、不展示角色介绍 → 传 `noInfo`，卡面不生成 `.hero-info`
+   *   浮层（也不绑长按），卡片下方不必再为介绍留空间。
    * 没有真界面（自测 / 极简环境）时退化成同结构的简版卡面，DOM 契约不变。
    */
   function cardHTML(ui, c, cls) {
     if (!c) return '';
     if (ui && typeof ui.pickHeroHTML === 'function') {
-      return ui.pickHeroHTML(c, { cls: cls });
+      return ui.pickHeroHTML(c, { cls: cls, noInfo: true });
     }
     const faction = c.faction || '群';
     const shown = nameOf(c);
@@ -289,40 +296,113 @@
     }).join('') + '</div>';
   }
 
-  function gridHTML(ui) {
+  /** 当前筛选 / 搜索下的武将（关键词与选将界面同一口径：SGS.matchesCharQuery） */
+  function filteredChars() {
+    const q = String(state.query || '').trim();
+    return allChars().filter((c) => {
+      if (state.faction !== '全' && (c.faction || '群') !== state.faction) return false;
+      return SGS.matchesCharQuery ? SGS.matchesCharQuery(c, q) : true;
+    });
+  }
+
+  /** 武将网格的内容（筛选为空时给一张「清空筛选」的空态） */
+  function slotsHTML(ui) {
     const seats = state.rows;
     const editing = seats[state.editing] || seats[0];
     const usedBy = (id) => seats.find((r) => r.charId === id);
-    const chars = allChars().filter((c) =>
-      state.faction === '全' || (c.faction || '群') === state.faction);
+    const chars = filteredChars();
+    if (!chars.length) {
+      const cond = [
+        state.faction !== '全' ? '势力「' + state.faction + '」' : '',
+        String(state.query || '').trim() ? '关键词「' + String(state.query).trim() + '」' : ''
+      ].filter(Boolean).join(' · ');
+      return '<div class="sb-empty">' +
+        '<div class="sb-empty-mark">✦</div>' +
+        '<p>没有符合条件的武将' + (cond ? '（' + esc(cond) + '）' : '') + '</p>' +
+        '<button id="sb-reset" class="sb-empty-reset" type="button">清空筛选</button>' +
+      '</div>';
+    }
+    return chars.map((c) => {
+      const owner = usedBy(c.id);
+      const on = owner && editing && owner.seat === editing.seat;
+      const used = owner && !on;
+      // ★ 与选将界面同款角色框（.hero-card.pick-hero）；号位角标贴在框下沿
+      return '<div class="sb-slot pick-slot' + (on ? ' on' : '') + (used ? ' used' : '') +
+        '" data-id="' + esc(c.id) + '">' +
+        cardHTML(ui, c, 'sb-hero') +
+        (owner ? '<span class="sb-badge">' + esc(owner.place) +
+          (owner.isHuman ? ' · 你' : '') + '</span>' : '') +
+      '</div>';
+    }).join('');
+  }
+
+  /**
+   * 搜索框 + 势力筛选：**直接复用选将界面的 .pick-tools / .pick-search / .pf-btn**，
+   * 两处外观（含势力色圆点、active 高亮）完全一致，只是宽度撑满右栏。
+   */
+  function pickToolsHTML() {
+    const q = String(state.query || '');
+    return '<div class="pick-tools">' +
+      '<label class="pick-search' + (q.trim() ? ' has-query' : '') +
+        '" id="sb-search-wrap">' +
+        '<span class="pick-search-ico" aria-hidden="true"></span>' +
+        '<input id="sb-search" class="pick-search-input" type="search"' +
+          ' placeholder="搜索武将 / 称号 / 技能" autocomplete="off" spellcheck="false"' +
+          ' value="' + esc(q) + '">' +
+        '<button id="sb-search-clear" class="pick-search-clear" type="button"' +
+          ' aria-label="清空搜索">×</button>' +
+      '</label>' +
+      '<div class="pick-factions" id="sb-factions">' + FACTIONS.map((f) =>
+        '<button class="pf-btn' + (state.faction === f ? ' active' : '') +
+        '" data-faction="' + esc(f) + '" type="button">' + esc(f) + '</button>'
+      ).join('') + '</div>' +
+    '</div>';
+  }
+
+  function gridHTML(ui) {
+    const editing = state.rows[state.editing] || state.rows[0];
     return '<section class="sb-pick">' +
       '<div class="sb-pick-head">' +
-        '<span class="sb-pick-title">为 <b>' + esc(editing ? editing.place : '') +
-          '</b> 选择武将</span>' +
-        '<div class="sb-factions">' + FACTIONS.map((f) =>
-          '<button class="sb-fbtn' + (state.faction === f ? ' active' : '') +
-          '" data-faction="' + esc(f) + '" type="button">' + esc(f) + '</button>'
-        ).join('') + '</div>' +
+        '<span class="sb-pick-title">为 <b id="sb-pick-editing">' +
+          esc(editing ? editing.place : '') + '</b> 选择武将</span>' +
+        pickToolsHTML() +
       '</div>' +
-      '<div id="sb-grid" class="sb-grid">' + chars.map((c) => {
-        const owner = usedBy(c.id);
-        const on = owner && editing && owner.seat === editing.seat;
-        const used = owner && !on;
-        // ★ 与选将界面同款角色框（.hero-card.pick-hero）；号位角标贴在框下沿
-        return '<div class="sb-slot pick-slot' + (on ? ' on' : '') + (used ? ' used' : '') +
-          '" data-id="' + esc(c.id) + '">' +
-          cardHTML(ui, c, 'sb-hero') +
-          (owner ? '<span class="sb-badge">' + esc(owner.place) +
-            (owner.isHuman ? ' · 你' : '') + '</span>' : '') +
-        '</div>';
-      }).join('') + '</div>' +
+      '<div id="sb-grid" class="sb-grid">' + slotsHTML(ui) + '</div>' +
     '</section>';
+  }
+
+  /**
+   * 只重绘「武将网格」这一块：搜索框每敲一个字都全量重绘面板会把输入框
+   * 整个换掉（丢焦点、光标跳位、中文输入法打断），所以打字 / 切势力时
+   * 只换 `#sb-grid` 的内容，并同步标题、按钮高亮、清空按钮显隐。
+   */
+  function renderGrid(ui) {
+    if (!state) return;
+    const editing = state.rows[state.editing] || state.rows[0];
+    const title = $('sb-pick-editing');
+    if (title) title.textContent = editing ? editing.place : '';
+    const box = $('sb-grid');
+    if (box) {
+      box.innerHTML = slotsHTML(ui);
+      box.scrollTop = 0;
+    }
+    const wrap = $('sb-search-wrap');
+    if (wrap && wrap.classList) {
+      wrap.classList.toggle('has-query', !!String(state.query || '').trim());
+    }
+    const bar = $('sb-factions');
+    if (bar && typeof bar.querySelectorAll === 'function') {
+      Array.prototype.forEach.call(bar.querySelectorAll('.pf-btn'), (b) => {
+        if (!b || !b.classList) return;
+        b.classList.toggle('active',
+          !!(b.dataset && b.dataset.faction === state.faction));
+      });
+    }
   }
 
   function footHTML() {
     return '<footer class="sb-foot">' +
-      '<span id="sb-hint" class="sb-hint">' + esc(state.msg ||
-        '点角色行切换编辑号位 · 同一武将不可重复 · 「你」只能有一个号位') + '</span>' +
+      '<span id="sb-hint" class="sb-hint">' + esc(state.msg || HINT_DEFAULT) + '</span>' +
       '<div class="sb-foot-btns">' +
         '<button id="sb-random" class="btn tiny" type="button">随机 AI 武将</button>' +
         '<button id="sb-cancel" class="btn" type="button">取消</button>' +
@@ -341,15 +421,7 @@
       rowsHTML(ui) + gridHTML(ui) + '</div>' + footHTML();
     const next = $('sb-grid');
     if (next) next.scrollTop = keepTop;
-    // ★ 角色框的长按 / 点击看技能：直接复用局内与选将界面同一个绑定
-    //   （每次重绘都是全新 DOM，绑在新元素上即可，不会重复监听）。
-    if (ui && typeof ui.bindHoldInfo === 'function' &&
-        typeof panel.querySelectorAll === 'function') {
-      const cards = panel.querySelectorAll('.sb-hero');
-      Array.prototype.forEach.call(cards, (el) => {
-        ui.bindHoldInfo(el, { group: () => cards });
-      });
-    }
+    // ★ 演武不展示角色介绍：卡面里没有 `.hero-info`，也就不绑长按浮层。
     // 提示语（「该武将已在 2 号位」这类）自动淡出：2.2s 后清掉并重绘一次
     if (state._msgTimer && typeof clearTimeout === 'function') clearTimeout(state._msgTimer);
     state._msgTimer = null;
@@ -359,7 +431,10 @@
         state.msg = '';
         const p = $('sandbox-panel');
         if (!p || !p.classList || p.classList.contains('hidden')) return;
-        render(ui);
+        // ★ 只把提示行改回默认文案：整层重绘会把搜索框整个换掉，
+        //   万一用户这时正在输入（中文输入法），光标 / 候选词都会被打断。
+        const hint = $('sb-hint');
+        if (hint) hint.textContent = HINT_DEFAULT;
       }, 2200);
     }
   }
@@ -372,10 +447,29 @@
     if (t.closest('#sb-close') || t.closest('#sb-cancel')) { close(ui); return; }
     if (t.closest('#sb-start')) { startWith(ui); return; }
     if (t.closest('#sb-random')) { randomizeAi(); state.msg = ''; render(ui); return; }
+    // 清空搜索：只重绘网格（输入框本身不动，焦点留在框里）
+    if (t.closest('#sb-search-clear')) {
+      state.query = '';
+      const input = $('sb-search');
+      if (input) input.value = '';
+      renderGrid(ui);
+      if (input && typeof input.focus === 'function') input.focus();
+      return;
+    }
+    // 空态里的「清空筛选」：势力与关键词一起复位
+    if (t.closest('#sb-reset')) {
+      state.query = '';
+      state.faction = '全';
+      const input = $('sb-search');
+      if (input) input.value = '';
+      renderGrid(ui);
+      return;
+    }
+    // 势力筛选：直接复用选将界面的 .pf-btn（顺序 / 样式同源）
+    const fb = t.closest('.pf-btn');
+    if (fb) { state.faction = fb.dataset.faction || '全'; renderGrid(ui); return; }
     const who = t.closest('.sb-who');
     if (who) { setHuman(who.dataset.seat); state.msg = ''; render(ui); return; }
-    const fb = t.closest('.sb-fbtn');
-    if (fb) { state.faction = fb.dataset.faction || '全'; render(ui); return; }
     const row = t.closest('.sb-row');
     if (row) {
       state.editing = Math.max(0, indexOfSeat(row.dataset.seat));
@@ -396,6 +490,18 @@
    * 挂到 UI 上（只绑一次）：选将界面右上角的「演武」按钮 + 面板内的事件委托。
    * 由 main.js 在 `ui.init()` 之后调用。
    */
+  /** 搜索框输入：实时筛选，只重绘网格那一块（保住焦点与光标） */
+  function onInput(ui, e) {
+    const t = e && e.target;
+    if (!t || t.id !== 'sb-search' || !state) return;
+    state.query = String(t.value || '');
+    const wrap = $('sb-search-wrap');
+    if (wrap && wrap.classList) {
+      wrap.classList.toggle('has-query', !!state.query.trim());
+    }
+    renderGrid(ui);
+  }
+
   function attach(ui) {
     const btn = $('btn-sandbox');
     if (btn && typeof btn.addEventListener === 'function' && !btn._sbBound) {
@@ -406,6 +512,9 @@
     if (panel && typeof panel.addEventListener === 'function' && !panel._sbBound) {
       panel._sbBound = true;
       panel.addEventListener('click', (e) => onClick(ui, e));
+      // ★ 搜索框是「边打边筛」：input 事件单独挂；输入框不在每次重绘的范围内
+      //   （只换 #sb-grid），所以光标 / 输入法状态不会被清掉。
+      panel.addEventListener('input', (e) => onInput(ui, e));
     }
     // Esc 收起面板（面板是整层覆盖，只留一个 ✕ 不够顺手）
     if (typeof document !== 'undefined' && typeof document.addEventListener === 'function' &&

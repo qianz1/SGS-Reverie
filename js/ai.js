@@ -130,6 +130,70 @@
     }
 
     /**
+     * ★（AI 优化）这张牌在**出牌阶段**是不是根本用不出去（俗称「死牌」）。
+     *   用途：敌方只剩一人时，把【铁索连环】重铸换牌 —— 换掉的这张必须
+     *   本来就是用不掉的牌（♣【闪】/ ♣【无懈可击】/ 打不到人的【杀】/
+     *   满血时的【桃】/ 已喝过酒的【酒】/ 不满足条件的锦囊），
+     *   绝不能为了重铸把 ♣【杀】、♣【桃】、♣ 装备这种好牌烧掉。
+     *   ★ 与 pickTrick 的口径保持一致：AI 主动不会用的牌（自伤【闪电】、
+     *     没得拆的顺手 / 顺拆、没有目标的火攻、白给对手回血的桃园）同样算死牌。
+     */
+    cardWastedInPlay(game, player, card) {
+      if (!card) return true;
+      const type = card.type;
+      // 【闪】/【无懈可击】出牌阶段没有主动使用的入口
+      if (type === 'shan' || type === 'wuxiekeji') return true;
+      if (SGS.Cards.isSha(type)) {
+        return !(typeof player.canPlaySha === 'function' && player.canPlaySha()) ||
+          this.shaTargets(game, player).length === 0;
+      }
+      if (type === 'tao') return (player.hp || 0) >= (player.maxHp || 0);
+      if (type === 'jiu') return !!player.jiuUsed;
+      if (SGS.Cards.isEquip(type)) return false;        // 装备总能穿，留着
+      if (!SGS.Cards.isTrick(type)) return false;
+      if (!SGS.Tricks.canUse(game, player, card).ok) return true;
+      if (type === 'shandian' && this.lightningIsTrap(player)) return true;
+      if ((type === 'shunshou' || type === 'guohe') &&
+          !this.hasStealTarget(game, player, card)) return true;
+      if (type === 'huogong' && !this.huogongTargets(game, player, card).length) return true;
+      if (type === 'taoyuan' && (player.hp || 0) >= (player.maxHp || 0)) return true;
+      return false;
+    }
+
+    /**
+     * ★（AI 优化）敌方只剩一人时，优先**重铸**【铁索连环】。
+     *   只有一名敌人时连环几乎没有收益：敌人只能被连一个人（没有第二名
+     *   角色可供传导），把自己连上又等于把属性伤害引回自己身上 ——
+     *   不如弃掉摸一张（重铸不视为使用，不消耗出牌阶段任何次数）。
+     *   · 手上有真【铁索连环】→ 直接重铸；
+     *   · 【连环】（庞统）转化 → **只重铸本来就用不出去的 ♣ 牌**，
+     *     ♣【杀】/♣【桃】/♣ 装备 / 能用的 ♣ 锦囊一律留着正常用。
+     *   返回 `{ card, opts }` 或 null（opts 里的 skillName 让 UI 播技能语音）。
+     */
+    pickReforgeTiesuo(game, player) {
+      if (!game || !player || !player.hand || !player.hand.length) return null;
+      // 敌方存活人数必须恰好 1；一个敌人都没有（已分出胜负）也不重铸
+      if (this.enemiesOf(player).length !== 1) return null;
+      // ① 真【铁索连环】：直接重铸（优先用真牌，转化素材留给别处）
+      const real = player.hand.find((c) => c && c.type === 'tiesuolianhuan');
+      if (real) return { card: real, opts: {} };
+      // ②【连环】♣ 转化重铸：只挑「用不掉」的那张
+      const sk = player.skill || {};
+      const conv = (sk.conversions || []).find(
+        (c) => c.to === 'tiesuolianhuan' && c.reforge);
+      if (!conv || typeof player.canUseAsType !== 'function') return null;
+      const card = player.hand.find((c) => c &&
+        SGS.Cards.matchesFrom(c, conv.from) &&
+        player.canUseAsType(c, 'tiesuolianhuan') &&
+        this.cardWastedInPlay(game, player, c));
+      if (!card) return null;
+      return {
+        card: card,
+        opts: { skillName: conv.skill || '连环' }
+      };
+    }
+
+    /**
      * ★【利驭】选牌口径（`game.pickDisposables({type:'liyu'})` 与
      *   `ui.trickZoneFilter` 共用）：吕布拿到**装备牌**时会触发「被拿牌的角色
      *   指定另一名角色，吕布视为对其使用【决斗】」—— 而对方一定会指「吕布那边
@@ -306,6 +370,19 @@
         if (done === false) break;
         if (!SGS.canUseSkillAction(player, action.name, 'play')) break;
         await SGS.sleep(200);
+      }
+
+      // 2.8) ★（AI 优化）敌方只剩一人：先把【铁索连环】重铸换掉。
+      //      连环只能在多名角色之间传导伤害，单敌人时几乎没有收益；
+      //      重铸不视为使用、不占用任何次数，还能换一张可能更好的牌。
+      //      （【连环】转化只重铸本来用不掉的 ♣ 牌，详见 pickReforgeTiesuo）
+      guard = 0;
+      while (guard++ < 3 && typeof g.reforge === 'function') {
+        const pick = this.pickReforgeTiesuo(g, player);
+        if (!pick) break;
+        await g.reforge(player, pick.card, pick.opts);
+        await SGS.sleep(300);
+        if (g.over) return;
       }
 
       // 3) 用锦囊：无中生有 > 火攻 > 借刀杀人 > 桃园结义 > 顺手牵羊 >

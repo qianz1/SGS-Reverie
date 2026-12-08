@@ -245,6 +245,26 @@
   };
 
   /**
+   * ★ 角色是否命中搜索关键词 —— **选将界面与演武面板共用这一份口径**：
+   *   可搜「显示名 / 完整名 / 介绍名 / 称号 / 头像字 / 势力」，
+   *   以及每个技能的「技能名 / 技能称号 / 技能描述」。
+   *   空关键词（或纯空白）视为全部命中。
+   * @param {object} c 角色数据（characters/*.js 导出对象）
+   * @param {string} query
+   * @returns {boolean}
+   */
+  SGS.matchesCharQuery = function (c, query) {
+    if (!c) return false;
+    const q = String(query == null ? '' : query).trim().toLowerCase();
+    if (!q) return true;
+    const skills = c.skills || (c.skill ? [c.skill] : []);
+    const hay = [c.displayName, c.name, c.introName, c.title, c.avatar, c.faction]
+      .concat(skills.map((sk) => (sk ? [sk.name, sk.titles, sk.desc].filter(Boolean).join(' ') : '')))
+      .filter(Boolean).join(' ').toLowerCase();
+    return hay.indexOf(q) >= 0;
+  };
+
+  /**
    * 生成角色图片文件名。
    * data.image 可以写完整名（SHU-ZhangFei.webp），也可以只写名字拼音
    * （ZhangFei.webp）——后者会按 data.faction 自动补上势力前缀，避免新增

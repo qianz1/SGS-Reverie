@@ -1304,7 +1304,7 @@
             ? '三人快局 \u00A0·\u00A0 叫地主 / 农民联手，一方全灭即分胜负'
             : '另一位武将由 AI 或联机对手执掌 \u00A0·\u00A0 先阵亡的一方落败';
       }
-      // ★ 选将顺序：先按势力（神 → 晋 → 魏 → 蜀 → 吴 → 群），
+      // ★ 选将顺序：先按势力（神 → 魏 → 蜀 → 吴 → 群 → 晋），
       //   同势力内保持角色登场先后（Object.keys 的原始顺序 = 脚本引入顺序）。
       //   口径与筛选栏按钮顺序同源（SGS.FACTION_ORDER），别再各写一套。
       const allChars = Object.keys(SGS.Characters)
@@ -1427,19 +1427,11 @@
     /** 当前筛选条件下可见的角色 */
     filteredPickChars() {
       const faction = this._pickFaction || '全';
-      const q = String(this._pickQuery || '').trim().toLowerCase();
-      return (this._pickChars || []).filter((c) => {
-        if (faction !== '全' && (c.faction || '群') !== faction) return false;
-        if (!q) return true;
-        const skills = c.skills || (c.skill ? [c.skill] : []);
-        // 可搜：显示名 / 完整名 / 介绍名 / 称号 / 势力 / 技能名与描述
-        const hay = [
-          displayNameOf(c), c.name, c.introName, c.title, c.avatar, c.faction
-        ].concat(skills.map((sk) =>
-          [sk.name, sk.titles, sk.desc].filter(Boolean).join(' ')))
-          .filter(Boolean).join(' ').toLowerCase();
-        return hay.indexOf(q) >= 0;
-      });
+      const q = String(this._pickQuery || '').trim();
+      // ★ 关键词匹配走 SGS.matchesCharQuery（与演武面板同一份口径）
+      return (this._pickChars || []).filter((c) =>
+        (faction === '全' || (c.faction || '群') === faction) &&
+        SGS.matchesCharQuery(c, q));
     }
 
     /**
@@ -1479,8 +1471,11 @@
             escText(faction) + '</div>' +
           '<div class="hero-name">' + escText(shown) + '</div>' +
           '<div class="hero-hp">' + this.hpHTML(pseudo) + '</div>' +
-          '<div class="hero-info">' +
-            this.heroInfoHTML(pseudo, { noHand: true }) + '</div>' +
+          // ★ opts.noInfo：只要卡面、不要角色介绍浮层（演武面板用 —— 那里
+          //   只挑武将，不展示技能介绍，也就无需为浮层留位置）。
+          (opts.noInfo ? '' :
+            '<div class="hero-info">' +
+              this.heroInfoHTML(pseudo, { noHand: true }) + '</div>') +
         '</div>';
     }
 
