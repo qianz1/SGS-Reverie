@@ -323,7 +323,9 @@
       let failed = false;
       for (let k = 0; k < need; k++) {
         if (halted(game)) return;
-        const res = await game.askRespond(cur, 'sha', '决斗');
+        // ★（AI 优化）把「这一手在和谁决斗」一起传下去：队友之间被【离间】
+        //   之类的决斗，AI 要让**血少的队友**赢，见 AI.respondNeed。
+        const res = await game.askRespond(cur, 'sha', '决斗', { duelWith: other });
         if (halted(game)) return;      // 询问期间被重开：不写日志、不再结算
         if (!res) { failed = true; break; }
         const c = res.card;
@@ -444,7 +446,14 @@
         });
         if (id) shown = hand.find((c) => c.id === id) || null;
       }
-      if (!shown) shown = hand[Math.floor(Math.random() * hand.length)];
+      if (!shown) {
+        // ★【破竹】连发：AI 会把「上次展示的位置」写进 card.revealIndex，
+        //   这里按位置翻那一张（目标调整过牌序也照旧翻同一位置）。
+        const want = (card && card.revealIndex != null) ? Number(card.revealIndex) : -1;
+        shown = (Number.isFinite(want) && want >= 0 && want < hand.length)
+          ? hand[want]
+          : hand[Math.floor(Math.random() * hand.length)];
+      }
     }
 
     await game.presentCard(shown, target, {
@@ -566,6 +575,17 @@
         await game.damage(target, user, 1);
       } else {
         log('【出其不意】：展示牌与【出其不意】花色相同，未造成伤害。', 'warn');
+      }
+      // ★【破竹】（杜预）AI 记忆：这一次展示了「什么花色 / 第几张」，
+      //   下一次连发要换一张不同花色的手牌、按同一位置再翻一次。
+      if (user && user.skill && (user.skill.conversions || [])
+          .some((c) => c.to === 'chubuyi')) {
+        user.pozhuLast = {
+          target: target,
+          suit: String(shown.suit || ''),
+          index: Math.max(0, (target.hand || []).indexOf(shown)),
+          dealt: !!dealt
+        };
       }
       return dealt;
     } finally {

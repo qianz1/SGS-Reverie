@@ -3599,7 +3599,8 @@
           }
           : { card: res, viaSkill: false };
       }
-      const answer = await this.ai.respondNeed(target, need);
+      // ★ opts 一并交给 AI：决斗会传 { duelWith }（队友互相决斗时让血少的一方赢）
+      const answer = await this.ai.respondNeed(target, need, opts);
       await SGS.sleep(260); // 给 AI 一点「思考」节奏
       // ★ AI 侧也可以用【丈八蛇矛】把两张手牌当【杀】打出
       if (answer && answer.zhangba && need === 'sha') {

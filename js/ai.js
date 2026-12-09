@@ -283,6 +283,12 @@
         await SGS.sleep(200);
       }
 
+      // 0.5) ★（AI 优化）【破竹】：时机 = 「【三陈】之后、开始用牌之前」。
+      //      先手一刀【出其不意】把伤害打出去，再按正常顺序用牌；
+      //      三陈刚把手牌整理过，素材/目标都最合适。
+      await this.usePozhu(player);
+      if (g.over || player.dead) return;
+
       // 1)~9) 用牌：吃桃 → 装备 → 锦囊 → 转化 → 出杀。
       //       ★ 抽成 useCards()，让 aiAfterCards 类技能（【晏如】）能
       //       「牌用到无可用 → 发动技能 → 再打一轮牌」，见第 11 步。
@@ -397,6 +403,30 @@
         if (g.over) return;
       }
 
+      // 3.2) ★（AI 优化）顺来的牌当回合就用掉。
+      //      【顺手牵羊】可能顺来【诸葛连弩】/【桃】这类「本该在第 1~2 步用」
+      //      的牌，那两步已经过去了 —— 不补这一轮就会攥在手里到弃牌阶段。
+      //      只补「吃桃 / 穿装备」：锦囊由第 3 步的循环自动重挑，
+      //      杀 / 酒在第 4~5 步，都会自然用掉。
+      //      ★ 口径与第 1~2 步完全一致（pickEquipCard / useTao），
+      //        所以不会违背角色自己的出牌策略（♥ 冻结、连弩优先等）。
+      guard = 0;
+      while (guard++ < 6 && player.hp < player.maxHp) {
+        const tao = player.findByType('tao')[0];
+        if (!tao) break;
+        await g.useTao(player, tao);
+        await SGS.sleep(300);
+        if (g.over) return;
+      }
+      guard = 0;
+      while (guard++ < 6) {
+        const card = this.pickEquipCard(player);
+        if (!card) break;
+        await g.useEquip(player, card);
+        await SGS.sleep(280);
+        if (g.over) return;
+      }
+
       // 3.5)【连环】：♣ 牌（含装备区）当【铁索连环】使用，走真锦囊同一个入口
       if ((player.skill.conversions || []).some((c) => c.to === 'tiesuolianhuan')) {
         const conv = this.pickConverted(player, 'play', 'tiesuolianhuan');
@@ -408,26 +438,6 @@
             await SGS.Tricks.use(g, player, asCard, {
               realCard: conv.card, asName: '铁索连环', asType: 'tiesuolianhuan',
               skillName: '连环'
-            });
-            await SGS.sleep(350);
-            if (g.over) return;
-          }
-        }
-      }
-
-      // 3.6)【破竹】：一张手牌当【出其不意】使用（未造成伤害则本回合失效）
-      if ((player.skill.conversions || []).some((c) => c.to === 'chubuyi')) {
-        const conv = this.pickConverted(player, 'play', 'chubuyi');
-        if (conv) {
-          const asCard = Object.assign({}, conv.card, {
-            type: 'chubuyi', name: '出其不意', viaSkill: true
-          });
-          if (SGS.Tricks.canUse(g, player, asCard).ok) {
-            await SGS.Tricks.use(g, player, asCard, {
-              realCard: conv.card, asName: '出其不意', asType: 'chubuyi',
-              skillName: '破竹',
-              // 与真人同一时机：目标确定之后才播技能大字 / 语音
-              announceSkill: '破竹'
             });
             await SGS.sleep(350);
             if (g.over) return;
@@ -1045,8 +1055,15 @@
      * 万箭齐发要【闪】、南蛮入侵 / 决斗要【杀】，龙胆等转化技能由
      * canUseAsShan / canUseAsSha 钩子自动包含，因此 AI 也会正确转化。
      */
-    async respondNeed(player, need) {
+    async respondNeed(player, need, opts) {
+      opts = opts || {};
       if (need === 'sha') {
+        // ★（AI 优化）队友之间互相【决斗】（典型是貂蝉【离间】）：
+        //   优先保证**血量较低**的队友赢 —— 伤害落在血多的一方身上；
+        //   血量相同则都不出【杀】（不白白浪费牌，交给先被问的一方吃伤害）。
+        if (opts.duelWith && this.duelTeammateShouldYield(player, opts.duelWith)) {
+          return null;
+        }
         const real = this.pickSha(player);
         if (real) return real;
         // ★【龙魂】♦ 当火【杀】：响应南蛮入侵 / 决斗时打出的【杀】不造成伤害，
@@ -1067,7 +1084,89 @@
       return dragon ? dragon.card : null;
     }
 
-    /** 弃牌阶段：rank 越大越先被弃（等价于优先保留 锦囊 / 桃 / 酒 > 闪 > 杀） */
+    /**
+     * ★（AI 优化）队友互殴的【决斗】里，这一方要不要「让牌」（不出【杀】）。
+     *   目标：让**血量较低**的队友赢 —— 伤害打在血多的一方，少掉一个人头。
+     *   · 自己血量 > 对手 → 让（不出杀，让血少的队友赢）；
+     *   · 自己血量 < 对手 → 不让（正常出杀，把对手的杀耗掉）；
+     *   · 血量相同 → 也让（两边都不出杀，不浪费牌）。
+     */
+    duelTeammateShouldYield(player, foe) {
+      if (!player || !foe || foe === player) return false;
+      if (!this.isTeammate(player, foe)) return false;
+      return (player.hp || 0) >= (foe.hp || 0);
+    }
+
+    /**
+     * ★（AI 优化）【破竹】（杜预 ☆昭讨获得）：时机在「【三陈】之后、用牌之前」。
+     *   第一次：挑一名血少 / 手牌少的敌人，用手牌转化【出其不意】；
+     *   连发：上一次**造成了伤害** → 换一张「与上次展示牌花色不同」的手牌
+     *     （保证这一刀必然命中），对**同一目标**再发动一次，并让【出其不意】
+     *     按上次的位置翻牌（目标挪过牌序也照旧翻那一张）。
+     *   未造成伤害 → 本回合【破竹】失效（pozuDisabled），立刻收手。
+     */
+    async usePozhu(player) {
+      const g = this.game;
+      for (let guard = 0; guard < 4; guard++) {
+        if (g.over || player.dead) return;
+        if (player.pozhuDisabled) return;
+        // ★ 每回合从「第一次」开始：不沿用上一回合记住的目标 / 位置
+        if (guard === 0) player.pozhuLast = null;
+        const pick = this.pickPozhuCard(g, player);
+        if (!pick) return;
+        const ok = await SGS.Tricks.use(g, player, pick.asCard, {
+          realCard: pick.card, asName: '出其不意', asType: 'chubuyi',
+          skillName: '破竹',
+          // 与真人同一时机：目标确定之后才播技能大字 / 语音
+          announceSkill: '破竹',
+          chosenTargets: [pick.target]
+        });
+        if (!ok) return;
+        const last = player.pozhuLast;
+        if (!last || !last.dealt) return;    // 同花色 / 被无懈 → 本回合失效
+        await SGS.sleep(350);
+      }
+    }
+
+    /** 配合 usePozhu：选素材与目标（连发时沿用上次的目标与翻牌位置） */
+    pickPozhuCard(game, player) {
+      const conv = ((player.skill && player.skill.conversions) || [])
+        .find((c) => c.to === 'chubuyi');
+      if (!conv) return null;
+      const last = player.pozhuLast;
+      const chain = !!(last && last.dealt && last.target &&
+        last.target !== player && !last.target.isDead() &&
+        (last.target.hand || []).length);
+      const pool = (player.hand || []).filter((c) => c &&
+        typeof player.canUseAsType === 'function' &&
+        player.canUseAsType(c, 'chubuyi'));
+      if (!pool.length) return null;
+      // 连发必须换花色：与上次被翻出来的牌同花色 → 必然落空、技能反而失效
+      const card = chain
+        ? pool.find((c) => String(c.suit || '') !== String(last.suit || ''))
+        : pool[0];
+      if (!card) return null;
+      const asCard = Object.assign({}, card, {
+        type: 'chubuyi', name: '出其不意', viaSkill: true
+      });
+      const legal = SGS.Tricks.canUse(game, player, asCard);
+      if (!legal.ok || !legal.targets || !legal.targets.length) return null;
+      let target = null;
+      if (chain) target = legal.targets.find((t) => t === last.target) || null;
+      if (!target) {
+        // 第一次（或上次的目标已经不合法）：优先血少 / 手牌少的敌人
+        const foes = legal.targets.filter((t) => this.isEnemy(player, t));
+        const cands = (foes.length ? foes : legal.targets).slice();
+        cands.sort((a, b) => ((a.hp || 0) - (b.hp || 0)) ||
+          (((a.hand || []).length) - ((b.hand || []).length)));
+        target = cands[0];
+      }
+      if (!target) return null;
+      if (chain && last.index != null) asCard.revealIndex = last.index;
+      return { card, asCard, target };
+    }
+
+    /** 弃牌阶段：rank 越大越先被弃（等价于优先保留 锦囊 / 桃 / 酒 > 闪 / 杀） */
     pickDiscards(player, n) {
       const rank = {
         wuzhong: 0, shunshou: 0, guohe: 0, juedou: 0,
