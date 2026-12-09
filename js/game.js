@@ -3473,6 +3473,19 @@
           //   无懈链是「使用」而不是「打出」。
           await this.noteCardPlayed(used.player, used.card, 'use');
         }
+        // ★【渐营】/【藏拙】：无懈也是「使用一张牌」。
+        //   只有「自己的出牌阶段」才计入（noteUsedCard 会挡掉回合外 /
+        //   别人的回合）—— 取消「跳过无懈自己牌」后无懈自己的锦囊就是这种情况。
+        //   转化无懈按**素材牌**的花色记账；【龙魂】两张同花色取第一张。
+        {
+          const usedCard = used.card || (used.cards && used.cards[0]) || null;
+          if (usedCard) {
+            await this.noteUsedCard(used.player, usedCard, {
+              suit: usedCard.suit || '',
+              asType: 'wuxiekeji'
+            });
+          }
+        }
         negated = !negated;
         start = used.player;   // 无懈打无懈：从刚使用无懈的人起重新问一圈
         lastWuXie = used.player;
