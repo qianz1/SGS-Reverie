@@ -60,6 +60,38 @@
       return undefined;
     },
     /**
+     * ★ 开局一次性钩子（构造对局末尾同步调用，不需要 await）：
+     *   给「游戏开始时获得标记」类技能（张琪瑛【法箓】）一个入口。
+     */
+    onGameStart(player, game) {
+      return undefined;
+    },
+    /**
+     * ★「你的牌因弃置而置入弃牌堆后」（张琪瑛【法箓】）。
+     *   只统计**弃置**：使用 / 打出的牌不算 —— 由 Game 在真正弃置的入口
+     *   调用（discardConsumed 传 { discard: true }，以及拆桥 / 寒冰剑等直接
+     *   进弃牌堆的地方）。
+     * @param {Array} cards 这一次一起被弃置的牌
+     */
+    onCardsDiscarded(player, game, cards) {
+      return undefined;
+    },
+    /**
+     * ★「你造成伤害时」的追加点数（张琪瑛【真仪·玉清】）。
+     *   与【古锭刀】【藤甲】同一时点结算，返回正数表示加伤。
+     *   参数经 player.hook 分发：(player, game, target, dmgType, opts)。
+     */
+    damageAmp(player, game, target, dmgType, opts) {
+      return 0;
+    },
+    /**
+     * ★ 某角色「使用【桃】救人 / 自救」成功后（张琪瑛【真仪·后土】消耗标记）。
+     * used = { card, asName, skillName }（转化当【桃】时 asName 为 '桃'）。
+     */
+    onRescueTao(player, game, target, used) {
+      return undefined;
+    },
+    /**
      * ★ 自己使用的【杀】被其他角色的【闪】抵消后触发（【咆哮】累计加伤）。
      * 由 Game.useSha() 在「闪生效且这次杀没有造成伤害」之后调用。
      * 注意参数顺序：经 player.hook() 分发，第一个参数恒为玩家本人。
@@ -310,6 +342,11 @@
       //   由 Game 按身份在开局时挂上；钩子实现见 js/ddz.js。
       this.modeSkills = [];
       this.role = null;              // 'landlord' / 'farmer'（仅斗地主模式）
+      // ★「跳过无懈自己牌」（角色框左上角勾选，默认勾选）：
+      //   勾选 = 自己使用普通锦囊时**不被问**「是否无懈自己这张牌」（原行为）；
+      //   取消勾选 = 允许自己无懈自己的普通锦囊（如用无懈触发【涯角】等）。
+      //   这是本地偏好，和顶栏「自动技能」勾选一样不进联机快照。
+      this.skipSelfWuXie = true;
       this._skillView = null;
     }
 

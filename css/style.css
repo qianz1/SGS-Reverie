@@ -782,6 +782,49 @@ body input, body textarea, body [contenteditable="true"] {
 
 /* ================= 对手手牌数 =================
    不再显示牌背，只在角色卡左下角（体力圆点下方）直接写一个数字 */
+/* ================= 角色标记（【法箓】四象） =================
+   版式：贴在角色框**右侧内沿**的竖排小玉牌 —— 左列是竖排名字，右边这一列
+   正好对称；体力圆点在左下、手牌数在左下、装备栏在下沿，四者互不遮挡。
+   每枚只写花色字形（♠♣♥♦ 对应 紫微/后土/玉清/勾陈），名称与效果写在
+   title 里（悬停即见）；四枚上限，最高 4×(15+2) ≈ 68px，框最矮 88px 也放得下。 */
+.hero-info .hi-marks {
+  margin-top: 4px;
+  font-size: 11px;
+  letter-spacing: .02em;
+  color: #ffd98a;
+}
+.hero-marks {
+  position: absolute;
+  /* 顶在「主 / 敌」身份徽标下面，留 3px 空隙 */
+  top: clamp(22px, 4.1vh, 28px);
+  right: 2px;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  pointer-events: none;
+}
+.hm-token {
+  width: clamp(12px, 1.9vh, 15px);
+  height: clamp(12px, 1.9vh, 15px);
+  display: grid;
+  place-items: center;
+  border-radius: 3px;
+  font-size: clamp(8px, 1.25vh, 10px);
+  line-height: 1;
+  color: #fff6df;
+  background: linear-gradient(160deg, #7c6da6, #2a2340);
+  border: 1px solid rgba(255, 240, 200, .55);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, .72), inset 0 0 6px rgba(255, 235, 180, .28);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, .9);
+}
+.hm-token .hm-suit { font-style: normal; }
+/* 四象配色：紫微（紫）/ 后土（土黄）/ 玉清（绛玉）/ 勾陈（青碧） */
+.hm-token[data-tone="ziwei"]   { background: linear-gradient(160deg, #9a86d8, #2b2354); border-color: rgba(198,178,255,.8); }
+.hm-token[data-tone="houtu"]   { background: linear-gradient(160deg, #c39a55, #3d2c16); border-color: rgba(255,216,150,.8); }
+.hm-token[data-tone="yuqing"]  { background: linear-gradient(160deg, #cf7180, #4b1d24); border-color: rgba(255,192,192,.8); }
+.hm-token[data-tone="gouchen"] { background: linear-gradient(160deg, #62b6ae, #17393a); border-color: rgba(184,242,236,.8); }
+
 .hero-hand-count {
   position: absolute; left: 5px; bottom: 3px;
   min-width: 14px;
@@ -855,10 +898,10 @@ body input, body textarea, body [contenteditable="true"] {
   to { transform: translateX(-140%); opacity: 0; }
 }
 
-/* ── 判定牌：亮出时的标签 + 生效 / 失效标记动画 ─────────────────
-   判定牌与改判后的判定牌都带 .judge-item；markJudgeResult 只给展示区
-   最后一张（即最终生效的那张）加 judge-ok / judge-fail。
-   生效 = 绿色对号 + 绿色「生效」，失效 = 红色叉号 + 红色「失效」。 */
+/* ── 判定结果 / 原锦囊牌：牌面上的 ✓生效 · ✗失效 大字 ────────────
+   判定结果（.judge-item）与原锦囊牌共用 .judge-ok / .judge-fail 这一套：
+   前者 = 这个技能 / 锦囊有没有命中；后者 = 这张锦囊牌自身的状态。
+   询问【无懈可击】期间另加 .trick-pending，文案换成「即将生效 / 即将失效」。 */
 .show-item .judge-label {
   position: absolute; top: calc(100% + 1px); left: 50%;
   transform: translateX(-50%);
@@ -903,6 +946,33 @@ body input, body textarea, body [contenteditable="true"] {
 @keyframes judge-rise {
   0%   { opacity: 0; transform: translate(-50%, 12px); }
   100% { opacity: 1; transform: translate(-50%, 0); }
+}
+
+/* ── 原锦囊牌 / 判定结果：牌面上的 ★即将生效 · ★即将失效 大字 ────
+   无懈询问期间直接把大字写在牌面上（与定案的 ✓生效 / ✗失效 同一套位置与
+   动画），只是文案长一些，字号和字距相应收一点，仍然完整落在牌面内。 */
+.show-item.trick-pending.judge-ok::after,
+.show-item.trick-pending.judge-fail::after {
+  font-size: clamp(10px, 1.7vh, 16px);
+  letter-spacing: 0;
+  /* 4 个字比「生效」长：不要彩色光晕（小字叠光晕会糊成一片），
+     只留一层黑描边保证在任意牌面上都读得出来 */
+  text-shadow: 0 0 3px #000, 0 1px 2px #000, 0 0 1px #000;
+}
+/* ★「即将生效 / 即将失效」只写字，不画对号 / 叉号（定案后才画） */
+.show-item.trick-pending.judge-ok::before,
+.show-item.trick-pending.judge-fail::before {
+  content: none;
+}
+.show-item.trick-pending.judge-ok::after   { content: '即将生效'; }
+.show-item.trick-pending.judge-fail::after { content: '即将失效'; }
+/* 正在等无懈时，让牌面轻微呼吸，提示「还没定案」 */
+.show-item.trick-pending .card {
+  animation: trick-pending-pulse 1.1s ease-in-out infinite;
+}
+@keyframes trick-pending-pulse {
+  0%, 100% { box-shadow: 0 0 0 1px rgba(255,215,94,.25); }
+  50%      { box-shadow: 0 0 0 2px rgba(255,215,94,.65); }
 }
 
 /* 飞牌：从手牌区 / 角色框平滑移动到展示区（或手牌区最右） */
@@ -1989,6 +2059,26 @@ body input, body textarea, body [contenteditable="true"] {
   letter-spacing: 1px;
 }
 
+/* 展示区判定牌上的「结果 ♠5」角标（只改结果、不换牌时挂上去） */
+.show-item .judge-override {
+  position: absolute;
+  right: -4px; top: -8px;
+  z-index: 7;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: #1d1710;
+  border: 1px solid #ffd75e;
+  color: #ffd75e;
+  font-size: clamp(8px, 1.2vh, 11px);
+  line-height: 1.3;
+  white-space: nowrap;
+  box-shadow: 0 2px 8px rgba(0,0,0,.55);
+  pointer-events: none;
+}
+.show-item .judge-override.red {
+  border-color: #e8665c;
+  color: #f0847a;
+}
 /* ================= 【火计·火攻】查看目标手牌面板 =================
    诸葛亮改写后的【火攻】：使用者查看目标全部手牌，自己挑一张展示。
    面板里的牌是正面（原卡牌贴图 + 花色点数，不用牌背），点选只指定展示、

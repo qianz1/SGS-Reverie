@@ -326,7 +326,7 @@
 
       if (game.ui && typeof game.ui.render === 'function') game.ui.render(game);
       await game.presentCard(card, player, { dest: 'showcase', note: '仁心弃置' });
-      await game.discardConsumed(player, card);
+      await game.discardConsumed(player, card, { discard: true });
 
       // 回复体力至 1 点（可能要从负数回到 1，所以补的是 1 - hp）
       if (dying.hp < 1) {

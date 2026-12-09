@@ -302,7 +302,7 @@
     waitReveal: { mode: 'reveal', at: 1, info: (a) => ({ title: (a[3] || {}).title }) },
     waitPeekHand: { mode: 'peek', at: 0 },
     // ★【观星】：签名 (game, player, cards, opts) → 决策者是第 2 个参数
-    waitGuanying: { mode: 'guanying', at: 1 }
+    waitGuanying: { mode: 'guanying', at: 1 },
   };
   SGS.ASK_NOTICE_CALLS = ASK_NOTICE_CALLS;
 
@@ -836,6 +836,10 @@
       }
       const ai = $('opt-takeover');
       if (ai) ai.checked = false;
+      // ★ 「跳过无懈自己牌」是顶栏上的本地偏好（默认勾选），跨局保留：
+      //   新的一局把它套到自己的角色上即可（其余角色保持默认勾选）。
+      const wx = $('opt-selfwx');
+      if (wx && game && game.human) game.human.skipSelfWuXie = !!wx.checked;
       this._optSig = '';
       this.syncOptions(game);
     }
@@ -1043,6 +1047,21 @@
         });
       }
 
+      // ★ 顶栏左上角「跳过无懈自己牌」：默认勾选（原行为）。取消后自己使用
+      //   普通锦囊时也会被问「是否无懈自己这张牌」（本地偏好，不进联机快照）。
+      const wx = $('opt-selfwx');
+      if (wx && wx.addEventListener) {
+        wx.addEventListener('change', () => {
+          const p = this.game && this.game.human;
+          if (p) p.skipSelfWuXie = !!wx.checked;
+          if (SGS.log) {
+            SGS.log((p ? p.name : '你') + (wx.checked
+              ? ' 已勾选「跳过无懈自己牌」：自己使用的普通锦囊不再询问自己。'
+              : ' 已取消「跳过无懈自己牌」：自己使用的普通锦囊也会询问自己。'), 'sys');
+          }
+        });
+      }
+
       // ★ 背景音乐音量滑块（纯本地表现层设置，不影响对局 / 联机同步）：
       //   拖动即时生效（正在播的 BGM 立刻改 volume），并记住档位。
       //   100% = 默认基准（Audio.BGM_VOLUME），60% = 基准的六成。
@@ -1116,6 +1135,12 @@
       const takeoverWrap = $('opt-takeover-wrap');
       if (takeoverWrap && takeoverWrap.classList) {
         takeoverWrap.classList.toggle('hidden', netPlay);
+      }
+      // ★ 「跳过无懈自己牌」：联机时无懈询问由主机决定问谁，客机端这个
+      //   本地勾选无法可靠生效（和「AI 托管」同理），索性两端都藏起来。
+      const selfwxWrap = $('opt-selfwx-wrap');
+      if (selfwxWrap && selfwxWrap.classList) {
+        selfwxWrap.classList.toggle('hidden', netPlay);
       }
       const skillWrap = $('opt-skill-wrap');
       const skillLabel = $('opt-skill-label');
@@ -2772,7 +2797,21 @@
         ' · 体力 ' + p.hp + '/' + p.maxHp +
         (noHand ? '' : ' · 手牌 ' + (p.hand || []).length) +
         (p.role && p.role === 'landlord' ? ' · 地主' : p.role ? ' · 农民' : '') +
-        '</div>' + body + modeBody;
+        '</div>' +
+        // ★ 标记（【法箓】四象）：角色框右侧只有花色字形，这里补一行
+        //   「标记：♠紫微 · ♣后土 …」，悬停 / 长按角色框就能看全称。
+        this.markInfoHTML(p, esc) +
+        body + modeBody;
+    }
+
+    /** 角色标记的说明行（没有标记时返回空串，不占位置） */
+    markInfoHTML(p, esc) {
+      const marks = p && p.marks;
+      const names = marks ? Object.keys(marks) : [];
+      if (!names.length) return '';
+      const e = esc || ((s) => String(s == null ? '' : s));
+      return '<div class="hi-marks">标记：' + names.map((n) =>
+        e((marks[n] && marks[n].suit) || '') + e(n)).join(' · ') + '</div>';
     }
 
     /**
@@ -3032,6 +3071,317 @@
       // ★ 角色信息浮层内容随体力 / 手牌实时刷新；显隐由 CSS hover + 点击 class 控制
       const info = $(prefix + '-info');
       if (info) info.innerHTML = this.heroInfoHTML(p);
+
+      // ★ 角色标记（【法箓】四象）：贴在角色框右侧内沿的竖排玉牌
+      this.renderMarks(p, hero);
+    }
+
+    /** 角色标记的说明行（没有标记时返回空串，不占位置） */
+    markInfoHTML(p, esc) {
+      const marks = p && p.marks;
+      const names = marks ? Object.keys(marks) : [];
+      if (!names.length) return '';
+      const e = esc || ((s) => String(s == null ? '' : s));
+      return '<div class="hi-marks">标记：' + names.map((n) =>
+        e((marks[n] && marks[n].suit) || '') + e(n)).join(' · ') + '</div>';
+    }
+
+    /**
+     * 单个角色框的渲染（名字 / 体力 / 手牌数 / 势力 / 立绘 / 信息浮层）。
+     * 从 render() 里抽出来，供客机差量渲染只刷新真正变化的那一侧。
+     */
+    /* ---------------- 2v2：四席角色框 ---------------- */
+
+    /** 局内四个角色框的 DOM id（1v1 时后两个不存在，遍历自动跳过） */
+    seatFrameIds() {
+      return ['me-area', 'ai-area', 'p2-area', 'p3-area'];
+    }
+
+    /**
+     * ★ 克隆 #ai-area 的结构，补出右侧 / 左侧两个角色框。
+     *   所有 id 前缀 ai- 改成 p2- / p3-，渲染路径（renderSide / 飞牌 /
+     *   受击 / 技能大字 / 目标连线）就能按 uiKey 找到各自的框。
+     */
+    buildSeatFrames() {
+      const tpl = $('ai-area');
+      const app = $('app');
+      if (!tpl || !app || typeof tpl.cloneNode !== 'function') return;
+      ['p2', 'p3'].forEach((key) => {
+        if ($(key + '-area')) return;
+        const node = tpl.cloneNode(true);
+        node.id = key + '-area';
+        node.dataset.player = key;
+        if (node.classList) {
+          ['acting', 'targetable', 'target-picked', 'info-open',
+           'has-art', 'has-equips', 'hit', 'side-left', 'side-right',
+           // ★ 读秒胶囊是每局临时挂的，模板克隆时不要带过去
+           'answering', 'timing']
+            .forEach((c) => node.classList.remove(c));
+        }
+        if (typeof node.querySelectorAll === 'function') {
+          Array.prototype.forEach.call(node.querySelectorAll('.hero-timer'),
+            (el) => { if (el.parentNode) el.parentNode.removeChild(el); });
+        }
+        if (typeof node.querySelectorAll === 'function') {
+          Array.prototype.forEach.call(node.querySelectorAll('[id]'), (el) => {
+            el.id = String(el.id).replace(/^ai-/, key + '-');
+          });
+        }
+        app.appendChild(node);
+      });
+      const left = $('p3-area');
+      if (left && left.classList) left.classList.add('side-left');
+      const right = $('p2-area');
+      if (right && right.classList) right.classList.add('side-right');
+    }
+
+    /**
+     * 分配给每个角色一个角色框 key：
+     *   1v1 → me（右下）/ ai（正上），与原来完全一致；
+     *   2v2 → me（右下）/ p2（右）/ ai（上）/ p3（左），
+     *         以自己为准按号位逆时针：自己 → 右手边 → 正上方 → 左手边。
+     */
+    assignUiKeys(game) {
+      const list = (game && game.players) || [];
+      list.forEach((p) => { p.uiKey = null; });
+      if (!game || !game.human) return;
+      game.human.uiKey = 'me';
+      if (list.length <= 2) {
+        if (game.aiPlayer) game.aiPlayer.uiKey = 'ai';
+        return;
+      }
+      const n = list.length;
+      const h = Math.max(0, list.indexOf(game.human));
+      // ★ 三人局（斗地主）：自己 → 右手边（p2）→ 正上方（ai）。
+      //   旧写法按四人固定填 p2 / ai / p3，第三个人会绕回自己身上（uiKey 被
+      //   自己占两次），表现为「有一个角色框永远空着、所有人都飞向同一处」。
+      if (n === 3) {
+        list[(h + 1) % n].uiKey = 'p2';
+        list[(h + 2) % n].uiKey = 'ai';
+        return;
+      }
+      list[(h + 1) % n].uiKey = 'p2';
+      list[(h + 2) % n].uiKey = 'ai';
+      list[(h + 3) % n].uiKey = 'p3';
+    }
+
+    /** 该角色对应的角色框元素（无框时返回 null） */
+    heroEl(player) {
+      if (!player) return null;
+      // ★ 兜底：uiKey 还没分配（旧调用 / 快照路径遗漏）时先补一次，
+      //   否则调用方会静默回退到 #ai-area —— 表现为「所有人都飞向最上方」。
+      if (!player.uiKey && this.game && this.game.players &&
+          this.game.players.indexOf(player) >= 0) {
+        try { this.assignUiKeys(this.game); } catch (e) { /* 忽略 */ }
+      }
+      if (player.uiKey) return $(player.uiKey + '-area');
+      // 最后兜底：本地真人一定在右下，其余角色在没有 key 时不要抢用 #ai-area
+      return player.isHuman ? $('me-area') : null;
+    }
+
+    /** data-player 值 → 角色对象（点击角色框选目标用） */
+    playerByUiKey(key, game) {
+      const g = game || this.game || (this.pending && this.pending.game);
+      if (!g || !g.players) return null;
+      if (key === 'me') return g.human;
+      const hit = g.players.find((p) => p && p.uiKey === key);
+      if (hit) return hit;
+      if (key === 'ai') return g.aiPlayer || null;
+      return null;
+    }
+
+    /* ---------------- 2v2：查看队友手牌 ---------------- */
+
+    /** 这个角色框的手牌数是否可点（同阵营队友、且还活着） */
+    canPeekTeamHand(p) {
+      const g = this.game;
+      if (!g || !g.teamMode || !g.human || !p) return false;
+      if (g.over) return false;                       // 对局结束后不再提供查看
+      if (p === g.human) return false;
+      if (p.dead || p.isDead()) return false;
+      return !!(g.isTeammate && g.isTeammate(g.human, p));
+    }
+
+    /** 点击队友手牌数：开 / 关队友手牌面板 */
+    onTeamCountClick(key) {
+      const g = this.game || (this.pending && this.pending.game);
+      if (!g) return;
+      const p = this.playerByUiKey(key, g);
+      if (!this.canPeekTeamHand(p)) return;
+      if (this._teamHandOpen === p) { this.hideTeamHand(); return; }
+      this._teamHandOpen = p;
+      this.renderTeamHandPanel();
+    }
+
+    hideTeamHand() {
+      this._teamHandOpen = null;
+      this._teamHandSig = null;
+      const panel = $('team-hand-panel');
+      if (panel) {
+        panel.innerHTML = '';
+        if (panel.classList) panel.classList.add('hidden');
+      }
+    }
+
+    /** 重绘队友手牌面板（手牌变化时由 render 调用） */
+    renderTeamHandPanel() {
+      const panel = $('team-hand-panel');
+      if (!panel) return;
+      const p = this._teamHandOpen;
+      if (!p || !this.canPeekTeamHand(p)) {
+        if (p) this.hideTeamHand();
+        return;
+      }
+      const cards = (p.hand || []).filter(Boolean);
+      // 手牌没变就不重绘（render 会被动画高频调用，避免面板闪烁）
+      const sig = cards.map((c) => String(c.id)).join(',');
+      if (this._teamHandSig === sig && this._teamHandOpen === p &&
+          panel.classList && !panel.classList.contains('hidden')) return;
+      this._teamHandSig = sig;
+      const rows = cards.map((c) =>
+        '<div class="peek-card">' + this.cardHTML(c) + '</div>').join('');
+      panel.innerHTML =
+        '<div class="peek-title">' + escText(p.name) + ' 的手牌（' +
+          cards.length + ' 张）</div>' +
+        '<div class="peek-sub">同阵营队友手牌互相可见 · 点击空白处或【关闭】收起</div>' +
+        (rows
+          ? '<div class="peek-cards">' + rows + '</div>'
+          : '<div class="peek-empty">队友当前没有手牌</div>') +
+        '<div class="peek-actions">' +
+          '<button class="btn tiny" id="team-hand-close" type="button">关闭</button>' +
+        '</div>';
+      if (panel.classList) panel.classList.remove('hidden');
+    }
+
+    renderSide(p, prefix) {
+      if (!p || !p.char) return;      // 自测假界面偶尔有空洞角色，跳过
+      const faction = p.char.faction || '群';
+      const shownName = displayNameOf(p);
+      const nameEl = $(prefix + '-name');
+      if (nameEl) nameEl.textContent = shownName;       // ★ 只写名字，不叠势力
+      const hpEl = $(prefix + '-hp');
+      if (hpEl) hpEl.innerHTML = this.hpHTML(p);        // 体力点竖排（自上而下扣除）
+      // 对手：角色卡左下角只写手牌张数数字；玩家：底部手牌区显示文字
+      const cnt = $(prefix + '-count');
+      const countText = prefix === 'me'
+        ? '手牌 ' + p.hand.length + ' 张'
+        : String(p.hand.length);
+      if (cnt && cnt.textContent !== countText) cnt.textContent = countText;
+      // ★ 队友的手牌数可点开「查看手牌」
+      if (cnt && cnt.classList) {
+        cnt.classList.toggle('clickable', this.canPeekTeamHand(p));
+        if (cnt.title !== undefined) {
+          cnt.title = this.canPeekTeamHand(p) ? '点击查看队友手牌' : '';
+        }
+      }
+      const f = $(prefix + '-faction');
+      if (f) { f.textContent = faction; f.dataset.faction = faction; }
+
+      // ★ 身份字：主 / 友（绿）、敌（红）；斗地主改写成「地主 / 农民」。
+      //   1v1 不启用组队身份，保持原来的「主 / 敌」样式（不加颜色类）。
+      const g = this.game;
+      const teamMode = !!(g && g.teamMode);
+      const qEl = $(prefix + '-q');
+      if (qEl) {
+        let label;
+        let mine;
+        if (g && g.ddzMode) {
+          label = SGS.ddzRoleName(p.role);
+          mine = !!(g.human && g.human.role === p.role);
+        } else {
+          label = SGS.identityOf(g && g.human, p, teamMode);
+          mine = label === '主' || label === '友';
+        }
+        if (qEl.textContent !== label) qEl.textContent = label;
+        // 「地主 / 农民」是两个字，圆形徽标放不下 → 换成胶囊样式
+        if (qEl.classList) qEl.classList.toggle('wide', label.length > 1);
+        if (qEl.classList) {
+          ['q-self', 'q-ally', 'q-enemy'].forEach((c) => qEl.classList.remove(c));
+          if (teamMode) {
+            qEl.classList.add(mine
+              ? (p === (g && g.human) ? 'q-self' : 'q-ally') : 'q-enemy');
+          }
+        }
+      }
+      // ★ 昵称：显示在角色框内部上方（势力与身份之间）；没有昵称时留空隐藏
+      const nickEl = $(prefix + '-nick');
+      if (nickEl) {
+        const nick = p.nickname || '';
+        if (nickEl.textContent !== nick) nickEl.textContent = nick;
+      }
+
+      // ★ 阵亡：角色框整体灰掉（去色 + 降低不透明度），并打上「阵亡」标记，
+      //   与存活角色一眼可分。用 player.dead（真阵亡）而不是 isDead()
+      //   （那等价于 hp <= 0，濒死途中也会命中）。
+      const cardEl = $(prefix + '-area');
+      if (cardEl && cardEl.classList) {
+        cardEl.classList.toggle('dead', !!p.dead && !p.isHuman);
+        cardEl.classList.toggle('dead-self', !!p.dead && !!p.isHuman);
+      }
+
+      // 角色图片：探测成功才设置 src 并启用 has-art；失败保持 CSS 绘制。
+      // 只在 src 变化时重设，避免每次 render 都重新加载 / 闪烁。
+      const hero = $(prefix + '-area');
+      const artEl = $(prefix + '-art');
+      if (!hero || !artEl) return;
+      const artUrl = (this.art.characters[p.char.id]) || '';
+      // ★ 名字竖排在左侧、紧接势力图标下方，字号固定与势力一致。
+      //   只把名字字数（换算成 1/字数 保护系数）与体力圆点数交给 CSS。
+      if (hero.style && typeof hero.style.setProperty === 'function') {
+        const len = Math.max(1, shownName.length);
+        hero.style.setProperty('--name-scale', (1 / len).toFixed(4));
+        hero.style.setProperty('--hp-pips', String(Math.max(1, p.maxHp || 1)));
+      }
+      if (artEl.dataset.art !== artUrl) {
+        artEl.dataset.art = artUrl;
+        artEl.style.display = '';
+        hero.classList.remove('has-art');
+        if (artUrl) artEl.src = artUrl;
+      }
+      if (artUrl) hero.classList.add('has-art');
+      else hero.classList.remove('has-art');
+      // ★ 角色信息浮层内容随体力 / 手牌实时刷新；显隐由 CSS hover + 点击 class 控制
+      const info = $(prefix + '-info');
+      if (info) info.innerHTML = this.heroInfoHTML(p);
+
+      // ★ 角色标记（【法箓】四象）：贴在角色框右侧内沿的竖排玉牌
+      this.renderMarks(p, hero);
+    }
+
+    /**
+     * ★ 角色标记条（张琪瑛【法箓】：紫微 / 后土 / 玉清 / 勾陈）。
+     *   数据口径由角色文件维护：`player.marks = { 名称: { suit, tone, desc } }`，
+     *   拿到 / 弃掉标记后自己调 ui.render(game) 即可，这里只负责画。
+     *   版式：角色框右侧内沿竖排小玉牌（左列是竖排名字，两边对称），
+     *   牌面只写花色字形，名称与效果放在 title 里，鼠标悬停即见 ——
+     *   四个标记最多 4 枚，绝不挤占体力点 / 手牌数 / 装备栏的位置。
+     */
+    renderMarks(p, hero) {
+      if (!hero || typeof document === 'undefined' || !hero.querySelector) return;
+      const marks = (p && p.marks) || null;
+      const names = marks ? Object.keys(marks) : [];
+      const sig = names.map((n) => n + ':' + ((marks[n] && marks[n].suit) || '')).join('|');
+      let box = hero.querySelector('.hero-marks');
+      if (!names.length) {
+        if (box && box.parentNode) box.parentNode.removeChild(box);
+        if (hero.dataset) hero.dataset.marksSig = '';
+        return;
+      }
+      if (!box) {
+        box = document.createElement('div');
+        box.className = 'hero-marks';
+        hero.appendChild(box);
+      }
+      // 只在「标记集合真的变了」时重建，避免每次 render 都重排 DOM
+      if (hero.dataset && hero.dataset.marksSig === sig) return;
+      if (hero.dataset) hero.dataset.marksSig = sig;
+      box.innerHTML = names.map((n) => {
+        const m = marks[n] || {};
+        return '<span class="hm-token" data-tone="' + escText(m.tone || '') + '"' +
+          ' title="法箓·' + escText(n) + '（' + escText(m.suit || '') + '）' +
+          (m.desc ? '：' + escText(m.desc) : '') + '">' +
+          '<i class="hm-suit">' + escText(m.suit || '') + '</i></span>';
+      }).join('');
     }
 
     /**
@@ -3535,18 +3885,20 @@
 
     /**
      * 判定牌亮出：与普通牌共用展示区队列，额外打上 .judge-item 与
-     * 「判定牌 / 改判牌」标签，方便后面在同一张牌上画生效 / 失效标记。
+     * 「判定结果 / 改判牌」标签，方便后面在同一张牌上画生效 / 失效标记。
      */
     showJudgeCard(card, label) {
       return this.enqueueShowcase(this.cardHTML(card), {
-        judge: true, label: label || '判定牌'
+        judge: true, label: label || '判定结果'
       });
     }
 
     /**
-     * 判定生效 / 失效标记：给展示区**最后一张**判定牌加 class，
-     * 由 CSS 画绿色对号 + 「生效」或红色叉号 + 「失效」的动画。
-     * 改判过则标在改判后的那张牌上（它就是最后一张）。
+     * 判定结果标记：给展示区**最后一张**判定牌加 class，由 CSS 画
+     * 绿色对号 + 「生效」或红色叉号 + 「失效」（改判过则标在改判后的那张牌上，
+     * 它就是最后一张）。
+     * ★ 这里的「生效 / 失效」= **这个技能 / 锦囊有没有命中**
+     *   （乐不思蜀判出红桃 → 画「失效」，因为没跳过出牌）。
      */
     markJudgeResult(effective) {
       const box = $('table-card');
@@ -3560,6 +3912,42 @@
       // 强制重排，连续两次判定时动画能重新播放
       if (typeof last.offsetWidth === 'number') void last.offsetWidth;
       last.classList.add(effective ? 'judge-ok' : 'judge-fail');
+    }
+
+    /**
+     * ★ 展示区里一张牌（原锦囊牌 / 判定结果）的「生效 / 失效」：
+     *   · 'pending-ok'  → 牌面上写大字「✓即将生效」（正在询问【无懈可击】）
+     *   · 'pending-fail'→ 牌面上写大字「✗即将失效」（已经有人打出无懈，链还在问）
+     *   · 'ok' / 'fail' → 定案的 ✓生效 / ✗失效（与判定结果同一套动画）
+     *   · null          → 清掉标记
+     *   全程都在牌面上用同一套大字，没有额外的小提示牌。
+     * @param {string} cardId 展示区里那张牌的 id（必须给，否则不动）
+     * @param {string|null} state
+     */
+    markTrickStatus(cardId, state) {
+      const box = $('table-card');
+      if (!box) return;
+      // ★ 必须显式给 id：拿「最后一张非判定牌」兜底会误伤无懈卡 / 别的锦囊。
+      if (cardId == null) return;
+      const items = this.showcaseItems().filter((el) => {
+        const c = (typeof el.querySelector === 'function')
+          ? el.querySelector('.card') : null;
+        return !!(c && c.dataset && String(c.dataset.id) === String(cardId));
+      });
+      if (!items.length) return;
+      const item = items[items.length - 1];
+      if (!item || !item.classList) return;
+      // 先清掉这一张上的旧状态（大字标记 / 呼吸态都清）
+      item.classList.remove('judge-ok', 'judge-fail', 'trick-pending');
+      if (!state) return;
+      // 强制重排，连续两次状态切换（即将生效 → 即将失效）时动画能重新播放
+      if (typeof item.offsetWidth === 'number') void item.offsetWidth;
+      if (state === 'ok' || state === 'fail') {
+        item.classList.add(state === 'ok' ? 'judge-ok' : 'judge-fail');
+        return;
+      }
+      // 无懈链还在问：同一套大字，只是文案换成「即将生效 / 即将失效」
+      item.classList.add('trick-pending', state === 'pending-ok' ? 'judge-ok' : 'judge-fail');
     }
 
     /** 清空展示区（Game.runTurn 在角色回合结束时调用） */
@@ -5103,7 +5491,8 @@
       // 目标选择 / 目标牌区选牌时，玩家自己的手牌不参与交互
       if (!pd || pd.mode === 'target' ||
           pd.mode === 'trick' || pd.mode === 'wugu' || pd.mode === 'peek' ||
-          pd.mode === 'chainTargets' || pd.mode === 'choice') return;
+          pd.mode === 'chainTargets' || pd.mode === 'choice' ||
+          pd.mode === 'guanying') return;
       const card = pd.player.hand.find((c) => c.id === id);
       if (!card) return;
 
@@ -6125,9 +6514,12 @@
           orig: list.slice(),
           top: list.slice(),
           bottom: [],
-          onTop: false
+          onTop: false,
+          // ★ 面板标题 / 引导文案可由调用方覆盖（张琪瑛【点化】复用本面板）
+          title: opts.title || '观星',
+          tip: opts.tip || '观看牌堆顶 ' + list.length + ' 张'
         };
-        this.setHint('【观星】：请调整牌序，排好后点【确认】。');
+        this.setHint(opts.hint || '【观星】：请调整牌序，排好后点【确认】。');
         this.refreshActions();
         this.render(game);
         this.renderGuanyingPanel();
@@ -6151,11 +6543,11 @@
           '</div>' +
         '</div>';
       panel.innerHTML =
-        '<div class="tp-title">观星</div>' +
+        '<div class="tp-title">' + escText(pd.title || '观星') + '</div>' +
         row('top', '牌堆顶', pd.top) +
         row('bottom', '牌堆底', pd.bottom) +
         '<div class="tp-foot gy-foot">' +
-          '<span class="gy-tip">拖动卡牌调整顺序</span>' +
+          '<span class="gy-tip">' + escText(pd.tip || '拖动卡牌调整顺序') + '</span>' +
           '<button class="btn" data-act="reset" type="button">恢复原顺序</button>' +
           '<button class="btn primary" data-act="ok" type="button">确认</button>' +
         '</div>';
@@ -6187,6 +6579,33 @@
       if (!panel) return;
       panel.innerHTML = '';
       if (panel.classList) panel.classList.add('hidden');
+    }
+
+    /**
+     * ★ 判定结果被改写（【真仪·紫微】只改结果、不换牌）时，在展示区那张
+     *   判定牌上挂一个「结果 ♠5」角标；传 null 清掉所有角标（后来有人
+     *   换牌 / 下一轮判定时用）。
+     */
+    markJudgeOverride(result) {
+      const box = $('table-card');
+      if (!box) return;
+      const items = this.showcaseItems().filter(
+        (el) => el.classList && el.classList.contains('judge-item')
+      );
+      items.forEach((el) => {
+        el.classList.remove('judge-overridden');
+        const old = (typeof el.querySelector === 'function')
+          ? el.querySelector('.judge-override') : null;
+        if (old && old.parentNode) old.parentNode.removeChild(old);
+      });
+      if (!result) return;
+      const last = items[items.length - 1];
+      if (!last || typeof document === 'undefined') return;
+      last.classList.add('judge-overridden');
+      const badge = document.createElement('div');
+      badge.className = 'judge-override' + (result.color === 'red' ? ' red' : '');
+      badge.textContent = '结果 ' + (result.suit || '') + (result.rank || '');
+      last.appendChild(badge);
     }
 
     /**

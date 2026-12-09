@@ -9,10 +9,11 @@
  *     只问一轮：每人各有**一次**改判机会，不会因为别人改过就跳过，也不会
  *     对同一人反复询问（与【无懈可击】可以互相反制的响应链不同）。
  *     改判牌由技能自己打出去，旧牌弃入弃牌堆，新牌同样放进展示区（标「改判牌」）。
- *  ③ 结算判定效果：由调用方的 opts.isEffective(card, color) 决定生效与否；
- *     在展示区那张（改判后的）判定牌上做标记动画：
- *       生效 → 绿色对号 + 绿色「生效」；失效 → 红色叉号 + 红色「失效」
- *     动画由 ui.markJudgeResult(effective) 触发，CSS 负责绘制。
+ *  ③ 结算判定效果：由调用方的 opts.isEffective(card, color) 决定**技能 / 锦囊
+ *     有没有命中**；展示区那张判定牌按同一结果画 ✓生效 / ✗失效
+ *     （ui.markJudgeResult(effective)）—— 即「这个技能 / 锦囊有没有命中」。
+ *     ★ 原锦囊牌自己的状态（无懈链定案前是「即将生效 / 即将失效」，定案后是
+ *     ✓生效 / ✗失效）另由 Tricks.use / Game.phaseJudge 调 ui.markTrickStatus() 显示。
  *  ④ 判定牌弃入弃牌堆（改判时被换掉的旧牌也在第 ② 步即时弃置）。
  *
  * 展示区只是「亮出」的视觉，不影响展示区最多 5 张 / 回合结束清空的规则；
@@ -30,8 +31,18 @@
  *     // 改判牌由 modifier 自己负责取得（手牌 / 牌堆等）并从原区域移除。
  *     async modify(game, player, card, ctx) { ... }
  *   });
- *   ctx = { reason, player, card, color }。多个 modifier 按注册顺序依次结算，
- *   后注册的能看到前面改判后的结果 —— 与原版「改判可连环」一致。
+ *   ctx = { reason, player, card, color, result, overridden }。多个 modifier 按注册顺序
+ *   依次结算，后注册的能看到前面改判后的结果 —— 与原版「改判可连环」一致。
+ *
+ * ── 只改「判定结果」的改判（【真仪·紫微】） ─────────────────
+ *   ★ 有些技能不换牌、只改**结果**：判定牌还是牌堆顶亮出的那一张
+ *   （真实花色点数不变、照常进弃牌堆 / 照常被【洛神】拿走），只是「生效 / 失效」
+ *   （以及需要时读到的花色点数）按指定值结算。
+ *   skill.modifyJudge() 返回 { judgeOverride: { suit, rank } } 即可：
+ *     · Judge.run 不弃牌、不换牌，只记下 override；
+ *     · 之后要用「结果」的场合（isEffective / 返回的 color）都按 override 走，
+ *       交给 isEffective 的牌是**套了结果覆盖值的副本**（原牌对象不变）；
+ *     · 后面有人再改判换牌（【鬼才】）→ override 自动作废（新牌有自己的结果）。
  */
 (function (global) {
   const SGS = global.SGS || (global.SGS = {});
@@ -47,6 +58,34 @@
 
   function colorOf(card) { return isRed(card) ? 'red' : 'black'; }
   function colorName(card) { return isRed(card) ? '红色' : '黑色'; }
+
+  /** 花色 → 颜色（判定结果覆盖用，字符串可能来自 UI / 测试桩） */
+  function colorOfSuit(suit) {
+    return (suit === '\u2665' || suit === '\u2666') ? 'red' : 'black';   // ♥ ♦
+  }
+
+  /**
+   * ★ 把「判定结果」套到判定牌上，得到一份**副本**（原牌对象一字不改）：
+   *   isEffective / 花色点数判断读这份副本，牌的归属与去向仍由原牌决定。
+   */
+  function resultView(card, override) {
+    if (!override || !card) return card;
+    return Object.assign({}, card, {
+      suit: override.suit,
+      rank: override.rank,
+      color: override.color
+    });
+  }
+
+  /** 当前「判定结果」：有覆盖用覆盖，否则就是这张牌自己 */
+  function resultOf(card, override) {
+    if (override) {
+      return { suit: override.suit, rank: override.rank, color: override.color };
+    }
+    return card
+      ? { suit: card.suit, rank: card.rank, color: colorOf(card) }
+      : { suit: '', rank: '', color: 'black' };
+  }
 
   /** 登记改判技能（预留） */
   const modifiers = [];
@@ -94,7 +133,9 @@
    * @param {object} player 判定所属角色（改判时供 modifier 使用）
    * @param {object} opts
    *   reason      判定原因（写日志，如 '八卦阵'）
-   *   isEffective (card, color) => bool，缺省 = 判定结果为红色
+   *   isEffective (card, color) => bool，缺省 = 判定结果为红色。
+   *     ★ 它回答的是「**技能 / 锦囊有没有命中**」（乐不思蜀：非♥ 才跳过出牌），
+   *     也直接决定展示区判定牌画 ✓生效 还是 ✗失效。
    *   needColor   'red' | 'black'，仅用于日志文案
    *   keepCard    true = 判定牌不弃置，交给调用方处置（【洛神】：获得判定牌）
    * @returns {Promise<object|null>} {card, color, effective, modified, reason}
@@ -114,12 +155,17 @@
     }
     let card = drawn[0];
     let modified = false;
+    // ★【真仪·紫微】：只改**判定结果**的覆盖值 {suit, rank, color}。
+    //   牌本身（card.suit / card.rank / 去向）完全不变，见文件头说明。
+    let override = null;
     const allShown = [card];
 
     log(player.name + ' 进行【' + reason + '】判定，亮出判定牌【' +
       (card.rank || '') + (card.suit || '') + ' ' + (card.name || '') + '】。', 'sys');
+    // ★ 新一次判定：展示区里上一轮残留的「结果」角标先清掉（紫微只改结果）
+    if (ui && typeof ui.markJudgeOverride === 'function') ui.markJudgeOverride(null);
     if (ui && typeof ui.showJudgeCard === 'function') {
-      await ui.showJudgeCard(card, '判定牌');
+      await ui.showJudgeCard(card, '判定结果');
       await sleep(280);
     }
 
@@ -134,18 +180,55 @@
     for (const p of judgeOrder(game, start)) {
       if (!p || p.dead) continue;
       if (!canModifyJudge(p)) continue;
+      const view0 = resultView(card, override);
+      // ★ 判据：默认看「当前结果」（已算上别人的结果覆盖）；传牌则按那张牌算
+      const effOf = (c) => {
+        const v = c || view0;
+        const col = colorOf(v);
+        return typeof opts.isEffective === 'function'
+          ? !!opts.isEffective(v, col)
+          : col === (opts.needColor || 'red');
+      };
       const ctx = {
         reason: reason, judged: player, player: p,
         card: card, color: colorOf(card),
-        // ★ 判定「生效」的判据（由调用方给出，如乐不思蜀 = 非♥）。
-        //   改判 AI 要据此判断「改完之后是生效还是失效」，所以必须透传。
+        // ★ 当前「判定结果」—— 已被【紫微】改过时读这个，而不是 card
+        result: resultOf(card, override),
+        overridden: !!override,
+        // ★ 当前是否「生效」（含别人的改判结果）+ 现成判据：
+        //   改判 AI 如果只看 card.suit，会看不见别人刚改的结果，
+        //   「别人改得不合自己的利益」时就不会再改 —— 一律用这两个字段。
+        current: effOf(view0),
+        effOf: effOf,
+        // ★ 命中判据（由调用方给出，如乐不思蜀 = 非♥）。
+        //   改判 AI 要据此判断「改完之后技能 / 锦囊是命中还是不中」，必须透传。
         isEffective: (typeof opts.isEffective === 'function') ? opts.isEffective : null
       };
       const replacement = await p.hook('modifyJudge', game, player, card, ctx);
       if (!replacement || replacement === card) continue;
+      // ★ 只改结果不改牌（【真仪·紫微】）：牌不动、不弃置，只换结果覆盖值
+      if (replacement.judgeOverride) {
+        const ov = replacement.judgeOverride;
+        override = {
+          suit: ov.suit,
+          rank: String(ov.rank),
+          color: ov.color || colorOfSuit(ov.suit)
+        };
+        modified = true;
+        log(p.name + ' 将【' + reason + '】的判定结果改为【' +
+          override.suit + override.rank + '】（判定牌本身不变）。', 'sys');
+        if (ui && typeof ui.markJudgeOverride === 'function') {
+          ui.markJudgeOverride(override);
+          await sleep(240);
+        }
+        continue;
+      }
       game.deck.discard(card);                  // 被改掉的旧判定牌立即弃置
       card = replacement;
       modified = true;
+      // 换了一张牌 → 之前那张牌上的结果覆盖作废（新牌有自己的判定结果）
+      override = null;
+      if (ui && typeof ui.markJudgeOverride === 'function') ui.markJudgeOverride(null);
       allShown.push(card);
       log(p.name + ' 将判定牌改为【' +
         (card.rank || '') + (card.suit || '') + ' ' + (card.name || '') + '】。', 'sys');
@@ -156,12 +239,42 @@
     }
 
     for (const m of modifiers) {
-      const ctx = { reason: reason, player: player, card: card, color: colorOf(card) };
+      const viewM = resultView(card, override);
+      const effM = (c) => {
+        const v = c || viewM;
+        const col = colorOf(v);
+        return typeof opts.isEffective === 'function'
+          ? !!opts.isEffective(v, col)
+          : col === (opts.needColor || 'red');
+      };
+      const ctx = {
+        reason: reason, player: player, card: card, color: colorOf(card),
+        result: resultOf(card, override), overridden: !!override,
+        current: effM(viewM), effOf: effM
+      };
       const replacement = await m.modify(game, player, card, ctx);
       if (!replacement || replacement === card) continue;
+      if (replacement.judgeOverride) {
+        const ov = replacement.judgeOverride;
+        override = {
+          suit: ov.suit,
+          rank: String(ov.rank),
+          color: ov.color || colorOfSuit(ov.suit)
+        };
+        modified = true;
+        log((m.name || '改判') + '将【' + reason + '】的判定结果改为【' +
+          override.suit + override.rank + '】（判定牌本身不变）。', 'sys');
+        if (ui && typeof ui.markJudgeOverride === 'function') {
+          ui.markJudgeOverride(override);
+          await sleep(240);
+        }
+        continue;
+      }
       game.deck.discard(card);                  // 被改掉的旧判定牌立即弃置
       card = replacement;
       modified = true;
+      override = null;
+      if (ui && typeof ui.markJudgeOverride === 'function') ui.markJudgeOverride(null);
       allShown.push(card);
       log((m.name || '改判') + '将判定牌改为【' +
         (card.rank || '') + (card.suit || '') + ' ' + (card.name || '') + '】。', 'sys');
@@ -172,11 +285,21 @@
     }
 
     // ③ 结算判定效果 + 展示区标记动画
-    const color = colorOf(card);
+    //   ★ 只改结果不改牌时：isEffective 读的是「套了结果覆盖值的副本」，
+    //     原牌（真实花色点数 / 归属）不受影响。
+    const view = resultView(card, override);
+    const color = override ? override.color : colorOf(card);
     const effective = typeof opts.isEffective === 'function'
-      ? !!opts.isEffective(card, color)
+      ? !!opts.isEffective(view, color)
       : color === (opts.needColor || 'red');
-    log('【' + reason + '】判定结果为' + colorName(card) + '，' +
+    if (override) {
+      log('【' + reason + '】判定牌为【' + (card.rank || '') + (card.suit || '') +
+        ' ' + (card.name || '') + '】，判定结果被改为' + colorName(view) + '【' +
+        override.suit + override.rank + '】。', 'sys');
+    }
+    // ★ 展示区那张判定牌的 ✓生效 / ✗失效 = **这个技能 / 锦囊有没有命中**
+    //   （乐不思蜀判出红桃 → 判定牌画「失效」，因为没有跳过出牌）。
+    log('【' + reason + '】判定结果为' + colorName(view) + '，' +
       (effective ? '生效' : '失效') + '。', effective ? 'heal' : 'warn');
     if (ui && typeof ui.markJudgeResult === 'function') {
       await ui.markJudgeResult(effective);
@@ -186,16 +309,22 @@
     // ④ 最终判定牌弃入弃牌堆（改判换下的旧牌已在第 ② 步弃置）
     //   ★ opts.keepCard：判定牌交给调用方处置（【洛神】获得判定牌就是这么用的），
     //   这里不弃置，调用方负责「获得并入手牌」或「自己弃置」。
-    if (!opts.keepCard) game.deck.discard(card);
+    // ★ card.virtual：技能凭空造出的判定结果（历史实现的兼容分支）——
+    //   没有实体牌，绝不能塞进弃牌堆（否则牌堆里会多出一张假牌）。
+    if (!opts.keepCard && !card.virtual) game.deck.discard(card);
     if (ui && typeof ui.render === 'function') ui.render(game);
 
     return {
       card: card,
       color: color,
+      // ★ effective = 技能 / 锦囊有没有**命中**（判定牌上的 ✓/✗ 也按它画）
       effective: effective,
       modified: modified,
       reason: reason,
-      shown: allShown
+      shown: allShown,
+      // ★ 判定「结果」（紫微改过就是改后的值）；card 永远是那张真实的牌
+      result: resultOf(card, override),
+      overridden: !!override
     };
   }
 
@@ -207,7 +336,10 @@
     judgeOrder: judgeOrder,
     isRed: isRed,
     colorOf: colorOf,
+    colorOfSuit: colorOfSuit,
     colorName: colorName,
+    resultView: resultView,
+    resultOf: resultOf,
     run: run
   };
 })(typeof window !== 'undefined' ? window : globalThis);

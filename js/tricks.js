@@ -493,7 +493,7 @@
       return;
     }
     await game.presentCard(discard, user, { dest: 'showcase', note: '火攻弃置' });
-    await game.discardConsumed(user, discard);
+    await game.discardConsumed(user, discard, { discard: true });
     log(user.name + ' 弃置' + (byColor ? '同颜色' : '同花色') +
       '手牌【' + discard.name + '】，对 ' + target.name +
       ' 造成 1 点火焰伤害。', 'fire');
@@ -816,6 +816,15 @@
     // ★ 非延时锦囊共用一份无懈上下文；单体在生效前问一次，群体在各自函数里逐个问。
     //   延时锦囊在使用时置入判定区，无懈留到该角色判定阶段、亮判定牌前再问。
     const wxCtx = game.createWuXieCtx(card, user, chosen.length);
+    // ★ 展示区里那张「原锦囊牌」的 id：无懈询问期间 / 定案后要往它的牌面上
+    //   写「即将生效 · 即将失效」与 ✓生效 / ✗失效（见 ui.markTrickStatus）。
+    //   转化牌（火计当火攻等）显示的是实体牌 real，所以记 real.id。
+    wxCtx.showCardId = real.id;
+    // ★ 这张牌的牌面状态：单体在无懈链问完的那一刻定案；群体每问完一个
+    //   目标就更新（有一个目标落地 = 整张牌生效）。第二轮（【和衷】）
+    //   与逐目标结算的多个上下文共用同一份，状态只升不降。
+    const trickState = { value: null };
+    wxCtx.state = trickState;
     const singleMode = mode === 'other' || mode === 'self' ||
       mode === 'any' || mode === 'borrow';
     let singleBlocked = false;   // 询问时机见下方：飞牌 / 黄线动画结束之后
@@ -901,10 +910,25 @@
         // 只写「再结算一次」，技能名由角色的 extraTrickResolve 自己记录
         log('【' + card.name + '】再结算一次。', 'sys');
       }
+      // ★【和衷】的第二轮：先把上一轮牌面上的 ✓生效 / ✗失效 清掉，
+      //   让这一轮从「即将生效 / 即将失效」开始重走一遍完整流程。
+      if (round > 0) {
+        if (!SGS.Cards.isDelayed(card.type) && game.ui &&
+            typeof game.ui.markTrickStatus === 'function') {
+          game.ui.markTrickStatus(real.id, null);
+        }
+        trickState.value = null;
+      }
       // ★ 第二轮重新开一份无懈上下文：第一轮已被抵消的目标不能在第二轮
       //   直接沿用「已抵消」，否则等于白送一次无懈。
       const ctx = round === 0
         ? wxCtx : game.createWuXieCtx(card, user, chosen.length);
+      // ★ 第二轮的 ctx 也要挂上「展示区那张锦囊牌」的 id / 牌面状态，
+      //   否则无懈提示会落到别的牌上（markTrickStatus 只认显式 id）。
+      if (ctx !== wxCtx) {
+        ctx.showCardId = wxCtx.showCardId;
+        ctx.state = trickState;
+      }
       let blocked = singleBlocked;
       if (round > 0) {
         blocked = false;
@@ -933,6 +957,10 @@
               from: 'hero', dest: 'showcase', note: '过河拆桥弃置'
             });
             game.deck.discard(entry.card);
+            // ★ 拆桥的牌是「弃置」：【法箓】按花色给标记
+            if (typeof game.noteDiscards === 'function') {
+              await game.noteDiscards(target, [entry.card]);
+            }
             log(user.name + ' 弃置了 ' + target.name + ' 的【' +
               SGS.Zones.zoneText(entry) + '·' + entry.card.name + '】。', 'sys');
             game.ui.render(game);   // 装备区 / 判定区立即空出来
@@ -1007,6 +1035,15 @@
       }
     }
 
+    // ★ 牌面的 ✓生效 / ✗失效 在无懈链问完时就已经写好（见 askWuXie）；
+    //   这里只兜底「群体锦囊每个目标都被抵消」——一次结算都没落地，
+    //   牌面到最后才确定写「失效」。延时锦囊在判定阶段由 phaseJudge 那条链写。
+    if (!SGS.Cards.isDelayed(card.type) && game.ui &&
+        typeof game.ui.markTrickStatus === 'function' &&
+        !trickState.value) {
+      game.ui.markTrickStatus(real.id, 'fail');
+      trickState.value = 'fail';
+    }
     game.ui.render(game);
     await SGS.sleep(240);
     // ★ 整张锦囊结算完再放行「手牌数变为 1」的复查：拆顺 / 五谷 / 借刀

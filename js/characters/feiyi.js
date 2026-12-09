@@ -63,7 +63,7 @@
       });
     }
     for (const card of picked) {
-      await game.discardConsumed(player, card);
+      await game.discardConsumed(player, card, { discard: true });
     }
     if (game.ui && typeof game.ui.render === 'function') game.ui.render(game);
     return picked.length;

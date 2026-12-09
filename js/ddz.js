@@ -54,7 +54,7 @@
     }
     for (const card of cards) {
       if (game && typeof game.discardConsumed === 'function') {
-        await game.discardConsumed(player, card);
+        await game.discardConsumed(player, card, { discard: true });
       } else {
         const removed = (typeof player.removeCard === 'function')
           ? player.removeCard(card.id) : null;

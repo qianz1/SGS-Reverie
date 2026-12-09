@@ -167,6 +167,12 @@
       this.over = false;
 
       this.dealStartHands();
+      // ★ 开局一次性钩子（张琪瑛【法箓】：游戏开始时获得四种标记）。
+      //   同步调用：这里只初始化状态，不需要动画 / 询问。
+      this.players.forEach((p) => {
+        if (!p || typeof p.hook !== 'function') return;
+        try { p.hook('onGameStart', this); } catch (e) { /* 角色初始化的异常不影响开局 */ }
+      });
     }
 
     get actor() {
@@ -748,7 +754,7 @@
      * 所有转化路径与普通出牌都改走这里，避免各处重复 removeCard + discard
      * 而漏掉装备区的「失去」结算。
      */
-    async discardConsumed(player, card) {
+    async discardConsumed(player, card, opts) {
       if (!player || !card) return null;
       // ★ 旧局已中止：不再改牌堆 / 不再弹「手牌数变为 1」的询问（重开后残留流程）
       if (this.aborted) return null;
@@ -764,10 +770,26 @@
           typeof this.onEquipmentLost === 'function') {
         await this.onEquipmentLost(player, real);
       }
+      // ★【法箓】这类「因**弃置**进弃牌堆」的锁定技：只认调用方显式声明的
+      //   弃置（使用 / 打出 / 转化素材不传 discard，不算弃置）。
+      if (opts && opts.discard) await this.noteDiscards(player, [real]);
       // ★ 牌离手 → 手牌数可能变为 1：【和衷】的询问属于「插入结算」，
       //   当前效果必须停在这里等它问完并结算完（详见 settleHandBelowX）。
       await this.settleHandBelowX();
       return entry;
+    }
+
+    /**
+     * ★「这些牌因弃置进了弃牌堆」的统一收口（张琪瑛【法箓】）。
+     *   弃牌阶段 / 过河拆桥 / 寒冰剑 / 麒麟弓 / 贯石斧 这些「直接 deck.discard」
+     *   的路径由调用方显式调用；走 discardConsumed 的弃置传 { discard: true }。
+     */
+    async noteDiscards(player, cards) {
+      const list = (cards || []).filter(Boolean);
+      if (!list.length || !player || player.dead || this.aborted) return;
+      if (typeof player.hook === 'function') {
+        await player.hook('onCardsDiscarded', this, list);
+      }
     }
 
     /**
@@ -1256,7 +1278,16 @@
         if (idx < 0) continue;        // 可能已被过河拆桥 / 顺手牵羊取走
 
         // ★【无懈可击】：延时锦囊在「亮出判定牌之前」询问，按逆时针一圈
+        //   ★ 先把这张延时锦囊亮进展示区：无懈询问期间牌面上会写「即将生效 /
+        //     即将失效」，定案后写 ✓生效 / ✗失效 —— 原来的判定区图标是静态的，
+        //     玩家看不出这张牌到底有没有被无懈掉。
+        await this.presentCard(card, p, {
+          from: 'hero', dest: 'showcase', note: '判定阶段'
+        });
         const wxCtx = this.createWuXieCtx(card, card.delayedSource || p);
+        wxCtx.showCardId = card.id;
+        // ★ 牌面的 ✓生效 / ✗失效 由 askWuXie 在无懈链问完时自己写
+        //   （单体锦囊口径：问完就定案，不等判定 / 结算）。
         const wuxied = await this.askWuXie(wxCtx, p, card.delayedSource || p);
 
         p.delayed.splice(idx, 1);
@@ -1801,9 +1832,11 @@
           card.name + '】当【铁索连环】重铸。', 'sys');
       }
       await this.presentCard(card, p, { dest: 'showcase', note: '重铸' });
+      // ★ 重铸是**独立操作**：这张牌只是「置入弃牌堆」，不是「弃置」——
+      //   不传 discard，所以【法箓】这类「因弃置进弃牌堆」的锁定技不触发。
       await this.discardConsumed(p, card);
       if (SGS.log) {
-        SGS.log(p.name + ' 重铸【铁索连环】：弃置后摸一张牌（不视为使用）。', 'sys');
+        SGS.log(p.name + ' 重铸【铁索连环】：置入弃牌堆后摸一张牌（不视为使用）。', 'sys');
       }
       this.ui.render(this);
       const got = await this.drawCards(p, 1);
@@ -2301,6 +2334,7 @@
           from: 'hero', dest: 'showcase', note: '寒冰剑弃置'
         });
         this.deck.discard(entry.card);
+        await this.noteDiscards(target, [entry.card]);
         done++;
         if (SGS.log) {
           SGS.log(user.name + ' 弃置了 ' + target.name + ' 的【' +
@@ -2334,6 +2368,7 @@
         from: 'equip', slot: entry.zoneKey, dest: 'showcase', note: '麒麟弓弃置'
       });
       this.deck.discard(entry.card);
+      await this.noteDiscards(target, [entry.card]);
       if (SGS.log) {
         SGS.log(user.name + ' 发动【麒麟弓】，弃置了 ' + target.name +
           ' 的【' + entry.card.name + '】。', 'sys');
@@ -2979,7 +3014,12 @@
       const shanResponses = [];
       for (let i = 0; i < needShan; i++) {
         const r = await this.askShan(target,
-          converted ? convertedName : displayName, { armorNegated });
+          converted ? convertedName : displayName,
+          // ★ 本次伤害点数一并传下去：AI 的「留 ♥ 当桃」判断要知道这一下
+          //   是 1 点还是 2 点（2 点直接进濒死两次，不能硬吃）。
+          //   ★ 无双（要 2 张【闪】）还有「一张闪都没出 → 伤害 +1」的条款，
+          //     这里标出来：这种杀即使基础伤害是 1，硬吃也可能变 2 点。
+          { armorNegated, dmg: dmg, wushuang: needShan > 1 });
         // ★ 询问期间被重开：这张杀不再往下结算（日志 / 命中判定全部收手）
         if (this.aborted) return false;
         if (!r) break;
@@ -3063,6 +3103,7 @@
                   slot: e.zoneKey, dest: 'showcase', note: '贯石斧弃置'
                 });
                 this.deck.discard(e.card);
+                await this.noteDiscards(attacker, [e.card]);
                 if (e.zone === 'equip' && this.onEquipmentLost) {
                   await this.onEquipmentLost(attacker, e.card);
                 }
@@ -3114,7 +3155,10 @@
             desc: '【寒冰剑】：是否防止此伤害，改为依次弃置 ' + target.name +
               ' 的 ' + n + ' 张牌（不含判定区）？',
             yes: '发动【寒冰剑】', no: '不发动',
-            context: 'hanbing', target: target
+            // ★ 把这次的伤害点数一起交给决策层：酒杀 / 加伤杀（2 点及以上）
+            //   AI 不会用「弃两张牌」换掉伤害（见 AI.askOptional）。
+            context: 'hanbing', target: target, dmg: dmg + wushuangBonus(),
+            jiu: !!jiuBonus
           });
           if (yes) {
             prevented = true;
@@ -3269,10 +3313,12 @@
       for (const p of this.wuXieOrder(startPlayer || ctx.user)) {
         if (this.over) return null;
         if (!p || p.isDead() || ctx.optOut.has(p)) continue;
-        // ★ 第一张无懈：使用者本人不再被问「是否无懈自己使用的普通锦囊」
+        // ★ 第一张无懈：使用者本人默认不再被问「是否无懈自己使用的普通锦囊」
         //   （万箭齐发 / 南蛮入侵 / 延时锦囊例外，依旧询问）。
+        //   ★ 角色框左上角「跳过无懈自己牌」勾选可关掉这条：
+        //     p.skipSelfWuXie === false → 自己使用的普通锦囊同样问自己一次。
         //   只在第一轮跳过；B 打出无懈后 A 仍可反无懈（见需求 2）。
-        if (meta.skipUser && p === ctx.user) continue;
+        if (meta.skipUser && p === ctx.user && p.skipSelfWuXie !== false) continue;
         // ★ 五谷 / 桃园：第一轮跳过「当前结算目标本人」（对自己有利，
         //   不会主动无懈自己的收益）；整条链不跳过，其他角色照常可无懈。
         //   别人打出无懈后目标本人仍能反无懈（skipBeneficiary 只在第一轮）。
@@ -3376,7 +3422,22 @@
       let start = startPlayer || ctx.user;
       let lastWuXie = null;   // 上一张【无懈可击】的使用者（null = 第一轮）
       let guard = 0;
+      // ★ 这张牌的牌面状态由 ctx.state 统一记录（同一张牌的多个无懈上下文
+      //   —— 逐目标结算的群体锦囊、【和衷】的第二轮 —— 共用一份）。
+      //   value = null（还没定案）| 'ok' | 'fail'。
+      const st = ctx.state;
       while (guard++ < 40 && !this.over) {
+        // ★ 展示区那张「原锦囊牌」的当前状态：还没人无懈 = 即将生效（绿），
+        //   已经有一张无懈压着 = 即将失效（红）。每问一圈都刷新一次，
+        //   反无懈 / 再反无懈时牌面上的提示会跟着翻转。
+        //   ★ 已经定案（st.value）就不再写 pending —— 群体锦囊逐个目标问无懈
+        //   时，第一个目标落地后牌面已经写「生效」，后面目标的无懈链
+        //   不能把它打回「即将生效」。
+        if (this.ui && typeof this.ui.markTrickStatus === 'function' &&
+            !(st && st.value)) {
+          this.ui.markTrickStatus(ctx.showCardId,
+            negated ? 'pending-fail' : 'pending-ok');
+        }
         const meta = {
           // 只对「第一张无懈」跳过使用者本人；B 用无懈后 A 仍可被问反无懈。
           skipUser: lastWuXie === null && !ctx.selfAskAllowed,
@@ -3447,6 +3508,29 @@
       }
       if (guard >= 40 && SGS.log) {
         SGS.log('【无懈可击】响应次数已达上限，结束响应链。', 'warn');
+      }
+      // ★ 无懈链问完**立即定案**（不再等锦囊结算完才显示）：
+      //   · 这一圈没被抵消 → 这张牌确定生效，马上写 ✓生效；
+      //   · 单体锦囊被抵消 → 马上写 ✗失效；
+      //   · 群体锦囊某个目标被抵消 → 整张牌「整体生效与否」还没定，
+      //     先撤掉提示，等下一个没被抵消的目标（都抵消则等调用方写失效）。
+      //   ★ 只在状态**变化**时写，否则每个目标都要重播一次大字动画。
+      if (this.ui && typeof this.ui.markTrickStatus === 'function') {
+        const cur = (st && st.value) || null;
+        if (!negated) {
+          if (cur !== 'ok') this.ui.markTrickStatus(ctx.showCardId, 'ok');
+          if (st) st.value = 'ok';
+        } else if (!ctx.multiTarget) {
+          // 单体：「问完」就等于有结论；已经生效过（【和衷】第二轮才被抵消）
+          // 就保持「生效」，不把牌面打回失效。
+          if (cur !== 'ok') {
+            if (cur !== 'fail') this.ui.markTrickStatus(ctx.showCardId, 'fail');
+            if (st) st.value = 'fail';
+          }
+        } else if (cur !== 'ok') {
+          // 群体：只是这一个目标被抵消，整张牌还没定 → 撤掉 pending 提示
+          this.ui.markTrickStatus(ctx.showCardId, null);
+        }
       }
       if (negated) ctx.negated.add(target);
       return negated;
@@ -3655,7 +3739,14 @@
       const fireBonus = (!asLoss && !armorNegated && !opts.chainFixed &&
         dmgType === 'fire' && SGS.Equipment)
         ? SGS.Equipment.fireDamageBonus(target) : 0;
-      const before = amount + fireBonus + gudingBonus;
+      // ★【真仪·玉清】（张琪瑛）：来源「造成伤害时」可以令此伤害 +1。
+      //   与【古锭刀】同一时点：绝情（改成失去体力）/ 传导伤害（点数已固定）
+      //   都不吃；加成在【白银狮子】减伤之前叠加（先加伤、再压到 1 点）。
+      const ampBonus = (!asLoss && !opts.chainFixed && source &&
+        typeof source.hook === 'function')
+        ? Math.max(0, Number(await source.hook('damageAmp', this, target, dmgType, opts)) || 0)
+        : 0;
+      const before = amount + fireBonus + gudingBonus + ampBonus;
       const cap = (asLoss || armorNegated || !SGS.Equipment)
         ? Infinity : SGS.Equipment.damageCap(target);
       const total = before > cap ? cap : before;
@@ -3674,6 +3765,7 @@
           ? target.name + ' 失去 ' + total + ' 点体力（【绝情】：伤害视为失去体力）'
           : target.name + ' 受到 ' + total + ' 点' + dmgName + '伤害';
         if (fireBonus) txt += '（【藤甲】火焰伤害 +1）';
+        if (ampBonus) txt += '（技能加伤 +' + ampBonus + '）';
         if (capped) txt += '（【白银狮子】将 ' + before + ' 点伤害减至 ' + total + ' 点）';
         SGS.log(txt + '，体力 ' + Math.max(0, target.hp) + '/' + target.maxHp + '。', 'dmg');
       }
@@ -3904,6 +3996,11 @@
         await this.presentCard(card, target, { dest: 'showcase', asName: asName });
         await this.discardConsumed(target, card);
         this.healPlayer(target, 1);
+        // ★【真仪·后土】：濒死自救时「一张牌当【桃】」同样消耗标记
+        if (typeof target.hook === 'function') {
+          await target.hook('onRescueTao', this, target,
+            { card: card, asName: asName, skillName: skillName });
+        }
         // ★【涯角】：回合外濒死自救使用【桃】/【酒】也触发（先回血再亮牌，
         //   避免弹窗期间角色还停在 0 体力）
         await this.noteCardPlayed(target, card, 'use');
@@ -4006,6 +4103,10 @@
           });
           await this.discardConsumed(p, used.card);
           this.healPlayer(target, 1);
+          // ★【真仪·后土】（张琪瑛）：这样用掉的那张「牌当【桃】」消耗标记
+          if (typeof p.hook === 'function') {
+            await p.hook('onRescueTao', this, target, used);
+          }
           // ★【涯角】：回合外对别人使用【桃】救援同样触发（牌已离手，先结算回血）
           await this.noteCardPlayed(p, used.card, 'use');
           if (SGS.log) {
@@ -4088,7 +4189,7 @@
         dest: 'showcase', note: '弃置',
         from: p.isHuman ? undefined : 'hero'
       });
-      for (const card of cards) await this.discardConsumed(p, card);
+      for (const card of cards) await this.discardConsumed(p, card, { discard: true });
       if (SGS.log) {
         SGS.log(p.name + ' 弃置 ' + cards.length + ' 张：' +
           (cards.map((c) => c.name).join('、') || '无') + '。');

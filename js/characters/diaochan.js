@@ -193,7 +193,7 @@
           await game.presentCard(card, player, {
             dest: 'showcase', note: '离间弃置'
           });
-          await game.discardConsumed(player, card);
+          await game.discardConsumed(player, card, { discard: true });
           if (game.ui && typeof game.ui.render === 'function') game.ui.render(game);
 
           const probe = makeDuel();

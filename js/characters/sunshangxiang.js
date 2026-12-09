@@ -312,7 +312,7 @@
             await game.presentCard(card, player, {
               dest: 'showcase', note: '结姻弃置'
             });
-            await game.discardConsumed(player, card);
+            await game.discardConsumed(player, card, { discard: true });
             if (SGS.log) {
               SGS.log(player.name + ' 弃置【' + card.name + '】发动【结姻】。', 'sys');
             }

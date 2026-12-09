@@ -192,7 +192,7 @@
           await game.presentCard(card, player, {
             dest: 'showcase', note: '苦肉弃置'
           });
-          await game.discardConsumed(player, card);
+          await game.discardConsumed(player, card, { discard: true });
           if (game.ui && typeof game.ui.render === 'function') game.ui.render(game);
           await SGS.sleep(200);
           await game.loseHp(player, 1, { reason: '苦肉', source: player });

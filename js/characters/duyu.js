@@ -244,7 +244,7 @@
               dest: 'showcase', note: '三陈弃置',
               from: target.isHuman ? undefined : 'hero'
             });
-            for (const c of cards) await game.discardConsumed(target, c);
+            for (const c of cards) await game.discardConsumed(target, c, { discard: true });
             if (SGS.log) {
               SGS.log(target.name + ' 弃置 ' + cards.length + ' 张：' +
                 (cards.map((c) => c.name).join('、') || '无') + '。', 'sys');

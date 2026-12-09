@@ -150,7 +150,11 @@
     '晏如': 'YanRu',
     '和衷': 'HeZhong',
     // ★ 超世之英杰·神曹操（【飞影】没有语音，不登记 → skillUrl 返回 null，不播）
-    '归心': 'GuiXin'
+    '归心': 'GuiXin',
+    // ★ 禳祷西东·张琪瑛（法箓 / 真仪 / 点化 各 2 段，另有点阵亡 ZhenWang）
+    '法箓': 'FaLu',
+    '真仪': 'ZhenYi',
+    '点化': 'DianHua'
   };
 
   let bgm = null;

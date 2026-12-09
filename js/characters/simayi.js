@@ -26,6 +26,9 @@
  *         队友【洛神】红色 → 改成黑色；自己的【反馈】→ 完全不管当前判定牌的花色，
  *         手里有 ♥ 就改成 ♥、没有 ♥ 用 ♣，两种花色都改不了才不改判。
  *       「生不生效」由 Judge.run 透传的 ctx.isEffective(card, color) 判定。
+ *       ★ 自己排在这一轮改判的**后面**时，一律以 `ctx.current` / `ctx.result`
+ *       为准（已经把前面别人的改判、【真仪·紫微】的结果覆盖算进去）——
+ *       别人改得不合自己利益就再改一次；只看 card.suit 会看漏、该改不改。
  *
  * 立绘 assets/characters/WEI-SiMaYi.webp；语音 WEI-SiMaYi_*.webm。
  */
@@ -222,12 +225,16 @@
     // ★ 判据签名是 (card, color)（【洛神】只认颜色），第二个参数必须一起传
     const eff = (c) => (ctx && typeof ctx.isEffective === 'function')
       ? !!ctx.isEffective(c, SGS.Judge.colorOf(c)) : false;
+    // ★ 当前判定「生效吗」：优先读 Judge.run 给的 ctx.current —— 它已经把
+    //   别人（如【真仪·紫微】改写判定结果）的改判算进去了。
+    //   只看 card.suit 会在「别人先改过」时误判成「现状正好」，于是该改不改。
+    const curEff = (ctx && typeof ctx.current === 'boolean') ? ctx.current : eff(card);
     const ally = isAlly(game, player, judged);
 
     // ① 队友的【洛神】：红色（失效）→ 改黑
     if (reason === '洛神') {
       if (!ally) return null;
-      if (eff(card)) return null;                 // 已经是黑色 → 不改
+      if (curEff) return null;                    // 已经是黑色 → 不改
       return cands.find((c) => eff(c)) || null;
     }
 
@@ -243,7 +250,7 @@
     // ③ 兵粮寸断 / 乐不思蜀 / 闪电：按阵营决定想要「生效」还是「失效」
     if (DELAYED.indexOf(reason) < 0) return null;
     const want = !ally;                           // 队友 → 失效；敌人 → 生效
-    if (eff(card) === want) return null;          // 已经是要的结果
+    if (curEff === want) return null;             // 已经是要的结果
     return cands.find((c) => eff(c) === want) || null;
   }
 

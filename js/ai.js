@@ -374,6 +374,18 @@
         const done = await g.useSkillAction(player, action.name, 'play');
         if (g.over) return;
         if (done === false) break;
+        // ★（AI 优化）【结姻】发动之后立刻补穿装备：
+        //   结姻可能把装备区的牌送给队友（槽位空出来）、也可能靠【枭姬】
+        //   摸到新装备 —— 手上这些「装备区缺的那一件」当回合就穿上，
+        //   别一路攥到弃牌阶段。口径与第 2 步完全一致（pickEquipCard）。
+        let reequip = 0;
+        while (reequip++ < 4) {
+          const eq = this.pickEquipCard(player);
+          if (!eq) break;
+          await g.useEquip(player, eq);
+          await SGS.sleep(240);
+          if (g.over) return;
+        }
         if (!SGS.canUseSkillAction(player, action.name, 'play')) break;
         await SGS.sleep(200);
       }
@@ -818,10 +830,14 @@
      * 八卦阵判定免费，朱雀羽扇改火杀对藤甲目标能破防，一律发动。
      * ★ 寒冰剑：能弃两张牌时才发动（比 1 点伤害划算）；只有一张可弃时
      *   宁可照常造成伤害，避免用 1 点伤害换 1 张牌。
+     *   ★ 酒杀 / 加伤杀（本次伤害 ≥ 2）一律不发动 —— 2 点伤害 > 弃两张牌。
      */
     async askOptional(player, opts) {
       opts = opts || {};
       if (opts.context === 'hanbing') {
+        // ★【酒】杀 / 加伤杀（这次杀会打出 ≥2 点伤害）不发动寒冰剑：
+        //   弃两张牌换 2 点伤害不划算（2 血往往能直接压到濒死 / 击杀）。
+        if ((opts.dmg || 1) >= 2) return false;
         // 直接看「这次杀指定的目标」有几张可弃牌，多人局也不会被别人干扰
         const t = opts.target;
         const n = (t && SGS.Zones) ? SGS.Zones.disposable(t).length : 0;
@@ -1042,9 +1058,35 @@
       return candidates[0].pair;
     }
 
+    /**
+     * ★（AI 优化）1 体力时挨这一下能进濒死自救、还白赚【绝境】两张 ——
+     *   那么就别拿能当【桃】的 ♥ 牌去挡这 1 点伤害。
+     *   仅当：体力正好 1 + 本次伤害正好 1 + 手里有 ♥ 牌能当【桃】自救
+     *   （【龙魂】♥→桃）才成立；其它情形（2 点伤害会直接死、没桃可救、
+     *   体力 > 1）一律照常出【闪】。
+     */
+    shouldHoldHeartForBrink(player, opts) {
+      if (!player || player.dead) return false;
+      if ((player.hp || 0) !== 1) return false;
+      if (!opts || opts.dmg !== 1) return false;
+      // 【无双】这类「一张闪都没出就加伤」的杀不硬吃（可能直接 2 点致死）
+      if (opts.wushuang) return false;
+      const hearts = (player.hand || []).filter((c) => c && c.suit === '\u2665');
+      if (!hearts.length) return false;
+      return hearts.some((c) => (c.type === 'tao') ||
+        (typeof player.canUseAsType === 'function' && !!player.canUseAsType(c, 'tao')));
+    }
+
     /** 响应【杀】/【万箭齐发】：选一张能当【闪】的牌，真闪优先 */
-    async respondSha(target) {
-      const list = target.hand.filter((c) => target.canUseAsShan(c));
+    async respondSha(target, opts) {
+      let list = target.hand.filter((c) => target.canUseAsShan(c));
+      // ★ 神赵云 1 体力：♥【闪】留着当【桃】，优先用别的【闪】；
+      //   只有 ♥ 闪可出时干脆不出，挨这一下进濒死自救（还能连摸两张）。
+      if (this.shouldHoldHeartForBrink(target, opts)) {
+        const other = list.filter((c) => c.suit !== '\u2665');
+        if (!other.length) return null;
+        list = other;
+      }
       const score = (c) => (c.type === 'shan' ? 0 : 1);
       list.sort((a, b) => score(a) - score(b));
       return list[0] || null;
@@ -1077,8 +1119,11 @@
         }
         return null;
       }
-      const real = await this.respondSha(player);
+      const holdHeart = this.shouldHoldHeartForBrink(player, opts);
+      const real = await this.respondSha(player, opts);
       if (real) return real;
+      // ★ 手里只有 ♥【闪】、且该留着当【桃】：这一下就不挡了（见 shouldHoldHeartForBrink）
+      if (holdHeart) return null;
       // ★【龙魂】♣ 当【闪】
       const dragon = this.pickConverted(player, 'respond', 'shan');
       return dragon ? dragon.card : null;
@@ -1176,10 +1221,6 @@
         // ★【借刀杀人】/【铁索连环】AI 价值最低（出牌阶段也是最后才用），
         //   弃牌时比【杀】还先扔。
         jiedaosharen: 2.2, tiesuolianhuan: 2.2,
-        // 重复摸到的装备牌（同槽已装）价值低，排在闪之前先弃
-        zhugeliannu: 1.5, jueying: 1.5, chitu: 1.5, renwangdun: 1.5,
-        zixing: 1.5, dilu: 1.5, zhuahuangfeidian: 1.5, dayuan: 1.5,
-        hualiu: 1.5, tengjia: 1.5,
         shan: 1, sha: 2,
         // 属性杀比普通杀略优先保留（rank 越大越先弃）：火杀能破【藤甲】
         huosha: 1.8, leisha: 1.8
@@ -1190,8 +1231,22 @@
       // ★ 同理：己方（含自己）被连了两人及以上时，闪电的雷电伤害会顺着
       //   铁索传导给友方 → 同样优先弃置。
       const lightningTrap = this.lightningIsTrap(player);
-      const rankOf = (c) => (lightningTrap && c && c.type === 'shandian')
-        ? 9 : (rank[c && c.type] ?? 1);
+      // ★（AI 优化）装备区**同槽已有装备**时，手里这件就是重复件 ——
+      //   再穿也穿不上去，弃牌阶段优先扔掉（排在【杀】之前）。
+      //   · 这一轮仍会拿来换装的那张不算（连弩 / 残血换白银狮子），
+      //     直接问 pickEquipCard 要答案，避免两套口径打架；
+      //   · 「独立决策」优先：能当【桃】的牌（神赵云 ♥）由下面的 savesLife
+      //     先判一档，不会因为这条被弃掉。
+      const wpick = this.pickEquipCard(player);
+      const dupEquip = (c) => {
+        if (!c || !SGS.Cards.isEquip(c.type) || !SGS.Equipment) return false;
+        if (wpick && String(wpick.id) === String(c.id)) return false;
+        const slot = SGS.Equipment.slotOf(c.type);
+        return !!(slot && player.equips && player.equips[slot]);
+      };
+      const rankOf = (c) => (dupEquip(c) ? 2.5
+        : (lightningTrap && c && c.type === 'shandian') ? 9
+          : (rank[c && c.type] ?? 1));
       // ★【藏拙】：本回合未用锦囊时锦囊牌不计入手牌上限，AI 弃牌应优先
       //   从「计入上限」的牌里挑 —— 否则弃了免计牌，有效张数不变，主循环
       //   会再问一次，白白多弃牌。
