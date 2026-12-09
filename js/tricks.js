@@ -446,14 +446,7 @@
         });
         if (id) shown = hand.find((c) => c.id === id) || null;
       }
-      if (!shown) {
-        // ★【破竹】连发：AI 会把「上次展示的位置」写进 card.revealIndex，
-        //   这里按位置翻那一张（目标调整过牌序也照旧翻同一位置）。
-        const want = (card && card.revealIndex != null) ? Number(card.revealIndex) : -1;
-        shown = (Number.isFinite(want) && want >= 0 && want < hand.length)
-          ? hand[want]
-          : hand[Math.floor(Math.random() * hand.length)];
-      }
+      if (!shown) shown = hand[Math.floor(Math.random() * hand.length)];
     }
 
     await game.presentCard(shown, target, {
@@ -552,7 +545,23 @@
               String(e.id) === String(id)) : null;
         if (entry) shown = entry.card;
       }
-      if (!shown) shown = hand[Math.floor(Math.random() * hand.length)];
+      if (!shown) {
+        // ★【破竹】（杜预）连发：按「位置」翻牌，不是锁死上一次那张牌。
+        //   AI 把上次展示的位置写进 card.revealIndex；目标期间调整过手牌顺序
+        //   （拖拽排序会真的改 target.hand 顺序）也照旧翻**同一位置**的那张，
+        //   所以可能是另一张牌 —— 这正是规则要的口径。
+        //   例：手牌 [1杀 2闪 3桃] 上次翻第 3 张（桃）；重排成 [1桃 2闪 3杀]
+        //       之后，这次仍然翻第 3 张，翻出来是**杀**。
+        const want = (card && card.revealIndex != null) ? Number(card.revealIndex) : -1;
+        shown = (Number.isFinite(want) && want >= 0 && want < hand.length)
+          ? hand[want]
+          : hand[Math.floor(Math.random() * hand.length)];
+      }
+
+      // ★ 位置必须在「翻牌那一刻」就记下来：之后目标完全可能重排手牌
+      //   （甚至就在这次伤害的钩子里），伤害结算完再回溯 indexOf 会算到新牌序上。
+      //   0 起，对应目标手牌区从左到右的第几张。
+      const shownIndex = Math.max(0, (target.hand || []).indexOf(shown));
 
       // ② 展示：只亮出来，仍留在目标手里
       await game.presentCard(shown, target, {
@@ -580,10 +589,12 @@
       //   下一次连发要换一张不同花色的手牌、按同一位置再翻一次。
       if (user && user.skill && (user.skill.conversions || [])
           .some((c) => c.to === 'chubuyi')) {
+        // index 用翻牌时记下的位置（见上）：下一次连发按同一位置再翻，
+        // 目标改过牌序也不会跟着那张牌跑。
         user.pozhuLast = {
           target: target,
           suit: String(shown.suit || ''),
-          index: Math.max(0, (target.hand || []).indexOf(shown)),
+          index: shownIndex,
           dealt: !!dealt
         };
       }
