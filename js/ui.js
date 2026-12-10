@@ -836,7 +836,7 @@
       }
       const ai = $('opt-takeover');
       if (ai) ai.checked = false;
-      // ★ 「跳过无懈自己牌」是顶栏上的本地偏好（默认勾选），跨局保留：
+      // ★ 「不自无懈」是顶栏上的本地偏好（默认勾选），跨局保留：
       //   新的一局把它套到自己的角色上即可（其余角色保持默认勾选）。
       const wx = $('opt-selfwx');
       if (wx && game && game.human) game.human.skipSelfWuXie = !!wx.checked;
@@ -1047,7 +1047,7 @@
         });
       }
 
-      // ★ 顶栏左上角「跳过无懈自己牌」：默认勾选（原行为）。取消后自己使用
+      // ★ 顶栏左上角「不自无懈」：默认勾选（原行为）。取消后自己使用
       //   普通锦囊时也会被问「是否无懈自己这张牌」（本地偏好，不进联机快照）。
       const wx = $('opt-selfwx');
       if (wx && wx.addEventListener) {
@@ -1056,8 +1056,8 @@
           if (p) p.skipSelfWuXie = !!wx.checked;
           if (SGS.log) {
             SGS.log((p ? p.name : '你') + (wx.checked
-              ? ' 已勾选「跳过无懈自己牌」：自己使用的普通锦囊不再询问自己。'
-              : ' 已取消「跳过无懈自己牌」：自己使用的普通锦囊也会询问自己。'), 'sys');
+              ? ' 已勾选「不自无懈」：自己使用的普通锦囊不再询问自己。'
+              : ' 已取消「不自无懈」：自己使用的普通锦囊也会询问自己。'), 'sys');
           }
         });
       }
@@ -1136,7 +1136,7 @@
       if (takeoverWrap && takeoverWrap.classList) {
         takeoverWrap.classList.toggle('hidden', netPlay);
       }
-      // ★ 「跳过无懈自己牌」：联机时无懈询问由主机决定问谁，客机端这个
+      // ★ 「不自无懈」：联机时无懈询问由主机决定问谁，客机端这个
       //   本地勾选无法可靠生效（和「AI 托管」同理），索性两端都藏起来。
       const selfwxWrap = $('opt-selfwx-wrap');
       if (selfwxWrap && selfwxWrap.classList) {
