@@ -154,6 +154,9 @@
   const FX_METHODS = [
     'skillFX', 'playDeathVoice',
     'showTableCard', 'showDeathDiscard', 'showJudgeCard', 'markJudgeResult',
+    // ★ 判定结果的「结果 ♠5」角标（【真仪·紫微】只改结果不换牌）/ 锦囊牌面
+    //   正在生效·生效与否 —— 不广播的话客机只有牌、没有状态。
+    'markJudgeOverride', 'markTrickStatus',
     'clearTableCard', 'flyCard', 'flyCards', 'animateDraw',
     'showTargetLine', 'showTargetLines', 'showHitFX', 'shakeHero',
     'openWugu', 'setWuguTurn', 'markWuguTaken', 'closeWuguPanel',

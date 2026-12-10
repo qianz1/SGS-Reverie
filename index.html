@@ -118,6 +118,16 @@
                title="勾选：自己使用普通锦囊时不问自己「是否无懈」；取消：可以无懈自己使用的普通锦囊">
           <input type="checkbox" id="opt-selfwx" checked><span>不自无懈</span>
         </label>
+        <!-- ★ 天妒 / 筹策自动发动：只在玩家角色是戏志才时显示，默认不勾
+             （不勾 = 每次到时机先问「是否发动」；勾上 = 达成条件自动执行） -->
+        <label class="opt-check hidden" id="opt-tiandu-wrap"
+               title="勾选：判定牌生效后自动获得判定牌；取消：每次询问是否发动【天妒】">
+          <input type="checkbox" id="opt-tiandu"><span>天妒自动发动</span>
+        </label>
+        <label class="opt-check hidden" id="opt-chouce-wrap"
+               title="勾选：受到伤害后自动进行【筹策】判定；取消：每次询问是否发动">
+          <input type="checkbox" id="opt-chouce"><span>筹策自动发动</span>
+        </label>
         <!-- ★ 背景音乐音量：本地表现层设置（联机两端各调各的），
              拖动即时生效并记住，100% = 默认基准音量 -->
         <label class="opt-range" id="opt-bgm-wrap"
@@ -460,6 +470,8 @@
      （选将卡片顺序 = 这里的脚本引入顺序）。 -->
 <script src="js/characters/shencaocao.js"></script>
 <script src="js/characters/zhangqiying.js"></script>
+<script src="js/characters/xizhicai.js"></script>
+<script src="js/characters/zhanghua.js"></script>
 <script src="js/player.js"></script>
 <!-- ★ 斗地主模式技能（飞扬 / 跋扈 / 共苦）：不属于任何武将，跟身份绑定。 -->
 <script src="js/ddz.js"></script>

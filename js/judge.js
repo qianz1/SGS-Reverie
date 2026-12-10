@@ -309,9 +309,18 @@
     // ④ 最终判定牌弃入弃牌堆（改判换下的旧牌已在第 ② 步弃置）
     //   ★ opts.keepCard：判定牌交给调用方处置（【洛神】获得判定牌就是这么用的），
     //   这里不弃置，调用方负责「获得并入手牌」或「自己弃置」。
+    // ☆「你的判定牌生效后，你可以获得此牌」（【天妒】）：钩子自己把牌放进
+    //   judged 的手牌并返回 true，这里就不再弃置 —— 时机在「判定牌生效」之后、
+    //   弃置之前，改判后的最终判定牌同样能拿。
+    let takenByJudge = false;
+    if (!opts.keepCard && !card.virtual && typeof player.hook === 'function') {
+      takenByJudge = !!(await player.hook('onJudgeCard', game, card, {
+        reason: reason, effective: effective, color: color
+      }));
+    }
     // ★ card.virtual：技能凭空造出的判定结果（历史实现的兼容分支）——
     //   没有实体牌，绝不能塞进弃牌堆（否则牌堆里会多出一张假牌）。
-    if (!opts.keepCard && !card.virtual) game.deck.discard(card);
+    if (!opts.keepCard && !takenByJudge && !card.virtual) game.deck.discard(card);
     if (ui && typeof ui.render === 'function') ui.render(game);
 
     return {
@@ -324,7 +333,9 @@
       shown: allShown,
       // ★ 判定「结果」（紫微改过就是改后的值）；card 永远是那张真实的牌
       result: resultOf(card, override),
-      overridden: !!override
+      overridden: !!override,
+      // ★ 这张判定牌是否被 judged 拿走（【天妒】）
+      taken: takenByJudge
     };
   }
 

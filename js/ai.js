@@ -265,7 +265,7 @@
       //      留到第 11 步；发动完再回头打一轮牌，然后接着问第二次。
       let deferredAction = null;
       for (let step = 0; step < 4; step++) {
-        const action = SGS.availableSkillActions(player, 'play').find((a) => {
+        const action = SGS.availableSkillActions(player, 'play', g).find((a) => {
           if (a.aiAfterEquip) return false;      // 留到第 2.5 步
           if (a.aiAfterCards) return false;      // 留到第 11 步
           const name = typeof a.aiChoice === 'function'
@@ -279,7 +279,7 @@
         // 取消 / 没有合法目标（done === false）→ 再试也是白问，直接收手；
         // 用完还有效（【三陈】视为未发动）→ 继续下一轮。
         if (done === false) break;
-        if (!SGS.canUseSkillAction(player, action.name, 'play')) break;
+        if (!SGS.canUseSkillAction(player, action.name, 'play', g)) break;
         await SGS.sleep(200);
       }
 
@@ -297,7 +297,7 @@
       // 10) 末尾一次性主动技（【涅槃】）：牌都打完了再弃光重来，
       //     否则刚摸到的三张会跟着被弃掉。
       if (deferredAction && !g.over && !player.dead &&
-          SGS.canUseSkillAction(player, deferredAction, 'play')) {
+          SGS.canUseSkillAction(player, deferredAction, 'play', g)) {
         await g.useSkillAction(player, deferredAction, 'play');
       }
 
@@ -307,7 +307,7 @@
       //     先用牌用到无可用 → 晏如一次 → 再用牌用到无可用 → 晏如第二次。
       for (let round = 0; round < 3; round++) {
         if (g.over || player.dead) return;
-        const action = SGS.availableSkillActions(player, 'play').find((a) => {
+        const action = SGS.availableSkillActions(player, 'play', g).find((a) => {
           if (!a.aiAfterCards) return false;
           const name = typeof a.aiChoice === 'function'
             ? a.aiChoice(g, player, 'play') : a.name;
@@ -364,7 +364,7 @@
       //      先把可以穿的装备都穿上（当回合立刻生效），再把装备区里
       //      「队友缺的那一件」置入队友装备区（自己还能靠【枭姬】摸两张）。
       for (let step = 0; step < 2; step++) {
-        const action = SGS.availableSkillActions(player, 'play').find((a) => {
+        const action = SGS.availableSkillActions(player, 'play', g).find((a) => {
           if (!a.aiAfterEquip) return false;
           const name = typeof a.aiChoice === 'function'
             ? a.aiChoice(g, player, 'play') : a.name;
@@ -386,7 +386,7 @@
           await SGS.sleep(240);
           if (g.over) return;
         }
-        if (!SGS.canUseSkillAction(player, action.name, 'play')) break;
+        if (!SGS.canUseSkillAction(player, action.name, 'play', g)) break;
         await SGS.sleep(200);
       }
 

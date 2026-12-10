@@ -648,6 +648,16 @@
           if (SGS.Audio && typeof SGS.Audio.playHeal === 'function') SGS.Audio.playHeal();
         } catch (e) { /* 音频失败不影响结算 */ }
       }
+      // ★「其他角色回复体力后」（戏志才【先辅】）：同步通知，不 await ——
+      //   healPlayer 被大量同步调用点使用，改成异步会波及所有调用方。
+      //   先辅的回应只做「改体力 + 写日志 + render」，不需要动画等待。
+      if (gained > 0 && Array.isArray(this.players)) {
+        for (const q of this.players) {
+          if (!q || q === player || q.dead) continue;
+          if (!q.skill || typeof q.hook !== 'function') continue;
+          try { q.hook('onOtherHealed', this, player, gained); } catch (e) { /* 忽略 */ }
+        }
+      }
       return gained;
     }
 
@@ -1143,6 +1153,13 @@
         SGS.log('新装备：【白银狮子】大伤害减至 1、失去后回 1 血；【八卦阵】判定红色当【闪】；【朱雀羽扇】普通杀改火杀。', 'sys');
         SGS.log('新锦囊：【五谷丰登】亮牌后依次选走；【铁索连环】横置 / 重置并在属性伤害时传导（角色框中间的锁链表示连环状态）。', 'sys');
       }
+      // ★ 开局询问类技能（戏志才【先辅】：选一名其他角色获得标记）：
+      //   建局构造函数只登记，这里 UI 已绑定、可以 await 玩家选择。
+      for (const p of this.players) {
+        if (!p || p.dead || typeof p.hook !== 'function') continue;
+        try { await p.hook('onGameStartAsk', this); } catch (e) { /* 忽略 */ }
+      }
+
       this.ui.render(this);
       while (!this.over) {
         await this.runTurn();
@@ -1199,6 +1216,12 @@
         await SGS.sleep(280);
       }
 
+      // ★「直到回合结束」的效果在这里解除（张华【穿屋】失掉的技能）；
+      //   所有角色都收，因为伤害可能发生在任何人的回合里。
+      this.players.forEach((q) => {
+        if (q && !q.dead && typeof q.hook === 'function') q.hook('onTurnEnded', this);
+      });
+
       // ★ 角色回合真正结束：此时才清空展示区。这样弃牌阶段亮出的牌、
       //   替换弃置 / 被拆弃置的牌都能一直看到本角色回合结束。
       if (SGS.log) SGS.log(p.name + ' 回合结束，展示区清空。');
@@ -1235,15 +1258,13 @@
       }
     }
 
-    // ① 准备阶段：重置回合内状态
+    // ① 准备阶段
     async phasePrepare(p) {
-      p.shaUsed = 0;
-      p.jiuUsed = false;
-      p.jiuBuff = false;
-      // 延时锦囊的跳过效果只作用于本回合，准备阶段先清掉上一次的标记
-      p.skipDraw = false;
-      p.skipPlay = false;
-      if (SGS.log) SGS.log(p.name + '【准备阶段】重置【杀】/【酒】使用次数。');
+      // ★ 杀 / 酒次数与「出牌阶段限一次」的技能记账不在准备阶段清：
+      //   杀 / 酒等出牌阶段限次 → 出牌阶段开始时（phasePlay 开头
+      //   resetPlayScoped）；每回合限次 / 每回合效果 → 回合开始时
+      //   （runTurn 开头 resetTurn，早于准备阶段）。
+      if (SGS.log) SGS.log(p.name + '【准备阶段】开始。');
       this.ui.render(this);
       // ★ 角色「准备阶段」钩子（觉醒技等）：与 onDamaged 同款——直接以
       //   (game, player) 调用角色自己的 skill 实现；没实现的角色完全无感。
@@ -1286,8 +1307,11 @@
         });
         const wxCtx = this.createWuXieCtx(card, card.delayedSource || p);
         wxCtx.showCardId = card.id;
-        // ★ 牌面的 ✓生效 / ✗失效 由 askWuXie 在无懈链问完时自己写
-        //   （单体锦囊口径：问完就定案，不等判定 / 结算）。
+        // ★ 延时锦囊的牌面状态分两步定案：
+        //   · 被无懈 → 无懈链问完就写 ✗失效（askWuXie 的单体口径）；
+        //   · 没被无懈 → 先撤掉「即将生效」提示，具体生效与否等**判定牌
+        //     结算完**再写（判定结果成功 = 生效，失败 = 失效）。
+        wxCtx.judgeLater = true;
         const wuxied = await this.askWuXie(wxCtx, p, card.delayedSource || p);
 
         p.delayed.splice(idx, 1);
@@ -1310,6 +1334,11 @@
             reason: '乐不思蜀',
             isEffective: (c) => c.suit !== '\u2665'   // 非红桃 → 跳过出牌
           });
+          // ★ 没被无懈的延时锦囊：具体生效与否在判定牌结算完才写
+          //   （判定结果成功 = ✓生效，失败 = ✗失效）。
+          if (this.ui && typeof this.ui.markTrickStatus === 'function' && jr) {
+            this.ui.markTrickStatus(card.id, jr.effective ? 'ok' : 'fail');
+          }
           if (jr && jr.effective) {
             p.skipPlay = true;
             if (SGS.log) SGS.log(p.name + ' 受【乐不思蜀】影响，将跳过出牌阶段。', 'warn');
@@ -1319,6 +1348,9 @@
             reason: '兵粮寸断',
             isEffective: (c) => c.suit !== '\u2663'   // 非梅花 → 跳过摸牌
           });
+          if (this.ui && typeof this.ui.markTrickStatus === 'function' && jr) {
+            this.ui.markTrickStatus(card.id, jr.effective ? 'ok' : 'fail');
+          }
           if (jr && jr.effective) {
             p.skipDraw = true;
             if (SGS.log) SGS.log(p.name + ' 受【兵粮寸断】影响，将跳过摸牌阶段。', 'warn');
@@ -1337,9 +1369,16 @@
           if (jr.effective) {
             // ★【闪电】为无来源伤害：不把置入者 / 当前角色当作伤害来源
             if (SGS.log) SGS.log(p.name + ' 被【闪电】劈中，受到 3 点雷电伤害。', 'thunder');
+            // ★ 判定命中（♠2~9）→ 锦囊牌面写「生效」
+            if (this.ui && typeof this.ui.markTrickStatus === 'function') {
+              this.ui.markTrickStatus(card.id, 'ok');
+            }
             // ★【闪电】固定走 09 号作用音效（优先于普通雷电属性规则）
             await this.damage(p, null, 3, 'thunder', { sound: 'shandian' });
           } else {
+            if (this.ui && typeof this.ui.markTrickStatus === 'function') {
+              this.ui.markTrickStatus(card.id, 'fail');
+            }
             await this.passLightning(p, card, '未命中');
           }
         } else {
@@ -1428,6 +1467,13 @@
         if (SGS.log) SGS.log(p.name + '【出牌阶段】被【乐不思蜀】跳过。', 'warn');
         return;
       }
+      // ★ 出牌阶段限次统一在**出牌阶段开始时**重置：杀 / 酒次数 +
+      //   各角色「出牌阶段限一次」的技能记账（离间 / 结姻 / 苦肉 /
+      //   翦灭 / 渐营 / 晏如）；角色专属的（剑合 / 三陈）由
+      //   skill.onPlayPhaseStart 钩子自己清。
+      if (typeof p.resetPlayScoped === 'function') p.resetPlayScoped();
+      const hookPlayStart = p.skill && p.skill.onPlayPhaseStart;
+      if (typeof hookPlayStart === 'function') await hookPlayStart(this, p);
       if (SGS.log) SGS.log(p.name + '【出牌阶段】开始。');
 
       if (SGS.isDecider(p)) {
@@ -1851,7 +1897,9 @@
      * 「每局一次」的状态记在 player.usedSkillActions，不随回合重置。
      */
     async useSkillAction(player, name, scene) {
-      if (!SGS.canUseSkillAction(player, name, scene)) return false;
+      // ★ 第 4 个参数把 game 交给 usable()：有的技能的可发动性要看场上局势
+      //   （【剑合】需要「还没被指定过的目标」、【离间】需要两名男性角色）。
+      if (!SGS.canUseSkillAction(player, name, scene, this)) return false;
       const action = SGS.findSkillAction(player, name, scene);
       if (!action) return false;
       if (action.once !== false) {
@@ -2548,6 +2596,42 @@
      * 「失去装备」。
      * @returns {Promise<?object>} 被获得的 SGS.Zones 条目（取消时为 null）
      */
+    /**
+     * ★【弼昏】把「被取消的这张牌」交给唯一目标（进目标手牌）。
+     *   与 gainCardFrom 的区别：牌不是从目标区域里挑，而是**使用者刚打出的
+     *   那张**（此刻还在手上 / 装备区），直接飞给目标；装备区素材同样结算
+     *   「失去装备」（【枭姬】/【白银狮子】）。
+     */
+    async giveUsedCardTo(from, card, target) {
+      if (!from || !card || !target) return;
+      const entry = (SGS.Zones && typeof SGS.Zones.find === 'function')
+        ? SGS.Zones.find(from, card.id) : null;
+      await this.presentCard(card, from, {
+        from: 'hero',
+        dest: target.isHuman ? 'hand' : 'ai-hero',
+        toPlayer: target,
+        // 目标自己获得 → 自己看正面；其他角色按「获得手牌」默认牌背
+        faceDown: !target.isHuman,
+        onArrive: () => {
+          from.removeCard(card.id);
+          if (entry && entry.zone === 'equip' && SGS.Equipment) {
+            SGS.Equipment.unmount(from, card.id);
+          }
+          target.hand.push(card);
+          this.ui.render(this);
+        }
+      });
+      if (entry && entry.zone === 'equip' && typeof this.onEquipmentLost === 'function') {
+        await this.onEquipmentLost(from, card);
+      }
+      if (SGS.log) {
+        SGS.log(from.name + ' 发动【弼昏】：手牌数（' + (from.hand || []).length +
+          '）超过手牌上限，取消【' + card.name + '】，此牌交给 ' + target.name + '。', 'sys');
+      }
+      if (typeof this.noteHandGained === 'function') this.noteHandGained(target);
+      this.ui.render(this);
+    }
+
     async gainCardFrom(user, target, opts) {
       opts = opts || {};
       if (!user || !target) return null;
@@ -2877,6 +2961,27 @@
       // ★ opts.realCard：渐营等「当作牌」只用于规则判定，飞牌 / 离手 /
       //   进弃牌堆都用原来的实体牌，弃牌堆不会被改写成别的基本牌。
       const real = opts.realCard || card;
+      // ★【弼昏】（张华，锁定技）：手牌数 > 手牌上限时，使用牌指定其他角色
+      //   为目标会被**取消** —— 只有一个目标时这张牌交给该目标；
+      //   多个目标（方天画戟）则整张牌取消、置入弃牌堆。
+      //   方天画戟的追加结算（opts.consumed）不重复触发。
+      if (!opts.consumed) {
+        const only = [target].concat(extraTargets || [])
+          .filter((t) => t && t !== attacker);
+        if (only.length >= 1 && typeof attacker.hook === 'function' &&
+            attacker.hook('interceptUse', this, card, only)) {
+          if (only.length === 1) {
+            await this.giveUsedCardTo(attacker, real, only[0]);
+          } else {
+            await this.discardConsumed(attacker, real);
+            if (SGS.log) {
+              SGS.log(attacker.name + ' 的【' + real.name +
+                '】被【弼昏】取消，置入弃牌堆。', 'sys');
+            }
+          }
+          return true;      // 这张牌已被取消，操作本身处理完毕
+        }
+      }
       if (!opts.consumed) {
         await this.presentCard(real, attacker, {
           asName: converted ? convertedName : null
@@ -3531,8 +3636,15 @@
       if (this.ui && typeof this.ui.markTrickStatus === 'function') {
         const cur = (st && st.value) || null;
         if (!negated) {
-          if (cur !== 'ok') this.ui.markTrickStatus(ctx.showCardId, 'ok');
-          if (st) st.value = 'ok';
+          // ★ 延时锦囊（ctx.judgeLater）：没被无懈 ≠ 生效 —— 具体生效与否
+          //   等判定牌结算完由 phaseJudge 写；这里只撤掉「即将生效」提示。
+          if (ctx.judgeLater) {
+            if (cur) this.ui.markTrickStatus(ctx.showCardId, null);
+            if (st) st.value = null;
+          } else if (cur !== 'ok') {
+            this.ui.markTrickStatus(ctx.showCardId, 'ok');
+            if (st) st.value = 'ok';
+          }
         } else if (!ctx.multiTarget) {
           // 单体：「问完」就等于有结论；已经生效过（【和衷】第二轮才被抵消）
           // 就保持「生效」，不把牌面打回失效。
@@ -3844,6 +3956,29 @@
           } else {
             this.gameOver(source);
           }
+        }
+      }
+
+      // ★「你造成伤害后」（张华【穿屋】）：扣血 + 濒死 / 阵亡都结算完了才轮到这里。
+      //   · 绝情把伤害改成失去体力 → 不存在「造成伤害」这个时点，不触发；
+      //   · 对局已结束 / 来源已阵亡也不触发；
+      //   · 自己打自己（source === target）同样算「造成伤害」。
+      if (!asLoss && !this.over && source && !source.dead &&
+          typeof source.hook === 'function') {
+        await source.hook('onDamageDealt', this, target, total,
+          { source: source, dmgType: dmgType, opts: opts });
+      }
+
+      // ★「其他角色受到伤害后」（戏志才【先辅】）：对**其他**存活角色逐个通知。
+      //   · 先辅自己造成的伤害带 opts.xianfu，不再广播（防止两个先辅互扣死循环）；
+      //   · 绝情（失去体力）不算「受到伤害」，不通知；
+      //   · 目标即使因此阵亡也照样通知（伤害已经发生）。
+      if (!asLoss && !this.over && !opts.xianfu) {
+        for (const q of this.players) {
+          if (!q || q === target || q.dead) continue;
+          if (!q.skill || typeof q.hook !== 'function') continue;
+          await q.hook('onOtherDamaged', this, target, total,
+            { source: source, dmgType: dmgType });
         }
       }
 

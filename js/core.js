@@ -44,7 +44,8 @@
    *   响应都要选「给谁 / 拆谁」的技能，默认应由玩家自己决定 ——
    *   顶栏勾选框默认不勾，到点先问「是否发动」。
    */
-  SGS.SKILL_AUTO_DEFAULT_OFF = ['称象', '涯角', '利驭', '反馈', '鬼才', '归心'];
+  SGS.SKILL_AUTO_DEFAULT_OFF = ['称象', '涯角', '利驭', '反馈', '鬼才', '归心',
+    '天妒', '筹策'];
 
   /** 该技能是否处于「自动发动」状态（未设置过按技能自己的默认值） */
   SGS.skillAutoEnabled = function (name) {
@@ -329,11 +330,16 @@
     return true;
   };
 
-  /** 当前场景所有可发动的一次性技能 */
-  SGS.availableSkillActions = function (player, scene) {
+  /**
+   * 当前场景所有可发动的一次性技能。
+   * ★ 第 3 参 game 可选：个别技能的 usable 依赖场上局势（【剑合】要判
+   *   敌方角色池），AI 侧调用时应把对局传进来；不传时技能自己容错。
+   */
+  SGS.availableSkillActions = function (player, scene, game) {
     const sk = player && (player.skill || (player.char && player.char.skill));
     if (!sk || !sk.actions) return [];
-    return sk.actions.filter((a) => a && SGS.canUseSkillAction(player, a.name, scene));
+    return sk.actions.filter((a) => a &&
+      SGS.canUseSkillAction(player, a.name, scene, game));
   };
 
   /** 由 ui.js 注入的日志函数，纯逻辑层可在没有 UI 的环境里安全调用 */

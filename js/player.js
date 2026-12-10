@@ -67,6 +67,14 @@
       return undefined;
     },
     /**
+     * ★ 开局「需要询问玩家」的一次性钩子（戏志才【先辅】：选一名其他角色）。
+     *   与 onGameStart 分工：onGameStart 在建局构造函数里**同步**跑（那时界面
+     *   还没绑定），这个在 Game.run() 真正开局时 await 调用，可以弹面板。
+     */
+    async onGameStartAsk(player, game) {
+      return undefined;
+    },
+    /**
      * ★「你的牌因弃置而置入弃牌堆后」（张琪瑛【法箓】）。
      *   只统计**弃置**：使用 / 打出的牌不算 —— 由 Game 在真正弃置的入口
      *   调用（discardConsumed 传 { discard: true }，以及拆桥 / 寒冰剑等直接
@@ -249,6 +257,62 @@
      * 记账（本回合只剩这一次）由角色自己负责。
      */
     extraTrickResolve(player, game, card) {
+      return false;
+    },
+    /**
+     * ★「你的判定牌生效后」（【天妒】）：返回 true = 这张判定牌改由 judged
+     *   获得（不再进弃牌堆）。技能自己负责把牌放进手牌（可用 presentCard）。
+     * 由 Judge.run() 在「判定结果确定、展示区标记之后」「弃置之前」询问。
+     * @param {object} ctx { reason, effective, color }
+     */
+    async onJudgeCard(player, game, card, ctx) {
+      return false;
+    },
+    /**
+     * ★「其他角色受到伤害后」（【先辅】）：Game.damage() 在目标这一下**完全
+     *   结算完**（含濒死 / 阵亡、目标自己的 onDamaged）之后，对场上其他
+     *   存活角色逐个调用；不会因为目标施加过【先辅】伤害而再次触发
+     *   （那种伤害带 opts.xianfu，源头不再广播）。
+     * @param {object} target 受伤的角色
+     * @param {number} amount 本次实际伤害点数
+     * @param {object} info   { source, dmgType }
+     */
+    async onOtherDamaged(player, game, target, amount, info) {
+      return undefined;
+    },
+    /**
+     * ★「其他角色回复体力后」（【先辅】）：由 Game.healPlayer() 收口调用，
+     *   同步执行（不能 await 动画），amount = 实际回复的点数。
+     */
+    onOtherHealed(player, game, target, amount) {
+      return undefined;
+    },
+    /**
+     * ★「你造成伤害后」（【穿屋】）：Game.damage() 扣血结算完成后调用，
+     *   参数与 onDamaged 对称：(player, game, target, amount, info)。
+     */
+    async onDamageDealt(player, game, target, amount, info) {
+      return undefined;
+    },
+    /** ★「回合结束」（【穿屋】：直到回合结束的效果在此解除），所有角色都收 */
+    onTurnEnded(player, game) {
+      return undefined;
+    },
+    /**
+     * ★「出牌阶段开始时」（出牌阶段限一次的角色专属技能在此清记账，
+     *   如【剑合】/【三陈】）：Game.phasePlay 在 resetPlayScoped 之后调用，
+     *   与 onPrepare 同款，直接以 (game, player) 调用角色自己的 skill 实现。
+     */
+    onPlayPhaseStart(game, player) {
+      return undefined;
+    },
+    /**
+     * ★「当你使用牌指定其他角色为目标时」（【弼昏】）：返回 true = 取消此牌
+     *   （不结算效果），牌交给**唯一目标**。调用点：Tricks.use（锦囊）与
+     *   Game.useSha（【杀】），都在目标选定之后、结算之前。
+     * @param {Array} targets 本次指定的其他角色（不含自己）
+     */
+    interceptUse(player, game, card, targets) {
       return false;
     }
   };
@@ -554,29 +618,54 @@
       this.hezhongRank = 0;
     }
 
-    /** 回合开始时重置 per-turn 状态（含【酒】的限用与伤害加成） */
+    /**
+     * ★「每回合」状态复位 —— 时机 = **回合开始时**（runTurn 一进来就调，
+     *   早于准备阶段）。存放「每回合限次 / 每回合效果」类状态：
+     *   咆哮累计、渐营用牌记录、藏拙「本回合未用锦囊」、矢北受伤计数、
+     *   诈降的回合强化、延时锦囊的跳过标记（乐不思蜀 / 兵粮寸断）等。
+     *   「每回合各限一次」且不限自己回合的（【和衷】）走 resetTurnScoped，
+     *   由 runTurn 对场上所有角色各跑一次。
+     * ★ 注意：「出牌阶段限一次」的技能记账**不在这里**清 —— 那批走
+     *   resetPlayScoped（出牌阶段开始时），见下。
+     */
     resetTurn() {
+      this.paoxiaoStack = 0;
+      // ★ 角色技能的每回合状态（渐营用牌记录 / 藏拙 / 矢北）
+      this.playLog = [];
+      this.trickUsedThisTurn = false;
+      this.turnDamageCount = 0;
+      this.shibeiHealed = false;
+      // ★ 延时锦囊的跳过效果只作用于本回合，回合开始时先清掉上一次的标记
+      //   （乐不思蜀 / 兵粮寸断在判定阶段置位，摸牌 / 出牌阶段消费）
+      this.skipDraw = false;
+      this.skipPlay = false;
+      // ★【诈降】的回合强化
+      this.zhaXiangActive = false;
+      this.zhaXiangExtraSha = 0;
+      // ★【破竹】（杜预）：出其不意落空 → 本回合失效（回合开始时解除）
+      this.pozhuDisabled = false;
+      // 【和衷】的 per-game-turn 状态统一走 resetTurnScoped（所有人每回合都清）
+      if (typeof this.resetTurnScoped === 'function') this.resetTurnScoped();
+    }
+
+    /**
+     * ★「出牌阶段限次」状态复位 —— 时机 = **出牌阶段开始时**
+     *   （Game.phasePlay 一开始就调）。杀 / 酒的次数与「出牌阶段限一次」
+     *   的技能记账都在这里清；角色专属的限次（【剑合】/【三陈】）由
+     *   角色 skill.onPlayPhaseStart 钩子自己清。
+     */
+    resetPlayScoped() {
       this.shaUsed = 0;
       this.jiuUsed = false;
       this.jiuBuff = false;
-      this.paoxiaoStack = 0;
-      // ★ 角色技能的每回合状态（渐营 / 藏拙 / 矢北）
-      this.playLog = [];
-      this.trickUsedThisTurn = false;
       this.jianyingUsed = false;
-      this.turnDamageCount = 0;
-      this.shibeiHealed = false;
       this.jianmieUsed = false;
-      // ★【晏如】/【和衷】（费祎）：两个分支的限次 + 每回合的锦囊加成
-      this.yanruOddUsed = false;
-      this.yanruEvenUsed = false;
-      // 【和衷】的 per-game-turn 状态统一走 resetTurnScoped（所有人每回合都清）
-      if (typeof this.resetTurnScoped === 'function') this.resetTurnScoped();
       this.lijianUsed = false;
       this.jieyinUsed = false;
       this.kurouUsed = false;
-      this.zhaXiangActive = false;
-      this.zhaXiangExtraSha = 0;
+      // ★【晏如】（费祎）：两个分支的限次
+      this.yanruOddUsed = false;
+      this.yanruEvenUsed = false;
     }
   }
 

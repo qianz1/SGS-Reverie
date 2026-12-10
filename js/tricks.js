@@ -812,6 +812,21 @@
       game.announceSkill(user, opts.announceSkill);
     }
     const target = chosen[0];
+    // ★【弼昏】（张华，锁定技）：使用牌指定其他角色为目标时，若手牌数大于
+    //   手牌上限，**取消此牌** —— 只有一个目标时交给该目标；多目标则整张
+    //   牌取消、置入弃牌堆。延时锦囊同样会被取消（牌不再置入判定区）。
+    const othersOnly = chosen.filter((t) => t && t !== user);
+    if (othersOnly.length >= 1 && typeof user.hook === 'function' &&
+        user.hook('interceptUse', game, card, othersOnly)) {
+      if (othersOnly.length === 1) {
+        await game.giveUsedCardTo(user, real, othersOnly[0]);
+      } else {
+        // 取消不算「使用」（不进 noteUsedCard）；置入弃牌堆也不算「弃置」
+        await game.discardConsumed(user, real);
+        log(user.name + ' 的【' + real.name + '】被【弼昏】取消，置入弃牌堆。', 'sys');
+      }
+      return true;      // 这张牌已被取消，操作本身处理完毕
+    }
     const mode = SGS.Cards.targetOf(card.type).mode;
     // ★ 非延时锦囊共用一份无懈上下文；单体在生效前问一次，群体在各自函数里逐个问。
     //   延时锦囊在使用时置入判定区，无懈留到该角色判定阶段、亮判定牌前再问。

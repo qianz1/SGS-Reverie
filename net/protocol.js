@@ -418,6 +418,18 @@
       modeSkills: (p.modeSkills || []).slice(),
       usedSkillActions: Object.assign({}, p.usedSkillActions || {}),
       playLogCount: (p.playLog || []).length,
+      // ★ 角色标记（【法箓】四象 / 【先辅】标记）：客机角色框右侧的玉牌靠它
+      marks: Object.assign({}, p.marks || {}),
+      // ★【先辅】：标记挂在哪名角色身上 + 是谁的技能目标（客机不结算，
+      //   只用于显示 / 角色信息）
+      xianfuSeat: (p.xianfuSeat != null) ? p.xianfuSeat : null,
+      // ★【穿屋】：技能顺序 + 本回合失掉的技能（客机的剑合按钮要靠它置灰）
+      zhanghua: p.zhanghuaState ? {
+        order: (p.zhanghuaState.order || []).slice(),
+        off: Object.assign({}, p.zhanghuaState.off || {})
+      } : null,
+      // ★【剑合】「每名角色限一次」的记账（按座位）
+      jianheUsed: Object.assign({}, p.jianheUsed || {}),
       equips: equipData(p),
       delayed: (p.delayed || []).map(plainCard),
       handCount: (p.hand || []).length,
@@ -517,6 +529,13 @@
       (d.skills || []).forEach((n) => {
         if (typeof p.acquireSkill === 'function') p.acquireSkill(n);
       });
+      p.marks = Object.assign({}, d.marks || {});
+      p.xianfuSeat = (d.xianfuSeat != null) ? d.xianfuSeat : null;
+      p.zhanghuaState = d.zhanghua ? {
+        order: (d.zhanghua.order || []).slice(),
+        off: Object.assign({}, d.zhanghua.off || {})
+      } : null;
+      p.jianheUsed = Object.assign({}, d.jianheUsed || {});
       p.playLog = new Array(d.playLogCount || 0).fill(null)
         .map((_, i) => viewGame._fakePlayLog ? viewGame._fakePlayLog[i] : { card: null });
       p.equips = {};

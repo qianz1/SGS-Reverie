@@ -9,7 +9,7 @@
  *         其摸一张牌，本技能视为未发动（同回合可再用），
  *         但本回合不能再指定该角色为目标。
  *       类型有重复 → 本回合【三陈】已发动（不能再点）。
- *     · 每回合准备阶段重置 sanchenUsed / sanchenTargets / sanchenNoTarget。
+ *     · sanchenUsed / sanchenTargets / sanchenNoTarget 在出牌阶段开始时清零（onPlayPhaseStart）。
  *   昭讨（觉醒技，准备阶段）
  *     · 本局发动【三陈】累计 ≥ 3 次 → 减 1 点体力上限（当前体力随之封顶），
  *       获得【破竹】。只觉醒一次。
@@ -141,13 +141,12 @@
 
     fragments: fragments,
 
-    /** 准备阶段：重置三陈的回合状态 + 昭讨觉醒判定 */
+    /**
+     * 准备阶段：昭讨觉醒判定。
+     * ★ 三陈是「出牌阶段限一次」→ 记账改在出牌阶段开始时清（onPlayPhaseStart）；
+     *   破竹「本回合失效」→ 回合开始时清（Player.resetTurn）。
+     */
     onPrepare(game, player) {
-      player.sanchenUsed = false;
-      player.sanchenTargets = {};
-      player.sanchenNoTarget = false;
-      player.pozhuDisabled = false;
-
       if (player.zhaotaoAwakened) return;
       if ((player.sanchenCount || 0) < 3) return;
       player.zhaotaoAwakened = true;
@@ -165,6 +164,13 @@
       }
       if (game.ui && typeof game.ui.render === 'function') game.ui.render(game);
       if (game.ui && typeof game.ui.refreshActions === 'function') game.ui.refreshActions();
+    },
+
+    /** 出牌阶段开始时：清空三陈的「限一次 / 目标记账」（出牌阶段限次口径） */
+    onPlayPhaseStart(game, player) {
+      player.sanchenUsed = false;
+      player.sanchenTargets = {};
+      player.sanchenNoTarget = false;
     },
 
     actions: [

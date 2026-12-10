@@ -137,6 +137,16 @@
   }
 
   /**
+   * ★ 这个技能此刻是否被「失去」（如【穿屋】失掉的技能直到回合结束）。
+   *   角色技能对象可提供 lost(player, name)；失去的技能按钮直接隐藏，
+   *   不再以灰色占位出现。
+   */
+  function isSkillLost(player, name) {
+    const sk = player && player.skill;
+    return !!(sk && typeof sk.lost === 'function' && sk.lost(player, name));
+  }
+
+  /**
    * ★ 当前是否存在「正在结算、可被【无懈可击】抵消的目标锦囊牌」。
    *   只有 waitWuXie 构造的无懈响应询问界面才有（card / source / 上一张无懈），
    *   出牌阶段 mode='play' 恒为 false —— 所以【无懈可击】在出牌阶段
@@ -175,7 +185,9 @@
     const pool = (SGS.Zones && SGS.Zones.conversionCards)
       ? SGS.Zones.conversionCards(player).map((e) => e.card)
       : (player.hand || []).slice();
-    return skillNamesOf(player).map((name) => {
+    return skillNamesOf(player)
+      .filter((name) => !isSkillLost(player, name))
+      .map((name) => {
       const convs = skillConversionsFor(player, scene, need, name);
       const canConvert = convs.some((c) =>
         conversionUsable(player, c, scene, noShaCount) &&
@@ -1062,6 +1074,26 @@
         });
       }
 
+      // ★ 顶栏「天妒自动发动 / 筹策自动发动」：只在玩家角色是戏志才时显示
+      //   （syncOptions 控制显隐），默认不勾 = 每次先问「是否发动」。
+      //   写进 SGS.Options.skillAuto，bindGame 每局重置回默认不勾。
+      [['opt-tiandu', '天妒'], ['opt-chouce', '筹策']].forEach(([id, name]) => {
+        const box = $(id);
+        if (box && box.addEventListener) {
+          box.addEventListener('change', () => {
+            if (!SGS.Options) return;
+            if (!SGS.Options.skillAuto) SGS.Options.skillAuto = {};
+            SGS.Options.skillAuto[name] = !!box.checked;
+            if (SGS.log) {
+              SGS.log((this.game && this.game.human ? this.game.human.name : '你') +
+                (box.checked
+                  ? ' 已勾选「' + name + '自动发动」：达成条件时自动执行。'
+                  : ' 已取消「' + name + '自动发动」：每次询问是否发动。'), 'sys');
+            }
+          });
+        }
+      });
+
       // ★ 背景音乐音量滑块（纯本地表现层设置，不影响对局 / 联机同步）：
       //   拖动即时生效（正在播的 BGM 立刻改 volume），并记住档位。
       //   100% = 默认基准（Audio.BGM_VOLUME），60% = 基准的六成。
@@ -1124,23 +1156,33 @@
       // ★ AI 托管只给单机：主机（_netHost）/ 客机（_netView）一律隐藏。
       //   联机是两台机器各操作各的角色，本地 AI 替真人打完会让对手干等。
       const netPlay = !!(this._netHost || this._netView);
-      const sig = [netPlay, names.join('+'),
+      // ★ 戏志才专属开关：玩家角色是戏志才时才显示「天妒 / 筹策自动发动」
+      const isXizhicai = !!(human && human.char && human.char.id === 'xizhicai');
+      const sig = [netPlay, names.join('+'), isXizhicai,
         !!(SGS.Options && SGS.Options.autoTakeover),
-        names.length ? names.every((n) => SGS.skillAutoEnabled(n)) : ''].join('|');
+        names.length ? names.every((n) => SGS.skillAutoEnabled(n)) : '',
+        isXizhicai ? [SGS.skillAutoEnabled('天妒'), SGS.skillAutoEnabled('筹策')].join('+') : ''
+      ].join('|');
       if (sig === this._optSig) return;
       this._optSig = sig;
       this._autoSkillName = name;
       this._autoSkillNames = names.slice();
 
+      // ★ 戏志才专属开关的显隐与勾选态（默认不勾 = 到点询问是否发动）
+      [['opt-tiandu-wrap', 'opt-tiandu', '天妒'],
+       ['opt-chouce-wrap', 'opt-chouce', '筹策']].forEach(([w, b, n]) => {
+        const wrap = $(w);
+        const box = $(b);
+        if (wrap && wrap.classList) wrap.classList.toggle('hidden', !isXizhicai);
+        if (box && isXizhicai) {
+          const want = SGS.skillAutoEnabled(n);
+          if (box.checked !== want) box.checked = want;
+        }
+      });
+
       const takeoverWrap = $('opt-takeover-wrap');
       if (takeoverWrap && takeoverWrap.classList) {
         takeoverWrap.classList.toggle('hidden', netPlay);
-      }
-      // ★ 「不自无懈」：联机时无懈询问由主机决定问谁，客机端这个
-      //   本地勾选无法可靠生效（和「AI 托管」同理），索性两端都藏起来。
-      const selfwxWrap = $('opt-selfwx-wrap');
-      if (selfwxWrap && selfwxWrap.classList) {
-        selfwxWrap.classList.toggle('hidden', netPlay);
       }
       const skillWrap = $('opt-skill-wrap');
       const skillLabel = $('opt-skill-label');
@@ -3687,7 +3729,9 @@
         dim: baseDim ||
           (skillMode && !this.skillCardUsable(pd, c)) ||
           (respondMode && !SGS.Cards.matchesRespond(c, respondNeed)) ||
-          (pickMode && pd.pickFilter && !pd.pickFilter(c)) ||
+          // ★ 第 2 参传 pd：支持「按已选内容动态收紧候选」的选牌
+          //   （【剑合】先选一张 → 只高亮其同名牌 / 装备牌）。
+          (pickMode && pd.pickFilter && !pd.pickFilter(c, pd)) ||
           (brinkMode && !(pd.saves || []).some((s) => s.id === c.id)) ||
           // ★ 弃牌阶段：不计入上限的牌（藏拙的锦囊）置灰，弃它不会减少有效张数
           (discardMode && typeof pd.skip === 'function' && pd.skip(c))
@@ -4800,7 +4844,9 @@
       if (!opts.noSkillPlaceholder && skillBox.children.length === 0 && this.game && this.game.human) {
         // ★ 动画 / 等待 / 开局：pending 为 null 时也要列出该角色的全部技能，
         //   全部 disabled + skill-off 灰色占位，与操作界面同一套显示口径。
-        skillNamesOf(this.game.human).forEach((name) => {
+        skillNamesOf(this.game.human)
+          .filter((name) => !isSkillLost(this.game.human, name))
+          .forEach((name) => {
           const b = document.createElement('button');
           b.className = 'btn skill skill-off';
           b.textContent = name;
@@ -5114,7 +5160,7 @@
             ? Object.keys(pd.player.equips)
               .map((k) => pd.player.equips[k]).filter(Boolean)
             : [];
-          const okCard = (c) => !!c && (!pd.pickFilter || pd.pickFilter(c));
+          const okCard = (c) => !!c && (!pd.pickFilter || pd.pickFilter(c, pd));
           const okCount = (pd.player.hand || []).filter(okCard).length +
             eqCards.filter(okCard).length;
           if (okCount < (pd.minPick || pd.need)) {
@@ -5176,7 +5222,10 @@
      */
     invokeSkillAction(pd, scene, name) {
       if (!pd || !pd.player) return;
-      if (!SGS.canUseSkillAction(pd.player, name, scene)) {
+      // ★ 第 4 参把 game 交给 usable()：技能按钮的可发动性要看场况
+      //   （【剑合】需要「还有没被指定过的目标」等）。漏传就是
+      //   「按钮明明亮着、点下去却说此刻无法发动」。
+      if (!SGS.canUseSkillAction(pd.player, name, scene, this.game)) {
         // ★ 兜底：面板渲染与点击之间状态变了（联机客机看到的是主机快照，
         //   极端点下去时主机那边已经用掉）—— 不要静默吞掉，写一行提示，
         //   免得玩家以为「点了没反应 = 卡住了」。
@@ -5636,7 +5685,7 @@
       } else if (pd.mode === 'pick') {
         // ★ 通用「从自己手牌区点一张」：与出牌 / 弃牌共用同一套 sel / picked
         //   上浮动画。火攻展示手牌、弃同花色牌都走这里，不再弹目标牌区面板。
-        if (pd.pickFilter && !pd.pickFilter(card)) {
+        if (pd.pickFilter && !pd.pickFilter(card, pd)) {
           this.log(pd.rejectHint || '这张牌不能用于当前选择。', 'warn');
           return;
         }
@@ -5653,6 +5702,12 @@
           pd.selected.push(id);
         } else {
           this.log('最多只能选 ' + maxPick + ' 张。', 'warn');
+        }
+        // ★ 动态提示（【剑合】：先选一张 → 「已选【X】，继续点同名牌 / 装备牌」）
+        //   hintFn 的返回值同时写回 hintText，否则 render 会用旧文案盖回来。
+        if (typeof pd.hintFn === 'function') {
+          pd.hintText = pd.hintFn(pd);
+          this.setHint(pd.hintText);
         }
         this.render(pd.game);
         this.refreshActions();
