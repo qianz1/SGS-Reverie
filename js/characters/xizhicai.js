@@ -28,7 +28,9 @@
  *     · ★ AI 分支偏好：
  *       红色（补牌）：先辅目标（是友方时，收益 ×2）→ 其他友方 → 自己
  *       （先辅挂在敌人身上时不给敌人补牌，只补自己）；
- *       黑色（弃牌）：只弃敌方阵营的牌，没有敌方有牌 → 放弃弃置。
+ *       黑色（弃牌）：① 敌方优先；② 没有敌方有牌 → 筹策已发动不能空过，
+ *       公平起见弃自己、其次队友一张价值最低的牌（判定区牌优先，
+ *       队友有【鬼才】/【紫微】这类改判角色时除外 —— 不替他拆判定区）。
  *
  * 立绘 assets/characters/WEI-XiZhiCai.webp（core.js 自动补势力前缀）。
  */
@@ -306,14 +308,15 @@
       name: '筹策',
       mode: 'discard'
     });
-    if (!target) {
-      // ★ AI：没有敌方角色可弃 → 放弃（不弃友方 / 自己的牌）
-      log('【筹策】：没有敌方角色有牌可弃，放弃弃置。', 'sys');
-      return;
-    }
+    if (!target) return;
     const entries = await game.pickDisposables(player, target, 1, {
       name: '筹策', includeDelayed: true,
-      hint: '【筹策】：请点选 ' + target.name + ' 区域里的一张牌弃置。'
+      hint: '【筹策】：请点选 ' + target.name + ' 区域里的一张牌弃置。',
+      // ★ AI 选牌口径（没有敌方可弃时的公平兜底）：
+      //   判定区牌优先（拆掉乐 / 兵 / 闪电，队友有改判角色除外），
+      //   其余按价值最低弃。
+      pickEntry: SGS.isDecider(player) ? null
+        : (t) => aiWorstEntry(game, player, t)
     });
     const entry = entries && entries[0];
     if (!entry) return;
@@ -335,10 +338,57 @@
   }
 
   /**
+   * 【筹策】AI 黑色分支的弃牌选牌（没有敌方可弃、退到自己 / 队友时用）：
+   *  · 判定区牌优先 —— 弃掉乐不思蜀 / 兵粮寸断 / 闪电等于帮其解控；
+   *    队友有【鬼才】/【紫微】这类改判角色时除外（判定结果他能改，
+   *    判定区里的闪电对队友甚至是好事，绝不替他拆）。
+   *  · 其余按价值最低弃（与 AI.pickDiscards 同一口径：锦囊 / 桃 / 酒最贵，
+   *    借刀 / 铁索、同槽重复装备最贱）。
+   */
+  function aiWorstEntry(game, player, target) {
+    if (!target) return null;
+    const entries = (SGS.Zones && typeof SGS.Zones.list === 'function')
+      ? (SGS.Zones.list(target) || []) : [];
+    if (!entries.length) return null;
+    const canModify = (p) => !!(SGS.Judge &&
+      typeof SGS.Judge.canModifyJudge === 'function') &&
+      SGS.Judge.canModifyJudge(p);
+    let pool = entries;
+    if (pool.some((e) => e.zone === 'delayed') &&
+        !(target !== player && canModify(target))) {
+      pool = pool.filter((e) => e.zone === 'delayed');
+    }
+    // 价值最低优先：RANK 沿用 AI.pickDiscards 的「弃置优先级」口径
+    // （数值越大越该弃：借刀 / 铁索、同槽重复装备最贱；锦囊 / 桃 / 酒最贵）。
+    // 未被优先单列的判定区牌（队友有改判）垫底 —— 除非只剩判定区的牌可弃。
+    const RANK = {
+      wuzhong: 0, shunshou: 0, guohe: 0, juedou: 0, wanjian: 0, nanman: 0,
+      taoyuan: 0, tao: 0, jiu: 0, huogong: 0, wugufengdeng: 0,
+      jiedaosharen: 2.2, tiesuolianhuan: 2.2, shan: 1, sha: 2,
+      huosha: 1.8, leisha: 1.8
+    };
+    const dupEquip = (c) => {
+      if (!c || !SGS.Cards || !SGS.Cards.isEquip(c.type) || !SGS.Equipment) {
+        return false;
+      }
+      const slot = SGS.Equipment.slotOf(c.type);
+      return !!(slot && target.equips && target.equips[slot]);
+    };
+    const discardPriority = (e) => {
+      if (e.zone === 'delayed') return -Infinity;
+      const c = e.card;
+      return dupEquip(c) ? 2.5 : (RANK[c && c.type] ?? 1);
+    };
+    pool = pool.slice().sort((a, b) => discardPriority(b) - discardPriority(a));
+    return pool[0] || null;
+  }
+
+  /**
    * 选一名角色（真人点角色框，AI 按筹策分支偏好挑）：
    *  · mode='draw'（补牌）：先辅目标（收益 ×2）→ 其他友方 → 自己 → 兜底第一个；
-   *  · mode='discard'（弃牌）：敌方优先；没有敌方 → 返回 null（放弃），
-   *    绝不弃友方 / 自己的牌。
+   *  · mode='discard'（弃牌）：敌方优先；没有敌方有牌 → 弃自己、其次队友
+   *    （筹策已发动不能空过；具体弃哪张由 aiWorstEntry 按「判定区优先 /
+   *    价值最低」挑）。
    */
   async function pickPlayer(game, player, cands, opts) {
     opts = opts || {};
@@ -353,8 +403,12 @@
       return null;
     }
     if (opts.mode === 'discard') {
-      // ★ AI 弃牌：优先弃敌方（有牌的那个由 pickDisposables 再挑具体牌）
-      return cands.find((p) => p !== player && !isAlly(game, player, p)) || null;
+      // ★ AI 弃牌：① 敌方优先；② 没有敌方有牌 → 筹策已发动不能空过，
+      //   公平起见弃自己、其次队友一张价值最低的牌（选牌口径见 aiWorstEntry）
+      const foe = cands.find((p) => p !== player && !isAlly(game, player, p));
+      if (foe) return foe;
+      if (cands.indexOf(player) >= 0) return player;
+      return cands.find((p) => p !== player && isAlly(game, player, p)) || null;
     }
     // ★ AI 补牌：先辅目标（收益 ×2，且是友方时）→ 其他友方 → 自己。
     //   先辅挂在敌人身上（1v1 不得已）时不给敌人补牌，宁可只补自己 1 张。

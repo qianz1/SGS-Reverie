@@ -2523,6 +2523,20 @@
       let ids = null;
       const useHandPick = !!opts.useHandPick && SGS.isDecider(target) &&
         this.ui && typeof this.ui.waitPick === 'function';
+      // ★ AI 自定义选牌钩子（opts.pickEntry(target) → entry）：
+      //   供【筹策】黑色分支用「判定区优先 / 价值最低」等专属口径，
+      //   在通用 UI 自动路径之前生效；钩子选不出有效牌时回退原路径。
+      if (opts.pickEntry && !SGS.isDecider(user)) {
+        try {
+          const entry = opts.pickEntry(target);
+          const valid = entry && entry.id &&
+            SGS.Zones.list(target).some((e) => e.id === entry.id);
+          if (valid) {
+            const taken = SGS.Zones.take(target, entry.id);
+            if (taken) return [taken];
+          }
+        } catch (e) { /* 钩子异常 → 回退默认路径 */ }
+      }
       if (this.ui && typeof this.ui.waitTrickCard === 'function' && !useHandPick) {
         ids = await this.ui.waitTrickCard(this, user, target,
           { name: name, type: opts.type || 'hanbing' },
