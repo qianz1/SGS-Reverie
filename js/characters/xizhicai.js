@@ -24,6 +24,8 @@
  *     · 当你受到 1 点伤害后，你可以进行判定：
  *       红色 → 令一名角色摸一张牌；若该角色是「先辅」角色，改为摸两张牌；
  *       黑色 → 弃置一名角色区域里的一张牌（手牌 / 装备 / 判定区）。
+ *       ★ 无论判出什么花色都有确定效果 → 判定牌一律画「生效」
+ *         （Judge.run 的 isEffective 恒为 true，红 / 黑分支读返回的 color）。
  *       → onDamaged(game, player, count, info)：按 info.amount 循环（每 1 点一次）。
  *     · ★ AI 分支偏好：
  *       红色（补牌）：先辅目标（是友方时，收益 ×2）→ 其他友方 → 自己
@@ -270,12 +272,15 @@
       }
     }
     if (typeof game.announceSkill === 'function') game.announceSkill(player, '筹策');
+    // ★ 筹策无论判定花色都有确定效果（红 = 令一名角色摸牌 / 黑 = 弃置一张
+    //   区域牌），所以判定牌一律画「生效」—— isEffective 恒为 true，
+    //   红 / 黑分支读返回的 color，不再拿 effective 当红黑判据。
     const jr = await SGS.Judge.run(game, player, {
       reason: '筹策',
-      isEffective: (c) => !!(SGS.Judge && SGS.Judge.isRed(c))
+      isEffective: () => true
     });
     if (!jr) return;
-    const red = !!jr.effective;
+    const red = jr.color === 'red';
     log('【筹策】：判定为' + (red ? '红色，令一名角色摸牌。' : '黑色，弃置一张区域牌。'), 'sys');
 
     if (red) {

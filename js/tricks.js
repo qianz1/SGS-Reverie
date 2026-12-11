@@ -306,6 +306,10 @@
    */
   async function resolveDuel(game, user, target, wxCtx) {
     if (game.isEffectNegated(wxCtx, target)) return;
+    // ★ 阵亡角色不再结算：任一方已阵亡，【决斗】不成立
+    //   （【和衷】第二轮 / 目标上一轮被打死的防御）
+    if ((target && target.isDead()) ||
+        (user && typeof user.isDead === 'function' && user.isDead())) return;
     let cur = target, other = user;
     // ★ 本场【决斗】里每名角色打出过几张【杀】（【无双】追加条款要用：
     //   「若其未使用或打出【杀】或【闪】」→ 这一手一张【杀】都没出过）
@@ -406,6 +410,8 @@
   async function resolveHuogong(game, user, target, card, wxCtx) {
     if (halted(game)) return;
     if (game.isEffectNegated(wxCtx, target)) return;
+    // ★ 阵亡角色不再结算（【和衷】第二轮目标已死）
+    if (target && target.isDead()) return;
     const rule = (user && user.skill && user.skill.huogongRule) || null;
     const peek = !!(rule && rule.peek);
     const byColor = !!(rule && rule.match === 'color');
@@ -523,6 +529,8 @@
     let dealt = false;
     try {
       if (game.isEffectNegated(wxCtx, target)) return false;
+      // ★ 阵亡角色不再结算（【和衷】第二轮目标已死）
+      if (target && target.isDead()) return false;
       const hand = (target.hand || []).filter(Boolean);
       if (!hand.length) {
         log(target.name + ' 没有手牌，【出其不意】无法展示。', 'warn');
@@ -612,6 +620,14 @@
    */
   async function resolveBorrow(game, user, target, other, card, wxCtx) {
     if (game.isEffectNegated(wxCtx, target)) return;
+    // ★ 阵亡角色不再结算：借刀目标 / 【杀】目标 / 使用者任一方已阵亡 →
+    //   本轮不结算（【和衷】第二轮目标上一轮被打死时）
+    const dead = (p) => !!(p && typeof p.isDead === 'function' && p.isDead());
+    if (dead(target) || dead(user)) return;
+    if (!other || dead(other)) {
+      log('【借刀杀人】的【杀】目标已阵亡，本次不再结算。', 'warn');
+      return;
+    }
     const weapon = target.equips && target.equips.weapon;
     if (!weapon) {
       log(target.name + ' 装备区已无武器，【借刀杀人】无法继续。', 'warn');
@@ -918,9 +934,27 @@
     }
 
     // 结算轮数：默认 1 轮，【和衷】把它变成 2 轮（其余结算完全同款）
+    // ★ 单体锦囊：目标在上一轮阵亡后，下一轮不再对他结算
+    //   （阵亡角色不再结算任何效果 —— 决斗 / 火攻 / 出其不意 / 借刀 / 拆顺）。
+    //   群体锦囊不走这里，各 resolver 内部逐个目标自行检查。
+    const SINGLE_TARGET_TRICKS = ['juedou', 'huogong', 'chubuyi',
+      'jiedaosharen', 'guohe', 'shunshou'];
     const rounds = extraRound ? 2 : 1;
     for (let round = 0; round < rounds; round++) {
       if (halted(game)) return false;
+      // ★ 阵亡角色不再结算任何效果：第二轮（【和衷】多结算）开始时 ——
+      //   · 使用者已阵亡 → 整轮不再结算；
+      //   · 单体锦囊的目标已阵亡 → 本轮跳过。
+      if (round > 0 && user && typeof user.isDead === 'function' && user.isDead()) {
+        log('【' + card.name + '】的使用者已阵亡，不再结算。', 'sys');
+        break;
+      }
+      if (round > 0 && target && typeof target.isDead === 'function' &&
+          target.isDead() && SINGLE_TARGET_TRICKS.indexOf(card.type) >= 0) {
+        log('【' + card.name + '】的目标 ' + target.name +
+          ' 已阵亡，本次不再结算。', 'sys');
+        continue;
+      }
       if (round > 0 && SGS.log) {
         // 只写「再结算一次」，技能名由角色的 extraTrickResolve 自己记录
         log('【' + card.name + '】再结算一次。', 'sys');

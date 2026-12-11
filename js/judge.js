@@ -12,6 +12,10 @@
  *  ③ 结算判定效果：由调用方的 opts.isEffective(card, color) 决定**技能 / 锦囊
  *     有没有命中**；展示区那张判定牌按同一结果画 ✓生效 / ✗失效
  *     （ui.markJudgeResult(effective)）—— 即「这个技能 / 锦囊有没有命中」。
+ *     ★ 有些技能**无论判定花色都有确定效果**（【筹策】：红 = 令一名角色摸牌、
+ *     黑 = 弃置一张区域牌；将来同类技能一并照此办理）→ isEffective 直接返回
+ *     true，判定牌一律画 ✓生效，具体分支由调用方读返回的 color 自行判定，
+ *     别拿 effective 当花色判据。
  *     ★ 原锦囊牌自己的状态（无懈链定案前是「即将生效 / 即将失效」，定案后是
  *     ✓生效 / ✗失效）另由 Tricks.use / Game.phaseJudge 调 ui.markTrickStatus() 显示。
  *  ④ 判定牌弃入弃牌堆（改判时被换掉的旧牌也在第 ② 步即时弃置）。
@@ -136,6 +140,8 @@
    *   isEffective (card, color) => bool，缺省 = 判定结果为红色。
    *     ★ 它回答的是「**技能 / 锦囊有没有命中**」（乐不思蜀：非♥ 才跳过出牌），
    *     也直接决定展示区判定牌画 ✓生效 还是 ✗失效。
+   *     ★ 判定花色只影响分支、不影响「有没有效果」的技能（如【筹策】）
+   *     一律传 () => true：判定牌画 ✓生效，分支读返回的 color。
    *   needColor   'red' | 'black'，仅用于日志文案
    *   keepCard    true = 判定牌不弃置，交给调用方处置（【洛神】：获得判定牌）
    * @returns {Promise<object|null>} {card, color, effective, modified, reason}
