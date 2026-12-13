@@ -105,7 +105,10 @@
     // noShaCount：青龙偃月刀追加杀是技能额外提供的，不占常规次数。
     if (conv.to === 'sha' && scene === 'play' && !noShaCount &&
         !player.canPlaySha()) return false;
-    if (conv.to === 'tao' && player.hp >= player.maxHp) return false;
+    // ★「满血不能使用【桃】」只限**出牌阶段给自己用**。濒死场景（brink）一律
+    //   放行：自己濒死时本来就不满血；**救别人**（askOthersForTao）时自己
+    //   完全可能满血 —— 旧写法把张琪瑛【后土】的按钮在求桃面板里恒置灰。
+    if (conv.to === 'tao' && scene === 'play' && player.hp >= player.maxHp) return false;
     if (conv.to === 'jiu' && scene === 'play' && player.jiuUsed) return false;
     // ★【渐营】：出牌阶段限一次「当任意基本牌」，且至少要有一种基本牌此刻可用。
     //   qinglong（【青龙偃月刀】追加杀）同样发生在出牌阶段，满足渐营条件；
@@ -313,8 +316,10 @@
     waitWugu: { mode: 'wugu', at: 1 },
     waitReveal: { mode: 'reveal', at: 1, info: (a) => ({ title: (a[3] || {}).title }) },
     waitPeekHand: { mode: 'peek', at: 0 },
-    // ★【观星】：签名 (game, player, cards, opts) → 决策者是第 2 个参数
-    waitGuanying: { mode: 'guanying', at: 1 },
+    // ★【观星】/【点化】：签名 (game, player, cards, opts) → 决策者是第 2 个参数。
+    //   面板标题由 opts.title 决定（张琪瑛【点化】复用同一块面板）——
+    //   读秒胶囊不能写死「观星」，否则客机看到的点化读秒是「观星」。
+    waitGuanying: { mode: 'guanying', at: 1, info: (a) => ({ title: (a[3] || {}).title }) },
   };
   SGS.ASK_NOTICE_CALLS = ASK_NOTICE_CALLS;
 
@@ -1715,7 +1720,8 @@
         case 'wugu': return '选牌';
         case 'peek': return '查看手牌';
         case 'reveal': return it.title || '亮牌';
-        case 'guanying': return '观星';
+        // ★ 面板标题由调用方给（观星 / 点化）：点化复用观星面板，别写死
+        case 'guanying': return it.title || '观星';
         default: return '';
       }
     }
@@ -1902,6 +1908,33 @@
     }
 
     /**
+     * ★ 弃牌超时：按 AI 的价值排序挑出要弃的牌 id（绝不返回空 —— 空数组
+     *   会被规则层当成「未弃置手牌」直接跳过弃牌阶段）。
+     *   联机客机的视图局是 `Object.create(Game.prototype)` 造的空壳，没有
+     *   `game.ai`（以前这里恒拿不到 → 客机超时等于不弃牌）；就地补一个
+     *   AI 实例即可，`pickDiscards` 只读玩家的手牌 / 装备，视图数据足够。
+     */
+    autoDiscardIds(game, player, need) {
+      const g = game;
+      const n = Math.max(1, need || 1);
+      if (!g || !player || !(player.hand || []).length) return [];
+      let ai = g.ai;
+      if (!ai && typeof SGS.AI === 'function') {
+        try { ai = new SGS.AI(g); g.ai = ai; } catch (e) { ai = null; }
+      }
+      let ids = [];
+      try {
+        ids = (ai && typeof ai.pickDiscards === 'function')
+          ? (ai.pickDiscards(player, n) || []) : [];
+      } catch (e) { ids = []; }
+      if (!ids.length) {
+        // 最后兜底：手里前 n 张（至少保证「弃了牌」而不是空过）
+        ids = player.hand.slice(0, n).map((c) => c && c.id).filter((x) => x != null);
+      }
+      return ids;
+    }
+
+    /**
      * ★ 超时兜底：询问类「放弃」，目标类「随机选」，出牌阶段「直接结束」。
      *   全部走 finish()，因此客机（_netView）也会照常把动作上送权威端。
      */
@@ -1953,10 +1986,8 @@
           this.finish([]);        // 亮牌可以一张都不拿
           return;
         case 'discard': {
-          // 弃牌阶段超时：按 AI 的价值排序自动弃，避免卡死
-          const ids = (g && g.ai && typeof g.ai.pickDiscards === 'function')
-            ? g.ai.pickDiscards(pd.player, pd.need) : [];
-          this.finish(ids);
+          // 弃牌阶段超时：按 AI 的价值排序自动弃（客机视图局同样适用）
+          this.finish(this.autoDiscardIds(g, pd.player, pd.need));
           return;
         }
         case 'optional':
@@ -2013,6 +2044,13 @@
         (artUrl ? '<img class="card-art" src="' + artUrl + '" alt="">' : '') +
         '<span class="corner"><span>' + (c.rank || '') + '</span><span>' + (c.suit || '') + '</span></span>' +
         '<span class="cname">' + c.name + '</span>' +
+        // ★ 转化牌（【国色】♦ 当【乐不思蜀】）：牌面照旧是原牌，牌面下方补一行
+        //   「当【乐不思蜀】」——判定区图标、过河拆桥 / 顺手牵羊的选牌面板、
+        //   角色信息浮层共用 cardHTML，一处加上到处都对。
+        (c.asType
+          ? '<span class="card-as">当【' +
+            (c.asName || SGS.Cards.nameOf(c.asType) || '') + '】</span>'
+          : '') +
         '</div>'
       );
     }
@@ -2779,9 +2817,14 @@
      */
     judgeMarkHTML(player) {
       return ((player && player.delayed) || []).map((c) => {
-        const def = SGS.Cards.defs[c.type] || {};
-        const name = c.name || SGS.Cards.nameOf(c.type);
-        const url = this.art.marks[c.type];
+        // ★ 转化牌（【国色】♦ 当【乐不思蜀】）：判定区图标按**当作的牌**画，
+        //   title 同时写明原牌，避免玩家以为判定区里是张过河拆桥。
+        const type = SGS.Cards.effType(c);
+        const def = SGS.Cards.defs[type] || {};
+        const name = c.asType
+          ? SGS.Cards.effName(c) + '（' + (c.name || SGS.Cards.nameOf(c.type)) + ' 转化）'
+          : (c.name || SGS.Cards.nameOf(type));
+        const url = this.art.marks[type];
         if (url) {
           return '<span class="judge-mark" title="判定区：' + name + '">' +
             '<img src="' + url + '" alt="' + name + '"></span>';

@@ -162,7 +162,13 @@
       card = SGS.Equipment.unmount(player, id);
     } else if (entry.zone === 'delayed') {
       const i = player.delayed.findIndex((c) => c.id === id);
-      if (i >= 0) card = player.delayed.splice(i, 1)[0];
+      if (i >= 0) {
+        card = player.delayed.splice(i, 1)[0];
+        // ★ 转化牌（【国色】♦ 当乐）离开判定区就恢复原牌：清掉 asType / asName
+        if (SGS.Cards && typeof SGS.Cards.clearConversion === 'function') {
+          SGS.Cards.clearConversion(card);
+        }
+      }
     }
     return card ? entry : null;
   }

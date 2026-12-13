@@ -313,7 +313,9 @@
             try {
               self.session.send({ t: 'askAbort', id: id, to: self.remoteSeat });
             } catch (e) {}
-            // 兜底：按「不发动 / 不出牌 / 不选」结算，避免整桌卡死
+            // 兜底：按「不发动 / 不出牌 / 不选」结算，避免整桌卡死。
+            // ★ 弃牌阶段例外：空数组会被规则层当成「未弃置手牌」→ 直接跳过
+            //   弃牌（等于超时免罚）。这里用权威端的 AI 口径替他弃牌。
             try {
               if (SGS.log) {
                 SGS.log('远端玩家（座位 ' + self.remoteSeat + '）超时未响应【' +
@@ -326,7 +328,7 @@
                 Number(ui._askOwner.seat) === Number(self.remoteSeat)) {
               try { ui.paintAskOwner(null); } catch (e) {}
             }
-            resolve(fallbackAct(method, args));
+            resolve(fallbackAct(method, args, self.game));
             return;
           }
           try { self.session.send(frame); } catch (e) {}
@@ -356,14 +358,31 @@
   /**
    * 超时兜底值：尽量贴近「玩家什么都没做」时规则层能接受的形状。
    *   waitPlay    → 结束出牌
-   *   waitDiscard → 空数组（规则层会再兜一层）
+   *   waitDiscard → 按 AI 的价值排序自动弃牌（**绝不能是空数组**：规则层会
+   *                 当成「未弃置手牌」直接跳过弃牌阶段，等于超时免罚）
    *   waitChainTargets → 空数组
    *   其余（询问是否发动 / 打出 / 选牌）→ null = 放弃
    */
-  function fallbackAct(method, args) {
+  function fallbackAct(method, args, game) {
     if (method === 'waitPlay') return { type: 'end' };
-    if (method === 'waitDiscard' || method === 'waitChainTargets' ||
-        method === 'waitReveal') return [];
+    if (method === 'waitDiscard') {
+      const p = args && args[0];
+      const need = (args && args[1]) || 1;
+      if (p && (p.hand || []).length) {
+        const ai = game && game.ai;
+        if (ai && typeof ai.pickDiscards === 'function') {
+          try {
+            const ids = ai.pickDiscards(p, need) || [];
+            if (ids.length) return ids;
+          } catch (e) { /* 落到下面的兜底 */ }
+        }
+        // 没有 AI 实例 / 排序抛错：直接弃手里前 need 张，总之不能空过
+        return p.hand.slice(0, Math.max(1, need))
+          .map((c) => c && c.id).filter((x) => x != null);
+      }
+      return [];
+    }
+    if (method === 'waitChainTargets' || method === 'waitReveal') return [];
     if (method === 'waitWugu') return null;
     return null;
   }

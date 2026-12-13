@@ -684,6 +684,38 @@
       return !!(CARD_DEFS[type] && CARD_DEFS[type].delayed);
     },
 
+    /**
+     * ★ 这张牌「实际当作」的牌型（转化牌）。
+     *   例：【国色】把一张 ♦【过河拆桥】当【乐不思蜀】使用并置入判定区 ——
+     *   实体牌仍是过河拆桥（牌面 / 归离去向 / 弃牌堆都按原牌），只是
+     *   挂在判定区里按【乐不思蜀】结算与显示。
+     *   约定：转化牌在实体牌对象上写 `asType`（+ 展示用 `asName`），
+     *   规则层一律用 effType() 判断「当作的牌」，别直接读 card.type。
+     */
+    effType(card) {
+      if (!card) return '';
+      return card.asType || card.type || '';
+    },
+
+    /**
+     * 转化牌离开判定区后恢复本来面目：清掉 asType / asName。
+     * 【国色】的 ♦ 牌只是「在判定区里当乐不思蜀」，一旦被拆 / 判定完 / 顺走，
+     * 它又变回原来那张牌（否则回到手里还会顶着「当【乐不思蜀】」的标签）。
+     */
+    clearConversion(card) {
+      if (!card) return card;
+      delete card.asType;
+      delete card.asName;
+      return card;
+    },
+
+    /** 转化牌「当作」的牌名（缺省用牌面名） */
+    effName(card) {
+      if (!card) return '';
+      return card.asName || (card.asType ? this.nameOf(card.asType) : card.name) ||
+        card.name || '';
+    },
+
     /** 该牌是否为装备牌 */
     isEquip(type) {
       return !!(CARD_DEFS[type] && CARD_DEFS[type].category === 'equip');

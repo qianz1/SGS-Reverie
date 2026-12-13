@@ -118,7 +118,10 @@
     return {
       id: c.id, type: c.type, name: c.name, suit: c.suit, rank: c.rank,
       color: c.color, category: c.category, image: c.image || null,
-      mark: c.mark || null
+      mark: c.mark || null,
+      // ★ 转化牌（【国色】♦ 当【乐不思蜀】进判定区）：客机要按当作的牌显示
+      //   判定区标记与「当【X】」小字，实体牌面仍是 original
+      asType: c.asType || null, asName: c.asName || null
     };
   }
   P.plainCard = plainCard;
@@ -364,7 +367,9 @@
     'yanruOddUsed', 'yanruEvenUsed',
     'hezhongUsed', 'hezhongHigh', 'hezhongLow',
     // 貂蝉【离间】/ 黄盖【苦肉】/ 孙尚香【结姻】：出牌阶段限一次
-    'lijianUsed', 'kurouUsed', 'jieyinUsed'
+    'lijianUsed', 'kurouUsed', 'jieyinUsed',
+    // ★ 大乔【国色】：出牌阶段限一次
+    'guoseUsed'
   ];
 
   /** 打包上述状态（只发布尔，不发牌面信息） */
@@ -396,6 +401,9 @@
       team: p.team || null,
       // ★ 斗地主身份：'landlord' / 'farmer'，客机据此渲染「地主 / 农民」
       role: p.role || null,
+      // ★ 性别：客机没有跑 Player 构造函数，靠这条还原【结姻】等「男性角色」
+      //   判定所需的状态
+      gender: p.gender || (p.char && p.char.gender) || 'male',
       hp: p.hp, maxHp: p.maxHp,
       // ★ 真阵亡标记（hp<=0 只是濒死，不能用于灰化 / 跳过回合）
       dead: !!p.dead,
@@ -430,6 +438,8 @@
       } : null,
       // ★【剑合】「每名角色限一次」的记账（按座位）
       jianheUsed: Object.assign({}, p.jianheUsed || {}),
+      // ★【锦织】（潘淑）：本轮发动次数 = 下次发动要弃的牌数（客机看按钮 / 文案）
+      jinzhiCount: p.jinzhiCount || 0,
       equips: equipData(p),
       delayed: (p.delayed || []).map(plainCard),
       handCount: (p.hand || []).length,
@@ -505,6 +515,11 @@
       p.nickname = d.nickname || '';
       p.team = d.team || null;
       p.role = d.role || null;
+      // ★ 视图玩家是 Object.create(Player.prototype) 造出来的，没跑构造函数，
+      //   `gender` 这类「实例字段」不会被赋值 —— 而【结姻】的 usable 要判
+      //   「场上有无男性角色」，缺了它就恒为 false，客机的结姻按钮全程置灰。
+      //   一律按角色数据补回（与 Player 构造函数同口径）。
+      p.gender = d.gender || (p.char && p.char.gender) || 'male';
       p.isHuman = String(d.seat) === String(meSeat);   // UI 用它判断「你的回合」
       p.isRemote = !p.isHuman;
       p.maxHp = d.maxHp; p.hp = d.hp;
@@ -536,6 +551,7 @@
         off: Object.assign({}, d.zhanghua.off || {})
       } : null;
       p.jianheUsed = Object.assign({}, d.jianheUsed || {});
+      p.jinzhiCount = d.jinzhiCount || 0;
       p.playLog = new Array(d.playLogCount || 0).fill(null)
         .map((_, i) => viewGame._fakePlayLog ? viewGame._fakePlayLog[i] : { card: null });
       p.equips = {};

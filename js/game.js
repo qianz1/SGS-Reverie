@@ -320,11 +320,13 @@
      * 否则合法目标会错成使用者自己、对手卡点不动。普通牌不传即按牌面判定。
      */
     listTargets(user, card, asType) {
-      const type = asType || card.type;
+      // ★ 转化牌（【国色】♦ 当【乐不思蜀】）：按当作的牌型算目标规则
+      const type = asType || SGS.Cards.effType(card);
       const t = SGS.Cards.targetOf(type);
       if (t.mode === 'self') {
         // ★【闪电】同一角色判定区只能有一张；自己已有闪电时不能使用
-        if (type === 'shandian' && (user.delayed || []).some((c) => c.type === 'shandian')) return [];
+        if (type === 'shandian' &&
+            (user.delayed || []).some((c) => SGS.Cards.effType(c) === 'shandian')) return [];
         return [user];
       }
       if (t.mode === 'all') return this.players.filter((p) => !p.isDead());
@@ -347,7 +349,8 @@
         type === 'shandian');
       const ok = (p) =>
         !p.isDead() &&
-        (!delayedDup || !(p.delayed || []).some((c) => c.type === type)) &&
+        (!delayedDup ||
+          !(p.delayed || []).some((c) => SGS.Cards.effType(c) === type)) &&
         (!t.needCards || SGS.Zones.hasAny(p)) &&
         (!t.needHand || (p.hand && p.hand.length > 0)) &&
         (!t.needWeapon || !!(p.equips && p.equips.weapon)) &&
@@ -1239,7 +1242,13 @@
       let guard = 0;
       do {
         this.current = (this.current + 1) % n;
-        if (this.current === 0) this.round++;
+        if (this.current === 0) {
+          this.round++;
+          // ★「本轮」状态复位（【锦织】的发动次数）：进入新一轮时对全体清零
+          this.players.forEach((q) => {
+            if (q && typeof q.resetRound === 'function') q.resetRound();
+          });
+        }
       } while (this.players[this.current] && this.players[this.current].dead &&
                ++guard < n);
       this.ui.render(this);
@@ -1303,7 +1312,9 @@
         //     即将失效」，定案后写 ✓生效 / ✗失效 —— 原来的判定区图标是静态的，
         //     玩家看不出这张牌到底有没有被无懈掉。
         await this.presentCard(card, p, {
-          from: 'hero', dest: 'showcase', note: '判定阶段'
+          from: 'hero', dest: 'showcase', note: '判定阶段',
+          // ★ 转化牌（【国色】♦ 当【乐不思蜀】）：展示区按「当作的牌」标注
+          asName: card.asType ? SGS.Cards.effName(card) : null
         });
         const wxCtx = this.createWuXieCtx(card, card.delayedSource || p);
         wxCtx.showCardId = card.id;
@@ -1317,19 +1328,20 @@
         p.delayed.splice(idx, 1);
         this.ui.render(this);
         if (wuxied) {
-          if (card.type === 'shandian') {
+          if (SGS.Cards.effType(card) === 'shandian') {
             // ★【闪电】被无懈：不进弃牌堆，和「没劈中」一样传给下一个
             //   判定区没有闪电的存活角色。
             if (SGS.log) SGS.log('【闪电】被【无懈可击】抵消，不进行判断。', 'trick');
             await this.passLightning(p, card, '被【无懈可击】抵消');
           } else {
             this.deck.discard(card);
-            if (SGS.log) SGS.log('【' + card.name + '】被【无懈可击】抵消，不进行判断。', 'trick');
+            if (SGS.log) SGS.log('【' + SGS.Cards.effName(card) +
+              '】被【无懈可击】抵消，不进行判断。', 'trick');
           }
           continue;
         }
 
-        if (card.type === 'lebusishu') {
+        if (SGS.Cards.effType(card) === 'lebusishu') {
           const jr = await SGS.Judge.run(this, p, {
             reason: '乐不思蜀',
             isEffective: (c) => c.suit !== '\u2665'   // 非红桃 → 跳过出牌
@@ -1343,7 +1355,7 @@
             p.skipPlay = true;
             if (SGS.log) SGS.log(p.name + ' 受【乐不思蜀】影响，将跳过出牌阶段。', 'warn');
           }
-        } else if (card.type === 'bingliangcunduan') {
+        } else if (SGS.Cards.effType(card) === 'bingliangcunduan') {
           const jr = await SGS.Judge.run(this, p, {
             reason: '兵粮寸断',
             isEffective: (c) => c.suit !== '\u2663'   // 非梅花 → 跳过摸牌
@@ -1355,7 +1367,7 @@
             p.skipDraw = true;
             if (SGS.log) SGS.log(p.name + ' 受【兵粮寸断】影响，将跳过摸牌阶段。', 'warn');
           }
-        } else if (card.type === 'shandian') {
+        } else if (SGS.Cards.effType(card) === 'shandian') {
           const jr = await SGS.Judge.run(this, p, {
             reason: '闪电',
             // 黑桃 2~9：牌堆构造的 rank 是字符串，兼容数字形式的测试牌
@@ -1384,6 +1396,11 @@
         } else {
           // 未知延时锦囊：不吞牌，直接进弃牌堆，避免卡在判定区
           this.deck.discard(card);
+        }
+        // ★ 转化牌（【国色】♦ 当【乐不思蜀】）判定完就恢复原牌：
+        //   之后进弃牌堆 / 被拿走的都是那张过河拆桥，不带「当作」标记。
+        if (SGS.Cards && typeof SGS.Cards.clearConversion === 'function') {
+          SGS.Cards.clearConversion(card);
         }
         this.ui.render(this);
       }
@@ -1648,9 +1665,12 @@
             desc: '【渐营】：将这张牌当哪一张基本牌使用？',
             choices: SGS.Cards.BASIC_TYPES.map((t) => ({
               label: '当【' + SGS.Cards.nameOf(t) + '】使用', value: t,
-              disabled: t === 'tao' ? p.hp >= p.maxHp
-                : t === 'jiu' ? p.jiuUsed
-                  : SGS.Cards.isSha(t) ? !shaUsable : false
+              // ★【闪】不能在出牌阶段「使用」（只能在需要打出时响应），
+              //   置灰而不是藏起来，让玩家看得出它不属于「使用」。
+              disabled: t === 'shan' ? true
+                : t === 'tao' ? p.hp >= p.maxHp
+                  : t === 'jiu' ? p.jiuUsed
+                    : SGS.Cards.isSha(t) ? !shaUsable : false
             }))
           });
           if (!choice) return false;
@@ -1771,6 +1791,12 @@
         ? SGS.Zones.findConversionCard(p, card.id)
         : p.hand.some((c) => c.id === card.id))) return false;
       if (SGS.Cards.BASIC_TYPES.indexOf(type) < 0) return false;
+      // ★【闪】不是出牌阶段能「使用」的基本牌（只能被要求「打出」时响应）：
+      //   渐营只提供「使用」，所以这里直接拒绝，不消耗「限一次」。
+      if (type === 'shan') {
+        if (SGS.log) SGS.log('【闪】只能在需要打出时使用，不能主动使用。', 'warn');
+        return false;
+      }
       if (p.jianyingUsed) {
         if (SGS.log) SGS.log('【渐营】本出牌阶段已经发动过了。', 'warn');
         return false;
@@ -1847,9 +1873,13 @@
     async useJiu(p, card, opts) {
       opts = opts || {};
       const real = opts.realCard || card;
-      await this.noteUsedCard(p, real, { suit: opts.suit, asType: opts.asType || 'jiu' });
-      await this.presentCard(real, p, { dest: 'showcase', asName: opts.asName || null });
-      await this.discardConsumed(p, real);
+      // ★ opts.virtual：技能凭空「视为使用」的【酒】（【锦织】）—— 没有实体牌，
+      //   不能进展示区 / 弃牌堆，也不写使用记录。
+      if (!opts.virtual) {
+        await this.noteUsedCard(p, real, { suit: opts.suit, asType: opts.asType || 'jiu' });
+        await this.presentCard(real, p, { dest: 'showcase', asName: opts.asName || null });
+        await this.discardConsumed(p, real);
+      }
       p.jiuUsed = true;
       p.jiuBuff = true;
       if (SGS.log) {
@@ -2062,11 +2092,15 @@
     async useTao(p, card, opts) {
       opts = opts || {};
       const real = opts.realCard || card;
-      await this.noteUsedCard(p, real, { suit: opts.suit, asType: opts.asType || 'tao' });
-      await this.presentCard(real, p, {
-        dest: 'showcase', asName: opts.asName || null
-      });
-      await this.discardConsumed(p, real);
+      // ★ opts.virtual：【锦织】这类凭空「视为使用」的【桃】—— 没有实体牌，
+      //   不飞牌、不进弃牌堆、不写使用记录，只回体力。
+      if (!opts.virtual) {
+        await this.noteUsedCard(p, real, { suit: opts.suit, asType: opts.asType || 'tao' });
+        await this.presentCard(real, p, {
+          dest: 'showcase', asName: opts.asName || null
+        });
+        await this.discardConsumed(p, real);
+      }
       this.healPlayer(p, 1);
       if (SGS.log) {
         const head = opts.skillName
@@ -3104,6 +3138,24 @@
       this.ui.render(this);
       await SGS.sleep(240);
 
+      // ★【流离】（大乔）：成为【杀】的目标时，可弃置一张牌，把这张【杀】
+      //   **转移给另一个目标**（不是「转移伤害」）—— 转移之后新目标照常
+      //   进入防具判定 / 询问【闪】，只不过原本的「目标不能闪」（如【诈降】
+      //   的红杀，noDodge 按**使用者**判定）依旧对它生效。
+      //   时机 = 目标已确定、牌已离手，但还没进入防具判定 / 询问【闪】之前。
+      //   转移可以连锁（新目标也有【流离】），最多 3 次防死循环。
+      if (!opts.noLiuli && target && typeof target.hook === 'function') {
+        let liuliGuard = 0;
+        while (liuliGuard++ < 3 && target && !target.dead && !this.over) {
+          const moved = await target.hook('liuliRedirect', this, attacker, card,
+            displayName);
+          if (!moved || moved === target) break;
+          target = moved;
+          this.ui.render(this);
+          await SGS.sleep(220);
+        }
+      }
+
       // ★ 防具锁定技：【仁王盾】挡黑色【杀】；【藤甲】挡「普通【杀】」
       //   （伤害属性 normal，火杀 / 雷杀是属性杀、挡不住）。连【闪】都不用问。
       //   【青釭剑】装备者指定目标后，这个判定整段跳过。
@@ -3374,7 +3426,7 @@
      * optOut 记录选择「本轮不使用无懈可击」的玩家（整张牌结算期间都不再问）。
      */
     createWuXieCtx(card, user, targetCount) {
-      const type = card && card.type;
+      const type = card && SGS.Cards.effType(card);
       const delayed = !!(SGS.Cards && SGS.Cards.isDelayed &&
         SGS.Cards.isDelayed(type));
       // ★「逐目标结算」的群体锦囊：第一轮**不跳过使用者本人**。
@@ -3798,6 +3850,16 @@
             };
           }
         }
+      }
+
+      // ★【锦织】（潘淑）：需要使用或打出基本牌时，弃 X 张同色牌（X = 本轮
+      //   发动次数）→ 摸一张 → 视为使用 / 打出此基本牌。
+      //   虚拟响应（card 为 null），与【八卦阵】同一形状：下游不会弃牌 / 移手。
+      if ((need === 'shan' || need === 'sha') && target &&
+          typeof target.hook === 'function') {
+        const virt = await target.hook('jinzhiRespond', this, need,
+          reason || '', opts);
+        if (virt) return virt;
       }
 
       if (SGS.isDecider(target)) {
@@ -4236,19 +4298,44 @@
           //   「转化的桃就是桃」：救援时一律按【桃】结算，回 1 点体力。
           const pool = this.conversionCardPool(p);
           const usable = pool.some((c) => !!this.rescueTaoOf(p, c));
-          if (!usable) continue;
+          // ★ 技能救援（【锦织】当【桃】）：手里没有实体【桃】也能救，
+          //   别因为 usable 为假就跳过这个人。
+          const skillRescue = (typeof p.hook === 'function')
+            ? !!(await p.hook('canRescueOthers', this, target)) : false;
+          if (!usable && !skillRescue) continue;
+
+          // ★ 技能救援优先（代价是弃同色牌 + 摸一张，不必动手里留着救命的桃）：
+          //   技能自己询问 + 支付 + 给濒死者回 1 点；返回 true = 已救。
+          if (skillRescue) {
+            const done = await p.hook('rescueOthers', this, target);
+            if (done) {
+              this.ui.render(this);
+              await SGS.sleep(320);
+              acted = true;
+              continue;
+            }
+          }
 
           let card = null;
           if (SGS.isDecider(p) && this.ui && typeof this.ui.waitPick === 'function') {
-            const id = await this.ui.waitPick(p, this, {
-              hint: '【濒死求桃】' + target.name + ' 濒死，可用【桃】或转化当【桃】的牌救他。',
+            const picked = await this.ui.waitPick(p, this, {
+              hint: '【濒死求桃】' + target.name + ' 濒死，可用【桃】或转化当【桃】的牌救他；' +
+                '也可以用右下技能按钮（如【后土】『一张牌当【桃】』）发动转化。',
               confirmLabel: '使用桃', cancelLabel: '不救',
               allowEquip: true,
               filter: (c) => !!this.rescueTaoOf(p, c),
-              rejectHint: '只能用【桃】（或技能转化当【桃】的牌）救援。'
+              rejectHint: '只能用【桃】（或技能转化当【桃】的牌）救援。',
+              // ★ 技能按钮：与濒死自救同一块面板，点【真仪】这类
+              //   「一张牌当【桃】」的转化技也能救别人（返回
+              //   { card, viaSkill, conversion, scene:'brink' }）。
+              skillScene: 'brink', skillNeed: 'tao'
             });
-            if (id) {
-              const entry = this.conversionCardEntry(p, id);
+            const chosen = (picked && typeof picked === 'object')
+              ? (picked.card || (picked.cards && picked.cards[0]) || null) : null;
+            if (chosen) {
+              card = chosen;
+            } else if (picked) {
+              const entry = this.conversionCardEntry(p, picked);
               card = entry ? entry.card : null;
             }
           } else if (this.ai && typeof this.ai.saveBrink === 'function') {

@@ -572,6 +572,15 @@
             ((isMine || isTaken) ? ' disabled' : '') + '>' + label + '</button>' +
         '</div>';
       }).join('');
+      // ★ 2v2：选将界面顶部显示「你 + 队友」的头像 / 昵称 / 已选武将，
+      //   与斗地主选将那条玩家条同款（队友选了谁一眼能看到）。
+      const prow = $('team-pick-players');
+      if (prow) {
+        const html = (data.players && data.players.length)
+          ? this.teamPlayersHTML(data, { showPicked: true }) : '';
+        prow.innerHTML = html;
+        if (prow.classList) prow.classList.toggle('hidden', !html);
+      }
       // ★ 与单机选将一致：悬停（CSS）或长按（bindHoldInfo）都能看角色介绍。
       //   卡片每次重绘都要重新绑定，事件监听不能留在旧节点上。
       try {
@@ -630,6 +639,37 @@
     },
 
     /** 三位玩家的头像 / 昵称 / 身份 / 竞价状态条 */
+    /**
+     * ★ 选将界面顶部的玩家条（2v2 队伍选将 / 斗地主三席共用同一套 DOM）：
+     *   头像 + 昵称 + 身份字（你 / 队友）+ 可选「已选 X」。
+     *   · 2v2：条目 {seat, nick, avatar, ai, picked}，用 mySeat 认「你」；
+     *   · 斗地主：条目 {slot, nick, avatar, role, state}，用 mySlot 认「你」
+     *     （斗地主那条另有叫抢状态字，走 ddzPlayersHTML）。
+     */
+    teamPlayersHTML(data, opts) {
+      opts = opts || {};
+      const list = (data && data.players) || [];
+      if (!list.length) return '';
+      return list.map((p) => {
+        const mine = (p.seat != null && data.mySeat != null)
+          ? String(p.seat) === String(data.mySeat)
+          : (p.slot != null && p.slot === data.mySlot);
+        const cls = 'tp-player' + (mine ? ' me' : '') + (p.ai ? ' done' : '');
+        let tag = '';
+        if (opts.showPicked && p.picked) {
+          const ch = (SGS.Characters || {})[p.picked] || null;
+          tag = '<span class="tp-tag">已选 ' +
+            esc((ch && (ch.displayName || ch.name)) || p.picked) + '</span>';
+        }
+        return '<div class="' + cls + '">' +
+          avatarHTML(p.avatar, p.nick, 'small') +
+          '<span class="tp-nick">' + esc(p.nick || '玩家') + '</span>' +
+          '<span class="tp-role">' + (mine ? '你' : '队友') + '</span>' +
+          tag +
+        '</div>';
+      }).join('');
+    },
+
     ddzPlayersHTML(data) {
       const call = (data && data.call) || null;
       return ((data && data.players) || []).map((p) => {
@@ -1643,8 +1683,34 @@
         t: 'pool', team: team,
         chars: (this.pools[team] || []).slice(),
         seats: this.seatsOfTeam(team),
-        picks: Object.assign({}, this.picks)
+        picks: Object.assign({}, this.picks),
+        // ★ 本队两名玩家的头像 / 昵称：客机与房主的选将界面顶部都靠它
+        //   画出「你 + 队友」那一条（与斗地主选将同款 UI）。
+        players: this.teamPlayersMeta(team)
       };
+    }
+
+    /**
+     * ★ 2v2 选将界面顶部的玩家条数据：本队两个位置（含 AI 补位）的
+     *   昵称 / 头像 / 是否电脑 / 已选武将。座位号用于让本端认出「你」。
+     */
+    teamPlayersMeta(team) {
+      const out = [];
+      if (!this.assign) return out;
+      for (let slot = 0; slot < 4; slot++) {
+        if (this.assign.teamOfSlot[slot] !== team) continue;
+        const s = this.slots[slot];
+        const seat = this.assign.seatOfSlot[slot];
+        out.push({
+          slot: slot,
+          seat: seat,
+          nick: s ? (s.nick || '玩家') : '电脑',
+          avatar: s ? (s.avatar || '') : '',
+          ai: !s,
+          picked: this.picks[seat] || ''
+        });
+      }
+      return out;
     }
 
     /** 把「本队将池 + 已选」推给每台客机（同队两台各发一份，内容相同） */

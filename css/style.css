@@ -1458,8 +1458,16 @@ body input, body textarea, body [contenteditable="true"] {
   z-index: 2;
   text-shadow: 0 1px 0 rgba(255,255,255,.6);
 }
-.card.red, .card.red .corner { color: #b8322b; }
-.card.black, .card.black .corner { color: #26201b; }
+/* ★ 转化牌（【国色】♦ 当【乐不思蜀】）：牌面照旧显示原牌，
+   牌面下方补一行小字「当【乐不思蜀】」（判定区 / 拆顺选牌面板共用）。 */
+.card .card-as {
+  position: absolute; left: 50%; bottom: 2px; transform: translateX(-50%);
+  font-size: clamp(7px, 1.05vh, 10px); line-height: 1.1;
+  color: #ffe6ad; white-space: nowrap;
+  text-shadow: 0 1px 3px #000, 0 0 5px rgba(0, 0, 0, .9);
+  pointer-events: none; z-index: 3;
+}
+.card.red, .card.red .corner { color: #b8322b; }.card.black, .card.black .corner { color: #26201b; }
 /* 丈八蛇矛「一红一黑」转化出的无色【杀】：中性蓝灰，区别于红 / 黑 */
 .card.colorless, .card.colorless .corner { color: #3d6475; }
 /* 锦囊 / 装备牌与基本牌完全同色同底；仅长牌名改用小字号横排，避免溢出卡面 */

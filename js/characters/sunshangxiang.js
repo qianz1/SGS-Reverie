@@ -44,7 +44,10 @@
   /** 存活男性角色（结姻的目标池，不含自己） */
   function aliveMales(game, player) {
     return (game && game.players || []).filter((p) =>
-      p && !p.dead && p !== player && p.gender === 'male');
+      p && !p.dead && p !== player &&
+      // ★ 联机客机的视图玩家是 Object.create(Player.prototype) 造的，
+      //   早期快照没带 gender 时退回角色数据，否则「场上有男性」恒为 false
+      (p.gender || (p.char && p.char.gender)) === 'male');
   }
 
   /**

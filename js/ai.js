@@ -1067,6 +1067,10 @@
      */
     shouldHoldHeartForBrink(player, opts) {
       if (!player || player.dead) return false;
+      // ★ 只对**神赵云**生效：【龙魂】把 ♥ 当【桃】，1 血时挨一下进濒死还能
+      //   连摸两张，所以宁可硬吃也不浪费 ♥【闪】。别的角色（张琪瑛【后土】
+      //   ♥ 当桃、华佗之类）没有这个「濒死摸两张」的收益，能闪就闪。
+      if (!player.char || player.char.id !== 'shenzhaoyun') return false;
       if ((player.hp || 0) !== 1) return false;
       if (!opts || opts.dmg !== 1) return false;
       // 【无双】这类「一张闪都没出就加伤」的杀不硬吃（可能直接 2 点致死）

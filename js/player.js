@@ -314,6 +314,47 @@
      */
     interceptUse(player, game, card, targets) {
       return false;
+    },
+    /**
+     * ★「当你成为【杀】的目标时」（【流离】）：返回一名**新的目标角色**
+     *   表示把这张【杀】转移过去；返回 null / 自己 = 不转移。
+     *   调用点：Game.useSha() 在目标确定、牌已离手之后，防具判定与询问
+     *   【闪】之前（可连锁：新目标也有【流离】时会再问一轮，最多 3 次）。
+     *   ★ 技能自己负责弃牌等代价。
+     * @param {object} attacker 【杀】的使用者
+     * @param {object} card     这张【杀】（实体牌）
+     * @param {string} name     显示用的牌名（转化杀按当作的牌名）
+     */
+    async liuliRedirect(player, game, attacker, card, name) {
+      return null;
+    },
+    /**
+     * ★「当你需要使用或打出基本牌时」（【锦织】）：返回虚拟响应
+     *   `{ card:null, viaSkill:true, virtual:true, sourceName, virtualText }`
+     *   表示视为使用 / 打出这张基本牌；返回 null = 不发动（继续正常询问）。
+     *   调用点：Game._askRespondInner()，need = 'shan' | 'sha'。
+     *   ★ 技能自己负责弃牌代价与摸牌。
+     */
+    async jinzhiRespond(player, game, need, reason, opts) {
+      return null;
+    },
+    /**
+     * ★「其他角色濒死时，你能否用技能救他」（【锦织】当【桃】）：
+     *   返回 true = 你在**技能层面**有救他的手段（并**不**代表一定发动）。
+     *   调用点：Game.askOthersForTao() 的候选过滤 —— 没有真【桃】但有
+     *   技能可用时不能跳过你。
+     */
+    canRescueOthers(player, game, target) {
+      return false;
+    },
+    /**
+     * ★「用技能救其他濒死角色」（【锦织】当【桃】）：技能自己负责询问
+     *   是否发动、支付代价、给濒死者回血，返回 true = 已救（本次循环算作
+     *   「有人行动」）。返回 false = 不发动，调用方继续走选牌面板。
+     *   调用点：Game.askOthersForTao()（canRescueOthers 为真之后）。
+     */
+    async rescueOthers(player, game, target) {
+      return false;
     }
   };
 
@@ -397,6 +438,10 @@
       this.lijianUsed = false;       // 【离间】出牌阶段限一次
       this.jieyinUsed = false;       // 【结姻】出牌阶段限一次
       this.kurouUsed = false;        // 【苦肉】本回合是否已发动
+      // ★【国色】（大乔）：出牌阶段限一次（两个选项共用一次机会）
+      this.guoseUsed = false;
+      // ★【锦织】（潘淑）：本轮发动次数 = 下次发动要弃的牌数（轮次开始清零）
+      this.jinzhiCount = 0;
       this.zhaXiangActive = false;   // 【诈降】本阶段红杀强化是否生效
       this.zhaXiangExtraSha = 0;     // 【诈降】本阶段追加的【杀】次数上限
       // ★ 涅槃这类「局中获得」的技能：只改本玩家专属视图，不动 char.skill
@@ -663,9 +708,20 @@
       this.lijianUsed = false;
       this.jieyinUsed = false;
       this.kurouUsed = false;
+      // ★【国色】（大乔）：出牌阶段限一次
+      this.guoseUsed = false;
       // ★【晏如】（费祎）：两个分支的限次
       this.yanruOddUsed = false;
       this.yanruEvenUsed = false;
+    }
+
+    /**
+     * ★「每轮」状态复位 —— 时机 = **轮到一号位、round++ 的那一刻**。
+     *   目前只有【锦织】（潘淑）的「本轮发动次数」（X = 下次要弃的牌数）。
+     *   由 Game.advanceTurn() 在轮次递增后对**所有角色**各调一次。
+     */
+    resetRound() {
+      this.jinzhiCount = 0;
     }
   }
 
