@@ -259,7 +259,7 @@
     const q = String(query == null ? '' : query).trim().toLowerCase();
     if (!q) return true;
     const skills = c.skills || (c.skill ? [c.skill] : []);
-    const hay = [c.displayName, c.name, c.introName, c.title, c.avatar, c.faction]
+    const hay = [c.displayName, c.name, c.introName, c.title, c.clan, c.avatar, c.faction]
       .concat(skills.map((sk) => (sk ? [sk.name, sk.titles, sk.desc].filter(Boolean).join(' ') : '')))
       .filter(Boolean).join(' ').toLowerCase();
     return hay.indexOf(q) >= 0;

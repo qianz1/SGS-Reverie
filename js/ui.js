@@ -2816,7 +2816,13 @@
      * 回退到单字标记（乐 / 兵 / 闪）。title 始终写完整牌名，方便辨认。
      */
     judgeMarkHTML(player) {
-      return ((player && player.delayed) || []).map((c) => {
+      // ★【烈誓】废除判定区：与乐 / 兵 / 闪电同位置显示一个「禁」字印记
+      //   （纯 CSS 绘制，不依赖 marks 素材；判定区里的牌此时已清空）
+      const banned = (player && player.delayedBanned)
+        ? '<span class="judge-mark judge-banned" title="判定区已废除：' +
+          '不能成为延时锦囊牌的目标"><span class="jb-seal">禁</span></span>'
+        : '';
+      return banned + ((player && player.delayed) || []).map((c) => {
         // ★ 转化牌（【国色】♦ 当【乐不思蜀】）：判定区图标按**当作的牌**画，
         //   title 同时写明原牌，避免玩家以为判定区里是张过河拆桥。
         const type = SGS.Cards.effType(c);
@@ -2875,8 +2881,11 @@
         '<div class="hi-skill hi-mode"><div class="hi-sname">' + esc(s.name) +
         '<span class="hi-mode-tag">身份技</span></div>' +
         '<div class="hi-sdesc">' + esc(s.desc) + '</div></div>').join('');
-      // ★ 介绍里写「神·赵云」这类带势力名的全称；称号仍是单独一行小字
-      return '<div class="hi-head">' + esc(introNameOf(p)) +
+      // ★ 介绍里写「神·赵云」这类带势力名的全称；称号仍是单独一行小字。
+      //   ★ 族形态（荀采「颍川荀氏」）与称号同款小字，写在称号之前。
+      const clan = ch.clan
+        ? '<span class="hi-title hi-clan">' + esc(ch.clan) + '</span>' : '';
+      return '<div class="hi-head">' + esc(introNameOf(p)) + clan +
         '<span class="hi-title">' + esc(ch.title || '') + '</span></div>' +
         '<div class="hi-meta">势力 ' + esc(ch.faction || '群') +
         ' · 体力 ' + p.hp + '/' + p.maxHp +
@@ -5083,6 +5092,8 @@
       } else if (pd.mode === 'choice') {
         // ★ 二选一（如【雌雄双股剑】由目标选「弃手牌 / 令对方摸牌」）
         //   按钮一次性构造，避免多次 setActions 相互清空。
+        //   ★ cancelLabel（如【烈誓】的首个选择）：多一个「取消」，
+        //     选中它 = 放弃这次技能（尚未结算任何一项）。
         const list = (pd.choices || []).map((c, i) => ({
           label: c.label,
           cls: i === 0 ? 'primary' : '',
@@ -5090,6 +5101,9 @@
           disabled: !!c.disabled,
           onClick: () => this.finish(c.value)
         }));
+        if (pd.cancelLabel) {
+          list.push({ label: pd.cancelLabel, onClick: () => this.finish(null) });
+        }
         pushSkillButtons(list, this, pd, 'play', null, { forceDisabled: true });
         this.setActions(list, { noSkillPlaceholder: true });
 
@@ -7159,7 +7173,13 @@
      * opts.choices = [{label, value}]，返回被点选项的 value。
      */
     waitChoice(player, game, opts) {
-      const wait = this.settleBeforeAsk(game);
+      // ★ opts.noSettle = 面板由「手牌数延后队列」内部弹出（【和衷】方向二选一，
+      //   与【伤逝】的 waitOptional 同理）：此时 handBelowXPending() 必为 true、
+      //   且正在结算的就是本面板自己 —— 走 settleBeforeAsk 会 await 等自己，
+      //   死锁 2.4s 后被兜底判「卡死」清队列标志，面板延迟弹出还会被外层
+      //   等待入口覆盖（一闪即逝）。
+      const wait = (opts && opts.noSettle)
+        ? null : this.settleBeforeAsk(game);
       return wait ? wait.then(() => this._waitChoice(player, game, opts)) : this._waitChoice(player, game, opts);
     }
     _waitChoice(player, game, opts) {
@@ -7168,7 +7188,10 @@
       return new Promise((resolve) => {
         this.pending = {
           mode: 'choice', player, game, resolve, choices,
-          name: opts.name || '', desc: opts.desc || ''
+          name: opts.name || '', desc: opts.desc || '',
+          // ★ opts.cancelLabel：给「发动前的一次选择」留一个取消入口
+          //   （如【烈誓】点了技能按钮、还没结算任何一项时退出）。
+          cancelLabel: opts.cancelLabel || null
         };
         this.setHint(opts.desc || '请选择一项。');
         this.refreshActions();

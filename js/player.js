@@ -251,13 +251,15 @@
       return undefined;
     },
     /**
-     * ★ 这张牌是否「多结算一次」（【和衷】：本回合下一张点数大于 / 小于
-     *   展示牌点数的普通锦囊牌结算两次）。
-     * 由 Tricks.use() 在结算效果之前询问；返回 true 表示多跑一轮效果，
-     * 记账（本回合只剩这一次）由角色自己负责。
+     * ★ 这张牌「多结算几次」（【和衷】：本回合已选过的「大于 X」/「小于 Y」
+     *   两个方向各能多结算一次）。
+     * 由 Tricks.use() 在结算效果之前询问；返回**额外轮数**：
+     *   0 = 正常 1 轮；1 = 再跑一轮；2 = 点数同时满足两条 → 再跑两轮
+     *   （合计 3 次）。true / false 仍兼容为 1 / 0。
+     * 记账（哪个方向已用掉）由角色自己负责。
      */
     extraTrickResolve(player, game, card) {
-      return false;
+      return 0;
     },
     /**
      * ★「你的判定牌生效后」（【天妒】）：返回 true = 这张判定牌改由 judged
@@ -325,19 +327,17 @@
       return false;
     },
     /**
-     * ★「使用一张牌后」的通用通知（**不限阶段**，含出牌阶段 / 响应 / 回合外）：
-     *   (player, game, card, { suit, asType, targets })。【点盏】（荀采）用它
-     *   判断「每轮首次使用一种花色的牌」与「此牌唯一目标」。
+     * ★「使用一张牌**结算完毕**后」的通用通知（**不限阶段**，含出牌阶段 /
+     *   响应 / 回合外）：(player, game, card, { suit, asType, targets })。
+     *   「结算完毕」= 这张牌的效果已经走完（【杀】已经过闪 / 伤害，
+     *   锦囊已经过多轮结算，装备已经落到装备区 / 旧装备已替换），
+     *   被【无懈可击】抵消同样算「使用过这张牌」。
+     *   【点盏】（荀采）用它判「每轮首次某个花色」与「此牌唯一目标」；
+     *   【蹈节】（荀采）也在这里取回锦囊 —— 两个技能同时触发时由玩家
+     *   选择先后顺序（角色文件内部处理）。
      *   注意：只覆盖「使用」，打出 / 弃置 / 重铸不通知。
      */
-    async onUseCardAny(player, game, card, info) {
-      return undefined;
-    },
-    /**
-     * ★「一张锦囊结算完毕」通知：(player, game, card, targets, asType)。
-     *   牌此时已进弃牌堆。【蹈节】（荀采）在这里「令同族角色获得此牌」。
-     */
-    async onTrickResolved(player, game, card, targets, asType) {
+    async onUseCardSettled(player, game, card, info) {
       return undefined;
     },
     /**
@@ -451,14 +451,15 @@
       // ★【晏如】（费祎）：出牌阶段两个分支各限一次（奇数 / 偶数）
       this.yanruOddUsed = false;      // 奇数分支（摸三张后弃至少半数）
       this.yanruEvenUsed = false;     // 偶数分支（弃至少半数后摸三张）
-      // ★【和衷】（费祎）：每回合一次；展示后「点数大于 / 小于」各一次多结算
+      // ★【和衷】（费祎）：每回合「大于」「小于」两个方向**各限一次**，
+      //   每次发动展示一张手牌 + 摸一张，并为所选方向记下「参照点数」X / Y。
       //   ★ 「每回合」指**游戏的一轮回合**（别人的回合里手牌变为 1 同样触发），
       //   所以这些字段由 Game.runTurn 在每个回合开始时对**所有角色**复位
       //   （resetTurnScoped），而不是只在费祎自己的回合开始才清。
-      this.hezhongUsed = false;
-      this.hezhongHigh = false;       // 下一张点数更大的锦囊多结算一次
-      this.hezhongLow = false;        // 下一张点数更小的锦囊多结算一次
-      this.hezhongRank = 0;           // 展示牌的点数（A=1 … K=13）
+      this.hezhongHighUsed = false;   // 本回合已选过「大于」方向
+      this.hezhongLowUsed = false;    // 本回合已选过「小于」方向
+      this.hezhongHighRank = 0;       // 待生效：点数 > 此值的锦囊多结算一次（0 = 无）
+      this.hezhongLowRank = 0;        // 待生效：点数 < 此值的锦囊多结算一次（0 = 无）
       // ★【苦肉】/【诈降】（黄盖）：出牌阶段限一次 / 本阶段的红杀强化
       this.lijianUsed = false;       // 【离间】出牌阶段限一次
       this.jieyinUsed = false;       // 【结姻】出牌阶段限一次
@@ -708,16 +709,16 @@
      *   · 【和衷】「每回合各限一次」不限制在自己回合 —— 别人的回合里手牌
      *     变为 1 同样可以发动，所以限次要按「一个回合」清零，而不是按
      *     「费祎自己的回合」。
-     *   · 展示后给的两个方向（点数大于 / 小于）也是「本回合下次使用」，
-     *     回合结束自然失效，resetTurn 里同样走这里。
+     *   · 「大于」「小于」两个方向各一次 + 各自的参照点数也是「本回合下次
+     *     使用」，回合结束自然失效，resetTurn 里同样走这里。
      */
     resetTurnScoped() {
       // ★【蹈节】（荀采）：「每回合首次使用非伤害锦囊」——所有人的每回合
       this.daojieUsed = false;
-      this.hezhongUsed = false;
-      this.hezhongHigh = false;
-      this.hezhongLow = false;
-      this.hezhongRank = 0;
+      this.hezhongHighUsed = false;
+      this.hezhongLowUsed = false;
+      this.hezhongHighRank = 0;
+      this.hezhongLowRank = 0;
     }
 
     /**

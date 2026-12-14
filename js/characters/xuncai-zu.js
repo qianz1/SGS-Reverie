@@ -13,15 +13,22 @@
  *       从**剩余两项**中选一项并结算（「另一项」= another）。
  *     · 三项：①废除判定区并受到**荀采**造成的 1 点火焰伤害（谁选谁受伤，
  *       伤害来源恒为荀采）；②弃置自己所有【闪】；③弃置自己所有【杀】。
+ *     · ★ 付不出代价的选项**置灰**（各自手里没有【闪】/【杀】时，含荀采
+ *       自己）；自己三项都不能执行 → 技能按钮置灰。被指定的角色若剩余
+ *       两项都不能执行 → 无事发生。
+ *     · ★ 第一次选择的面板带「取消」，点了等于没发动（尚未结算任何一项）。
  *     · 「废除判定区」= 整局：已有判定牌直接置入弃牌堆（不算弃置），
- *       之后不能再成为延时锦囊牌的目标（Game.listTargets 源头排除）。
+ *       之后不能再成为延时锦囊牌的目标（Game.listTargets 源头排除）；
+ *       判定区位置显示一个「禁」字印记（judgeMarkHTML）。
  *
  *   点盏（锁定技）
- *     · 每轮**每种花色**首次使用一张该花色的牌后（Game.noteUsedCard 的通用
- *       通知 onUseCardAny，不限阶段）：
+ *     · 每轮**每种花色**首次**使用一张该花色的牌、并且这张牌完整结算完毕后**
+ *       （Game.settleUsedCard → onUseCardSettled，不限阶段）：
  *       ① 令此牌**唯一目标**（同张华【弼昏】口径：targets 恰好一名）进入连环状态；
  *       ② 重铸此花色**所有**手牌（逐张置入弃牌堆并摸一张，不算弃置）；
  *       ③ 「若皆如此做」（横置了角色 且 重铸了牌）→ 你摸一张牌。
+ *     · ★ 装备牌的目标 = 使用者自己；此时牌已在装备区，**不会重铸它自己**。
+ *     · ★ 锦囊被【无懈可击】抵消也算「使用了这张牌」，照常触发。
  *     · 花色记账 player.dianzhanSuits（resetRound 每轮清零）。
  *
  *   还阴（锁定技）
@@ -29,14 +36,16 @@
  *       （不小于 4 则不摸）。
  *
  *   蹈节（宗族技，锁定技）
- *     · 每回合（所有人的每回合，resetTurnScoped 清零）首次使用**非伤害锦囊牌**
- *       后（Game.Tricks.use 的 onTrickResolved，牌已进弃牌堆）：
+ *     · 每回合（所有人的每回合，resetTurnScoped 清零）首次使用**非伤害、
+ *       非延时锦囊牌**结算完毕后（同一个 onUseCardSettled，牌在弃牌堆）：
  *       你失去 1 点体力**或**一个锁定技（永久，player.loseSkill），
  *       然后令一名**同族**角色（char.clan 相同，含自己）获得此牌。
+ *     · ★ 即使只有自己一名同族，也照常进行目标选择。
  *     · 伤害锦囊 = 决斗 / 南蛮入侵 / 万箭齐发 / 火攻 / 出其不意。
+ *     · ★ 与【点盏】同一张牌同时触发时，由玩家选择先发动哪个。
  *
  * 立绘 assets/characters/QUN-ZU-XunCai.webp；
- * 语音 QUN-ZU-XunCai_LieShi0 / _DianZhan0 / _HaiYin0 / _DaoJie0
+ * 语音 QUN-ZU-XunCai_LieShi0 / _DianZhan0 / _HuanYin0 / _DaoJie0
  * （文件后补，Audio.probeVoice 探测失败会静默跳过）。
  */
 (function (global) {
@@ -73,13 +82,30 @@
     return '弃置所有【杀】';
   }
 
+  /** 手里有没有这种牌（弃闪 / 弃杀的可执行性） */
+  function hasType(chooser, type) {
+    return !!(chooser && (chooser.hand || []).some((c) => c && c.type === type));
+  }
+
+  /**
+   * 三项的可用性：**付不出代价的选项直接置灰**（含荀采自己）——
+   *   · 判定区已废除 → 第 1 项无事可做；
+   *   · 没有【闪】→ 不能选「弃置所有【闪】」；
+   *   · 没有【杀】→ 不能选「弃置所有【杀】」。
+   */
   function pickChoices(chooser) {
     return ['ban', SHAN, 'sha'].map((v) => ({
       label: pickLabel(v),
       value: v,
-      // 判定区已废除 → 第 1 项无事可做（也不会再挨这一下）
-      disabled: v === 'ban' && !!(chooser && chooser.delayedBanned)
+      disabled: (v === 'ban' && !!(chooser && chooser.delayedBanned)) ||
+        (v === SHAN && !hasType(chooser, SHAN)) ||
+        (v === 'sha' && !hasType(chooser, 'sha'))
     }));
+  }
+
+  /** 这个角色是否至少还有一项能执行 */
+  function canPickAny(chooser) {
+    return pickChoices(chooser).some((c) => !c.disabled);
   }
 
   /** 弃置某角色手里所有满足条件的牌（弃置 → discard:true，法箓类照常触发） */
@@ -128,11 +154,16 @@
 
   async function runLieShi(game, player) {
     if (!player || player.dead || game.over) return false;
-    // ① 自己先选一项
+    if (!canPickAny(player)) {
+      log(player.name + ' 三项都无法执行，不能发动【烈誓】。', 'warn');
+      return false;
+    }
+    // ① 自己先选一项（发动前的第一面板可以取消：此时还没有结算任何一项）
     const first = await game.askChoice(player, {
       name: '烈誓',
       desc: '【烈誓】：请选择一项（随后令一名角色选择另一项）。',
-      choices: pickChoices(player)
+      choices: pickChoices(player),
+      cancelLabel: '取消'
     });
     if (!first) return false;
     if (typeof game.announceSkill === 'function') game.announceSkill(player, '烈誓');
@@ -158,6 +189,12 @@
 
     const rest = ['ban', SHAN, 'sha'].filter((v) => v !== first);
     const choices = pickChoices(target).filter((c) => rest.indexOf(c.value) >= 0);
+    const usable = choices.filter((c) => !c.disabled);
+    // ★ 剩余两项都付不出代价 → 无事发生（不再弹一个全是灰按钮的面板）
+    if (!usable.length) {
+      log('【烈誓】：' + target.name + ' 剩余两项都无法执行，无事发生。', 'sys');
+      return true;
+    }
     let second = null;
     if (SGS.isDecider(target)) {
       second = await game.askChoice(target, {
@@ -168,9 +205,8 @@
     } else {
       second = aiPickSecond(target, choices);
     }
-    const usable = choices.filter((c) => !c.disabled);
     if (!second || !usable.some((c) => c.value === second)) {
-      second = usable.length ? usable[0].value : null;
+      second = usable[0].value;
     }
     if (!second) return true;
     log(target.name + ' 选择：' + pickLabel(second) + '。', 'sys');
@@ -180,14 +216,23 @@
 
   /* ── 点盏 ─────────────────────────────────────────────────── */
 
+  /** 这一张牌是否满足【点盏】的触发条件（用于「先发动哪个」的排序判断） */
+  function canDianzhan(player, info) {
+    if (!player || player.dead) return false;
+    if (typeof player.hasSkill === 'function' && !player.hasSkill('点盏')) return false;
+    const suit = (info && info.suit) || '';
+    if (!suit) return false;                       // 虚拟牌 / 无花色：不触发
+    return !(player.dianzhanSuits && player.dianzhanSuits[suit]);
+  }
+
   async function dianzhan(game, player, card, info) {
-    if (!player || player.dead || game.over) return;
-    if (typeof player.hasSkill === 'function' && !player.hasSkill('点盏')) return;
+    if (!canDianzhan(player, info)) return;
     const suit = (info && info.suit) || (card && card.suit) || '';
-    if (!suit) return;                       // 虚拟牌 / 无花色：不触发
     if (!player.dianzhanSuits) player.dianzhanSuits = {};
-    if (player.dianzhanSuits[suit]) return;  // 本轮这个花色已经触发过
-    player.dianzhanSuits[suit] = true;
+    player.dianzhanSuits[suit] = true;             // 本轮这个花色已经触发过
+    // ★ 锁定技自动触发也要走 announceSkill：大字横幅 + 技能语音
+    //   （QUN-ZU-XunCai_DianZhan0；素材未提供时 Audio 层静默跳过）
+    if (typeof game.announceSkill === 'function') game.announceSkill(player, '点盏');
 
     const targets = (info && info.targets) || [];
     let chained = false;
@@ -202,7 +247,9 @@
       chained = true;             // 已连环也算「令其进入连环状态」执行过
     }
 
-    // 重铸此花色所有手牌（逐张：置入弃牌堆 + 摸一张，不算弃置）
+    // ★ 重铸此花色所有**手牌**（逐张：置入弃牌堆 + 摸一张，不算弃置）。
+    //   此时这张刚使用的牌已经离开手牌区（杀 / 桃 / 锦囊在弃牌堆，装备在
+    //   装备区），所以**它自己不会被重铸**。
     const same = (player.hand || []).filter((c) => c.suit === suit);
     let reforged = 0;
     for (const c of same) {
@@ -229,6 +276,8 @@
     if (typeof player.hasSkill === 'function' && !player.hasSkill('还阴')) return;
     const hand = (player.hand || []).length;
     if (hand >= 4) return;
+    // ★ 锁定技自动触发也要走 announceSkill（大字 + QUN-ZU-XunCai_HuanYin0 语音）
+    if (typeof game.announceSkill === 'function') game.announceSkill(player, '还阴');
     const got = await game.drawCards(player, 4 - hand);
     log('【还阴】：' + player.name + ' 将手牌摸至四张（+' + got.length + '）。', 'sys');
     if (game.ui && typeof game.ui.render === 'function') game.ui.render(game);
@@ -264,14 +313,22 @@
     return true;
   }
 
-  async function daojie(game, player, card, asType) {
-    if (!player || player.dead || game.over) return;
-    if (typeof player.hasSkill === 'function' && !player.hasSkill('蹈节')) return;
-    if (player.daojieUsed) return;           // 每回合（所有人的）首次
+  /** 这一张牌是否满足【蹈节】的触发条件 */
+  function canDaojie(player, card, asType) {
+    if (!player || player.dead || !card) return false;
+    if (typeof player.hasSkill === 'function' && !player.hasSkill('蹈节')) return false;
+    if (player.daojieUsed) return false;           // 每回合（所有人的）首次
     const type = asType || (card && card.type);
-    if (!SGS.Cards.isTrick(type)) return;
-    if (DAMAGE_TRICKS.indexOf(type) >= 0) return;
-    if (!card) return;
+    if (!type || !SGS.Cards.isTrick(type)) return false;
+    // ★ 延时锦囊「使用后」只是置入判定区，牌还在判定区（不在弃牌堆），
+    //   无法「获得此牌」；它的效果在判定阶段结算，不属于本技能的时机。
+    if (SGS.Cards.isDelayed(type)) return false;
+    if (DAMAGE_TRICKS.indexOf(type) >= 0) return false;
+    return true;
+  }
+
+  async function daojie(game, player, card, asType) {
+    if (!canDaojie(player, card, asType)) return;
     player.daojieUsed = true;
 
     // ① 失去 1 点体力 或 一个锁定技（永久）
@@ -324,21 +381,53 @@
     if (player.dead || game.over) return;
 
     // ② 令一名同族角色获得此牌（含自己；没有其他同族时就给自己）
+    //   ★ 即使当前只有自己一个同族，也**照常进行目标选择**（用户口径）：
+    //     这是一次明确的「令一名角色获得」的指定，不自动跳过。
     let mates = clanMates(game, player);
     if (!mates.length) mates = [player];
     let target = mates[0];
-    if (mates.length > 1) {
-      if (SGS.isDecider(player)) {
-        const probe = { name: '蹈节', type: 'skill', id: SGS.uid('daojie') };
-        target = await game.selectTarget(player, probe, mates, {
-          hint: '【蹈节】：请选择一名同族角色获得【' + card.name + '】。'
-        }) || mates[0];
-      } else {
-        target = mates.find((p) => p === player) || mates[0];
-      }
+    if (SGS.isDecider(player)) {
+      const probe = { name: '蹈节', type: 'skill', id: SGS.uid('daojie') };
+      target = await game.selectTarget(player, probe, mates, {
+        hint: '【蹈节】：请选择一名同族角色获得【' + card.name + '】。'
+      }) || mates[0];
+    } else {
+      target = mates.find((p) => p === player) || mates[0];
     }
     if (!target || target.dead) return;
     await giveCardFromDiscard(game, card, target);
+  }
+
+  /* ── 「使用牌后」：点盏 / 蹈节 ───────────────────────────── */
+
+  /**
+   * 同一张牌结算完毕后，【点盏】与【蹈节】可能同时触发 —— 由**玩家选择
+   * 先发动哪个**（用户口径）。两个技能的判定都重新做一遍（先发动的那个
+   * 可能让后一个不再成立：例如【蹈节】选择永久失去【点盏】）。
+   */
+  async function settleUse(game, player, card, info) {
+    if (!player || player.dead || !game || game.over) return;
+    const names = [];
+    if (canDianzhan(player, info)) names.push('点盏');
+    if (canDaojie(player, card, info && info.asType)) names.push('蹈节');
+    if (!names.length) return;
+    let order = names;
+    if (names.length > 1 && SGS.isDecider(player)) {
+      const first = await game.askChoice(player, {
+        name: '使用牌后',
+        desc: '【点盏】与【蹈节】同时触发，请选择先发动哪个。',
+        choices: names.map((n) => ({ label: '先发动【' + n + '】', value: n }))
+      });
+      if (first === names[1]) order = [names[1], names[0]];
+    }
+    for (const name of order) {
+      if (name === '点盏' && canDianzhan(player, info)) {
+        await dianzhan(game, player, card, info);
+      } else if (name === '蹈节' && canDaojie(player, card, info && info.asType)) {
+        await daojie(game, player, card, info && info.asType);
+      }
+      if (!player || player.dead || game.over) return;
+    }
   }
 
   /* ── 技能对象 ─────────────────────────────────────────────── */
@@ -363,6 +452,8 @@
         announce: false,      // 选完第一项再播技能大字
         usable(player, scene, game) {
           if (!player || player.dead || !game) return false;
+          // ★ 三项都付不出代价（判定区已废除 + 没有闪 + 没有杀）→ 按钮置灰
+          if (!canPickAny(player)) return false;
           // AI 不主动发动：会自我残血 / 废掉判定区，收益交给真人判断
           if (!SGS.isDecider(player)) return false;
           return true;
@@ -373,9 +464,13 @@
       }
     ],
 
-    /** 使用一张牌后的通用通知（点盏；不限阶段） */
-    async onUseCardAny(player, game, card, info) {
-      return await dianzhan(game, player, card, info);
+    /**
+     * 「使用一张牌**结算完毕**后」（不限阶段）：点盏 + 蹈节。
+     * 时机 = 牌的效果已经全部走完（【杀】过完闪 / 伤害，锦囊过多轮结算，
+     * 装备已落到装备区）；被【无懈可击】抵消同样算「使用了这张牌」。
+     */
+    async onUseCardSettled(player, game, card, info) {
+      return await settleUse(game, player, card, info);
     },
 
     /** 进入濒死时（Game.brink 开头，早于询问救援） */
@@ -384,9 +479,12 @@
       return await haiyin(game, player);
     },
 
-    /** 一张锦囊结算完毕（牌已进弃牌堆）：蹈节 */
-    async onTrickResolved(player, game, card, targets, asType) {
-      return await daojie(game, player, card, asType);
+    /**
+     * ★【蹈节】永久失去的锁定技：UI 的技能按钮直接隐藏
+     *   （ui.isSkillLost 会问这个钩子；不再以灰色占位出现）。
+     */
+    lost(player, name) {
+      return !!(player && (player.lostSkills || []).indexOf(name) >= 0);
     }
   };
 

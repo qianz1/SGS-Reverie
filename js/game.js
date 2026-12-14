@@ -1076,14 +1076,6 @@
       const suit = opts.suit || card.suit || '';
       const rank = card.rank || '';
       const asType = opts.asType || card.type;
-      // ★「使用一张牌」的**通用**通知（不限阶段）：【点盏】按花色记账、
-      //   需要「此牌唯一目标」；【蹈节】另走 onTrickResolved（结算后拿牌）。
-      if (typeof p.hook === 'function') {
-        try {
-          await p.hook('onUseCardAny', this, card,
-            { suit: suit, asType: asType, targets: opts.targets || [] });
-        } catch (e) { /* 技能异常不影响用牌 */ }
-      }
       if (this.phase !== 'play' || this.actor !== p) return;
       if (!Array.isArray(p.playLog)) p.playLog = [];
       const previous = p.playLog.length ? p.playLog[p.playLog.length - 1] : null;
@@ -1101,6 +1093,43 @@
     /** ★【火计】改写的火攻规则已移到 tricks.resolveHuogong()，
      *   旧的「观看牌堆顶 / 控顶排序 / 代替弃置」设计取消，两个钩子一并移除。
      */
+
+    /**
+     * ★「使用一张牌**完整结算完毕**后」的唯一通知点。
+     *   与 noteUsedCard 的分工：noteUsedCard 在**使用那一刻**记账
+     *   （渐营 / 藏拙 / 克己的出牌记录），这里在**效果走完之后**触发
+     *   「使用后」类技能（【点盏】/【蹈节】）。
+     *
+     *   各使用入口负责在结算末尾调用：
+     *     · Game.useSha / useTao / useJiu / useEquip
+     *     · Tricks.use（延时锦囊 = 置入判定区即算使用完毕）
+     *     · 无懈可击（作为一次独立的「使用锦囊」）
+     *
+     *   info.targets：「此牌的目标角色」。装备牌 / 桃 / 酒的目标是使用者
+     *   自己（【点盏】据此决定「唯一目标」）；无懈可击的目标是「牌」，
+     *   不指向角色，传空数组。
+     * @param {object} player 使用者
+     * @param {object} card   实体牌（结算用真牌）
+     * @param {object} opts   { suit, asType, targets }
+     */
+    async settleUsedCard(player, card, opts) {
+      if (!player || !card || this.aborted || this.over) return;
+      if (typeof player.hook !== 'function') return;
+      opts = opts || {};
+      const info = {
+        suit: opts.suit || card.suit || '',
+        asType: opts.asType || card.type || '',
+        targets: (opts.targets || []).filter(Boolean)
+      };
+      try {
+        await player.hook('onUseCardSettled', this, card, info);
+      } catch (e) {
+        // 技能异常绝不影响牌的正常结算（与其它「使用后」钩子同口径）
+        if (typeof console !== 'undefined' && console.warn) {
+          try { console.warn('[used] 使用后钩子异常', e); } catch (e2) { /* 忽略 */ }
+        }
+      }
+    }
 
     /**
      * ★ 回合外「使用或打出一张手牌」的统一通知点（【涯角】）。
@@ -1922,6 +1951,10 @@
       await this.discardConsumed(p, card);
       await this.noteUsedCard(p, card, common);
       if (SGS.log) SGS.log(p.name + ' 当【闪】使用（出牌阶段无额外效果）。', 'sys');
+      // ★「使用后」：视为使用【闪】也已结算完毕（目标是自己）
+      await this.settleUsedCard(p, card, {
+        suit: common.suit, asType: 'shan', targets: [p]
+      });
       this.ui.render(this);
       return true;
     }
@@ -1952,6 +1985,12 @@
       }
       this.ui.render(this);
       await SGS.sleep(220);
+      // ★「使用后」：酒结算完毕（伤害 +1 已经挂上），不是虚拟酒才通知
+      if (!opts.virtual) {
+        await this.settleUsedCard(p, real, {
+          suit: opts.suit, asType: opts.asType || 'jiu', targets: [p]
+        });
+      }
       return true;
     }
 
@@ -2103,6 +2142,12 @@
       //   拥有者回复 1 点体力。其它失去路径（过河拆桥 / 顺手牵羊）在
       //   tricks.js 里同样调用本方法，保证所有入口一致。
       if (old) await this.onEquipmentLost(p, old);
+      // ★「使用后」：装备已经落到装备区、旧装备已经替换完毕。
+      //   ★ 目标 = 使用者自己（装备牌不指定其他角色）；这张牌此刻已离开
+      //     手牌区，【点盏】重铸手牌时不会再把它重铸掉。
+      await this.settleUsedCard(p, card, {
+        asType: card.type, targets: [p]
+      });
       return true;
     }
 
@@ -2170,6 +2215,12 @@
       }
       this.ui.render(this);
       await SGS.sleep(220);
+      // ★「使用后」：桃结算完毕（体力已经回复；目标是自己）
+      if (!opts.virtual) {
+        await this.settleUsedCard(p, real, {
+          suit: opts.suit, asType: opts.asType || 'tao', targets: [p]
+        });
+      }
     }
 
     /**
@@ -2277,6 +2328,10 @@
         }
         this.ui.render(this);
         await SGS.sleep(220);
+        // ★「使用后」：两张同花色牌当【桃】的结算已经完成
+        await this.settleUsedCard(p, pair.real[0], {
+          suit: pair.suit, asType: 'tao', targets: [p]
+        });
         return true;
       }
 
@@ -2389,6 +2444,10 @@
       }
       this.ui.render(this);
       await SGS.sleep(220);
+      // ★「使用后」：两张同花色当【桃】自救同样结算完毕
+      await this.settleUsedCard(target, pair.real[0], {
+        suit: pair.suit, asType: 'tao', targets: [target]
+      });
       return true;
     }
 
@@ -3230,6 +3289,14 @@
         }
         this.ui.render(this);
         await SGS.sleep(260);
+        // ★「使用后」：这张【杀】完整结算完毕（被防具挡下同样算使用过）
+        if (!opts.consumed) {
+          await this.settleUsedCard(attacker, real, {
+            suit: opts.suit,
+            asType: opts.asType || (SGS.Cards.isSha(card.type) ? card.type : 'sha'),
+            targets: [target]
+          });
+        }
         return true;
       }
 
@@ -3434,6 +3501,17 @@
         if (this.over) break;
         await this.useSha(attacker, card, viaSkill, extra,
           { consumed: true, noShaCount: true });
+      }
+
+      // ★「使用后」：这张【杀】**完整结算完毕**（含所有目标 / 追加结算）。
+      //   方天画戟的追加目标（consumed:true）只是同一张牌的分支，不重复通知；
+      //   targets 传全部目标，【点盏】据此判断「唯一目标」。
+      if (!opts.consumed) {
+        await this.settleUsedCard(attacker, real, {
+          suit: opts.suit,
+          asType: opts.asType || (SGS.Cards.isSha(card.type) ? card.type : 'sha'),
+          targets: [target].concat(extraTargets)
+        });
       }
 
       // 展示区保留到回合结束，由 runTurn 统一清空
@@ -3716,6 +3794,12 @@
             await this.noteUsedCard(used.player, usedCard, {
               suit: usedCard.suit || '',
               asType: 'wuxiekeji'
+            });
+            // ★「使用后」：无懈可击本身是一次独立的「使用锦囊牌」——
+            //   被它抵消 / 反抵消的结果已经确定，结算完成。目标是一张
+            //   「牌」而不是角色，targets 传空（【点盏】只重铸同花色手牌）。
+            await this.settleUsedCard(used.player, usedCard, {
+              suit: usedCard.suit || '', asType: 'wuxiekeji', targets: []
             });
           }
         }
@@ -4307,8 +4391,11 @@
         }
         this.ui.render(this);
         await SGS.sleep(300);
+        // ★「使用后」：濒死自救的【桃】/【酒】同样结算完毕（目标是自己）
+        await this.settleUsedCard(target, card, {
+          asType: asName ? 'tao' : card.type, targets: [target]
+        });
       }
-
       // ★ 自救失败 → 向其他角色求【桃】（顺序同桃园结义：当前回合角色起
       //   逆时针）。2v2 里队友会救；1v1 只有一个对手，没有求桃的必要，
       //   因此不做弹窗打扰（原本的自救流程完全不变）。
@@ -4438,6 +4525,10 @@
           }
           this.ui.render(this);
           await SGS.sleep(320);
+          // ★「使用后」：对别人使用的【桃】也结算完毕（目标是濒死者）
+          await this.settleUsedCard(p, used.card, {
+            asType: 'tao', targets: [target]
+          });
           acted = true;
         }
         if (!acted) break;

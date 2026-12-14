@@ -922,13 +922,18 @@
       await game.handBelowXSettled();
     }
 
-    // ★「本回合使用的下一张普通锦囊牌多结算一次」（【和衷】）：
-    //   判定与记账全在角色钩子里（点数比较 / 每回合一次），这里只拿返回值。
+    // ★「本回合使用的下一张普通锦囊牌多结算几次」（【和衷】）：
+    //   判定与记账全在角色钩子里（两个方向各一次 / 点数比较），这里只拿
+    //   返回值 —— **额外轮数**：0 / 1 / 2（两个方向同时满足 → 合计 3 次）。
     //   延时锦囊进判定区，不进这里的二次结算。
-    const extraRound = (!SGS.Cards.isDelayed(card.type) &&
+    const rawExtra = (!SGS.Cards.isDelayed(card.type) &&
       SGS.Cards.isTrick(card.type) && typeof user.hook === 'function')
-      ? !!user.hook('extraTrickResolve', game, card)
-      : false;
+      ? user.hook('extraTrickResolve', game, card)
+      : 0;
+    // 兼容旧技能返回 true / false；数字只接受 0~2
+    const extraRounds = typeof rawExtra === 'number'
+      ? Math.max(0, Math.min(2, rawExtra))
+      : (rawExtra ? 1 : 0);
 
     // ★【无懈可击】在目标锦囊的使用动画（飞入展示区 + 黄线）全部结束后、
     //   效果真正生效之前才询问：展示区里先有目标锦囊，之后才飞入无懈。
@@ -936,13 +941,13 @@
       singleBlocked = await game.askWuXie(wxCtx, target, user);
     }
 
-    // 结算轮数：默认 1 轮，【和衷】把它变成 2 轮（其余结算完全同款）
+    // 结算轮数：默认 1 轮，【和衷】把它变成 2 轮 / 3 轮（其余结算完全同款）
     // ★ 单体锦囊：目标在上一轮阵亡后，下一轮不再对他结算
     //   （阵亡角色不再结算任何效果 —— 决斗 / 火攻 / 出其不意 / 借刀 / 拆顺）。
     //   群体锦囊不走这里，各 resolver 内部逐个目标自行检查。
     const SINGLE_TARGET_TRICKS = ['juedou', 'huogong', 'chubuyi',
       'jiedaosharen', 'guohe', 'shunshou'];
-    const rounds = extraRound ? 2 : 1;
+    const rounds = 1 + extraRounds;
     for (let round = 0; round < rounds; round++) {
       if (halted(game)) return false;
       // ★ 阵亡角色不再结算任何效果：第二轮（【和衷】多结算）开始时 ——
@@ -1104,13 +1109,16 @@
     if (typeof game.settleHandBelowX === 'function') {
       await game.settleHandBelowX();
     }
-    // ★「一张锦囊结算完毕」通知（牌此时已在弃牌堆）：【蹈节】（荀采）
-    //   在这里「令一名同族角色获得此牌」。
-    if (typeof user.hook === 'function') {
-      try {
-        await user.hook('onTrickResolved', game, real, chosen || [],
-          opts.asType || card.type);
-      } catch (e) { /* 技能异常不影响结算 */ }
+    // ★「使用后」通知（结算完毕）：【点盏】按花色 / 唯一目标触发；
+    //   【蹈节】在这里令同族角色获得此牌（非延时锦囊牌此刻已在弃牌堆）。
+    //   ★ 被【无懈可击】抵消也算「使用了这张牌」，照常通知。
+    if (typeof game.settleUsedCard === 'function') {
+      await game.settleUsedCard(user, real, {
+        asType: opts.asType || card.type,
+        suit: opts.suit || undefined,
+        targets: (chosen && chosen.length) ? chosen
+          : (mode === 'self' ? [user] : [])
+      });
     }
     // 展示区保留到回合结束，由 Game.runTurn 统一清空
     return true;

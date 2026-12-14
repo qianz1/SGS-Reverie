@@ -324,24 +324,89 @@ body input, body textarea, body [contenteditable="true"] {
   border-color: #cf8175;
   box-shadow: 0 0 0 2px rgba(190,104,92,.40), 0 0 18px rgba(190,104,92,.32), 0 6px 18px rgba(0,0,0,.5);
 }
-/* ★ 铁索连环：横向锁链。不旋转角色框，只在框中央画一条金属链表示连环状态。 */
+/* ★ 铁索连环：横向锁链。不旋转角色框，只在框中央画一条金属链表示连环状态。
+   ★ 锁链改为「圆环相扣」的图案 + 入场动画 + 缓慢流光；锁链出现 / 消失不再突兀。 */
 .chain-mark {
   position: absolute;
-  left: 6%; right: 6%;
+  left: 5%; right: 5%;
   top: 52%;
-  height: 14px;
+  height: 20px;
   transform: translateY(-50%);
   z-index: 8;
   pointer-events: none;
-  border-top: 2px solid rgba(232,210,160,.95);
-  border-bottom: 2px solid rgba(232,210,160,.95);
-  background: repeating-linear-gradient(90deg,
-    transparent 0 5px,
-    rgba(232,210,160,.85) 5px 8px,
-    transparent 8px 13px);
-  box-shadow: 0 0 8px rgba(0,0,0,.85), 0 0 7px rgba(240,205,120,.4);
+  border: 0;
+  border-radius: 10px;
+  background-color: rgba(14,9,5,.55);
+  background-image:
+    /* 两排交错的金属圆环：一排对齐 0、一排错开 7px，看起来就是互扣的链环 */
+    radial-gradient(circle at 7px 50%,
+      transparent 0 4.1px,
+      rgba(250,234,192,.98) 4.5px 5.7px,
+      rgba(120,88,42,.75) 5.9px 6.6px,
+      transparent 6.9px),
+    radial-gradient(circle at 14px 50%,
+      transparent 0 4.1px,
+      rgba(205,168,104,.95) 4.5px 5.5px,
+      rgba(90,64,30,.7) 5.7px 6.4px,
+      transparent 6.7px),
+    linear-gradient(180deg, rgba(255,240,205,.12), rgba(0,0,0,.38));
+  background-size: 14px 20px, 14px 20px, 100% 100%;
+  background-position: 0 0, 7px 0, 0 0;
+  box-shadow:
+    0 0 10px rgba(0,0,0,.85),
+    0 0 13px rgba(236,206,130,.32),
+    inset 0 0 10px rgba(0,0,0,.55);
+  animation:
+    chain-appear .5s cubic-bezier(.16,1.3,.4,1) both,
+    chain-shimmer 3.4s ease-in-out .5s infinite;
+}
+/* 一道掠过的冷光，让链环有金属质感（不改变布局） */
+.chain-mark::after {
+  content: '';
+  position: absolute; inset: 0;
+  border-radius: inherit;
+  background: linear-gradient(100deg,
+    transparent 24%, rgba(255,250,224,.5) 46%, transparent 68%);
+  background-size: 220% 100%;
+  mix-blend-mode: screen;
+  animation: chain-sweep 3.8s ease-in-out infinite;
 }
 .chain-mark.hidden { display: none; }
+@keyframes chain-appear {
+  0% {
+    opacity: 0;
+    transform: translateY(-50%) scaleX(.18) scaleY(.35);
+    filter: blur(2px);
+  }
+  60% {
+    opacity: 1;
+    transform: translateY(-50%) scaleX(1.05) scaleY(1.08);
+    filter: blur(0);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(-50%) scaleX(1) scaleY(1);
+  }
+}
+@keyframes chain-sweep {
+  0%, 12% { background-position: -140% 0; opacity: 0; }
+  22% { opacity: .9; }
+  60%, 100% { background-position: 240% 0; opacity: 0; }
+}
+@keyframes chain-shimmer {
+  0%, 100% {
+    box-shadow:
+      0 0 10px rgba(0,0,0,.85),
+      0 0 13px rgba(236,206,130,.30),
+      inset 0 0 10px rgba(0,0,0,.55);
+  }
+  50% {
+    box-shadow:
+      0 0 10px rgba(0,0,0,.85),
+      0 0 19px rgba(246,222,156,.55),
+      inset 0 0 12px rgba(0,0,0,.5);
+  }
+}
 /* ★ 其他角色的判定区：延时锦囊图标贴在角色框下侧边框上（不遮挡角色名）。
    图标尺寸 = 基础尺寸的 2.5 倍。 */
 .hero-judge {
@@ -1224,6 +1289,40 @@ body input, body textarea, body [contenteditable="true"] {
   color: #f0d79b;
 }
 .judge-area .judge-mark.fallback { font-size: clamp(27px, 4.2vh, 39px); }
+/* ★【烈誓】判定区被废除：与兵 / 乐 / 闪电同一位置的「禁」字封印。
+   深色玉牌 + 朱砂字 + 一道斜封条，明确「这里再也不会收到延时锦囊」。 */
+.judge-mark.judge-banned {
+  position: relative;
+  display: inline-flex;
+  align-items: center; justify-content: center;
+  border: 1px solid rgba(206,120,96,.55);
+  border-radius: 50%;
+  background:
+    radial-gradient(circle at 50% 34%, rgba(96,52,42,.92), rgba(28,17,14,.96) 68%);
+  box-shadow:
+    inset 0 0 10px rgba(0,0,0,.85),
+    0 0 9px rgba(188,84,60,.32);
+}
+.judge-mark.judge-banned .jb-seal {
+  color: #e69a80;
+  font-weight: 800;
+  line-height: 1;
+  text-shadow: 0 0 7px rgba(230,120,90,.55), 0 1px 0 rgba(0,0,0,.6);
+}
+.judge-mark.judge-banned::after {
+  content: '';
+  position: absolute;
+  left: 12%; right: 12%; top: 50%;
+  height: 2px;
+  border-radius: 1px;
+  background: linear-gradient(90deg,
+    transparent, rgba(214,110,84,.9) 18%, rgba(255,190,160,.95) 50%,
+    rgba(214,110,84,.9) 82%, transparent);
+  transform: rotate(-26deg);
+  box-shadow: 0 0 5px rgba(200,90,70,.6);
+}
+.judge-area .judge-mark.judge-banned { font-size: clamp(24px, 3.8vh, 34px); }
+.hero-judge .judge-mark.judge-banned { font-size: clamp(19px, 3vh, 27px); }
 .hand {
   display: flex; align-items: flex-end; justify-content: center;
   gap: var(--hand-gap);

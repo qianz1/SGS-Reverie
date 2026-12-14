@@ -16,10 +16,13 @@
  *     · ★ AI（`aiAfterCards`）：**牌用到无可用时**才发动一次，发动后再打一轮牌，
  *       到无可用时再发动第二次 —— 两个分支因此分成两次、隔着用牌结算
  *       （而不是开局一次性点掉）。见 ai.playPhase 第 11 步。
- *   和衷（每回合各限一次：点数「大于」「小于」两个方向各一次，手牌数变为 1 后触发）
- *     · 展示这张手牌（展示不离手，keepInHand）→ 摸一张牌 → 本回合下次使用的
- *       **点数大于**这张牌点数的锦囊牌多结算一次，**点数小于**它的锦囊牌也
- *       多结算一次 —— 两个方向各自一次机会，互不占用。
+ *   和衷（每回合「大于」「小于」各限一次，手牌数变为 1 后触发）
+ *     · 展示这张手牌（展示不离手，keepInHand）→ 摸一张牌 → **选择一项**：
+ *       本回合下次使用的**点数大于**这张牌点数的锦囊牌多结算一次，或
+ *       **点数小于**它的锦囊牌多结算一次。
+ *     · 两个方向各自记住自己的参照点数（X / Y 可以不同）；各限一次。
+ *     · 一张锦囊如果同时满足「大于 X」和「小于 Y」→ 一次消耗两条，
+ *       合计结算 3 次（Tricks.use 读 extraTrickResolve 的额外轮数 0~2）。
  *     · 点数相同 = 两个方向都不满足，且不消耗任何一次机会（留给之后的锦囊）。
  *     · ★ 询问时机在**这张牌结算之前**：手牌离手（用牌 / 弃牌 / 交给别人…）
  *       降到 1 张后立刻问，问完和衷才开始结算这张锦囊 —— 也就是说手里
@@ -31,8 +34,8 @@
  *       【伤逝】共用同一条「延后结算」队列（见 Game.queueHandBelowX），
  *       避免摸牌动画插进调用方还没走完的流程里。
  *     · 「多结算一次」的判定与记账在 extraTrickResolve 钩子里完成，
- *       Tricks.use() 只负责按返回值多跑一轮效果结算（第二轮的无懈
- *       重新开一份上下文，第一轮被抵消的目标不会在第二轮白拿一次）。
+ *       Tricks.use() 只负责按返回值多跑若干轮效果结算（每轮的无懈
+ *       重新开一份上下文，前一轮被抵消的目标不会在下一轮白拿一次）。
  *
  * 立绘 assets/characters/SHU-FeiYi.webp（素材已存在）。
  */
@@ -131,8 +134,8 @@
     titles: '晏如 · 和衷',
     desc: '晏如：出牌阶段各限一次，若你的手牌数为：奇数，你可以摸三张牌并弃置至少半数手牌；' +
           '偶数，你可以弃置至少半数手牌并摸三张牌。｜' +
-          '和衷：每回合各限一次，当你的手牌数变为1后，你可以展示之并摸一张牌，' +
-          '然后令你本回合下次使用点数大于/小于此牌点数的锦囊牌各多结算一次。',
+          '和衷：每回合各限一次，当你的手牌数变为1后，' +
+          '你可以展示之并摸一张牌，然后令你本回合下次使用点数大于/小于此牌点数的锦囊牌各多结算一次。',
     active: true,
 
     /* ── 晏如：出牌阶段各限一次 ─────────────────────────────── */
@@ -222,11 +225,20 @@
      * 触发点：Game 的手牌离手队列（与【伤逝】同一条延后结算链）在
      * 「手牌数恰好为 1」时调用。参数顺序：经 player.hook() 分发，
      * 第一个参数恒为玩家本人。
+     *
+     * ★ 新版机制（用户口径）：每回合「大于」「小于」两个方向**各限一次**。
+     *   每次发动：展示这张手牌（展示不离手）+ 摸一张牌，然后**选择一项**：
+     *   「本回合下次使用点数大于此牌点数的锦囊牌多结算一次」或
+     *   「点数小于此牌点数的锦囊牌多结算一次」。
+     *   两次展示各自记住自己的参照点数（X / Y），一张锦囊如果同时满足
+     *   两条 → 一次消耗两条，合计结算 3 次（见 extraTrickResolve）。
      */
     async onHandOne(player, game) {
       if (!player || player.dead || !game || game.over) return;
-      if (player.hezhongUsed) return;
       if (handCount(player) !== 1) return;      // 队列是延后结算的，需要复核
+      const highAvail = !player.hezhongHighUsed;
+      const lowAvail = !player.hezhongLowUsed;
+      if (!highAvail && !lowAvail) return;      // 两个方向都已选过
       // 「你可以」：先问真人是否发动。AI / 无界面一律按发动处理。
       // ★ 界面上正开着别的询问（例如别的技能面板 / 选牌）时**不能抢 pending**：
       //   抢了会把对方的 Promise 永远悬着，延后队列就此卡住，之后所有
@@ -241,20 +253,57 @@
         }
         if (handCount(player) !== 1) return;    // 等面板的这段时间手牌又变了
         if (game.ui && game.ui.pending) return; // 一直忙着：这一次不发动（绝不静默代替玩家决定）
-        const yes = await game.askOptional(player, {
-          name: '和衷', context: 'hezhong',
-          desc: '【和衷】：你的手牌数为 1，是否展示此牌并摸一张牌？' +
-            '然后令你本回合下次使用点数大于/小于此牌点数的锦囊牌各多结算一次。',
-          yes: '发动', no: '不发动'
-        });
-        if (!yes) {
-          if (SGS.log) SGS.log(player.name + ' 放弃发动【和衷】。', 'sys');
-          return;
-        }
       }
       const card = (player.hand || [])[0];
       if (!card) return;
-      player.hezhongUsed = true;
+      const point = SGS.Cards.pointOf(card);
+      if (!point) return;                       // 虚拟牌 / 无点数：不发动
+
+      // 选择方向：两个方向都还没选 → 二选一（可取消）；只剩一个 → 是否发动
+      let dir = null;
+      if (highAvail && lowAvail) {
+        if (SGS.isDecider(player)) {
+          dir = await game.askChoice(player, {
+            name: '和衷', context: 'hezhong',
+            desc: '【和衷】：请选择这一项（展示此牌并摸一张）：' +
+              '本回合下次使用点数大于 / 小于此牌点数的锦囊牌多结算一次。' +
+              '「大于」「小于」每回合各限一次。',
+            choices: [
+              { label: '本回合点数大于此牌的锦囊多结算一次', value: 'high' },
+              { label: '本回合点数小于此牌的锦囊多结算一次', value: 'low' }
+            ],
+            cancelLabel: '不发动',
+            // ★ 本面板由「手牌数延后队列」内部弹出：waitChoice 不能再走
+            //   settleBeforeAsk 等这条队列（等自己 = 死锁 2.4s → 面板延迟
+            //   弹出且被外层面板覆盖）。与【伤逝】waitOptional 不调
+            //   settleBeforeAsk 是同一条纪律。
+            noSettle: true
+          });
+        } else {
+          dir = 'high';
+        }
+      } else {
+        dir = highAvail ? 'high' : 'low';
+        if (SGS.isDecider(player)) {
+          const yes = await game.askOptional(player, {
+            name: '和衷', context: 'hezhong',
+            desc: '【和衷】：你的手牌数为 1，是否展示此牌并摸一张牌？' +
+              '（本回合只能选「点数' + (dir === 'high' ? '大于' : '小于') +
+              '此牌点数」这一项了。）',
+            yes: '发动', no: '不发动'
+          });
+          if (!yes) {
+            if (SGS.log) SGS.log(player.name + ' 放弃发动【和衷】。', 'sys');
+            return;
+          }
+        }
+      }
+      if (dir !== 'high' && dir !== 'low') {
+        if (SGS.log) SGS.log(player.name + ' 放弃发动【和衷】。', 'sys');
+        return;
+      }
+      if (dir === 'high') player.hezhongHighUsed = true;
+      else player.hezhongLowUsed = true;
       if (typeof game.announceSkill === 'function') {
         game.announceSkill(player, '和衷');
       }
@@ -265,49 +314,60 @@
       await game.presentCard(card, player, {
         dest: 'showcase', note: '和衷展示', keepInHand: true
       });
-      // ★ 加成的参照点数 = 展示牌的**点数**（A=1 … K=13），不是牌名
-      player.hezhongRank = SGS.Cards.pointOf(card);
-      // ★「点数大于 / 小于此牌点数的锦囊牌各多结算一次」= 两个方向各自一次机会
-      player.hezhongHigh = true;     // 下一张点数更大的锦囊
-      player.hezhongLow = true;      // 下一张点数更小的锦囊
+      // ★ 加成的参照点数 = 展示牌的**点数**（A=1 … K=13），不是牌名；
+      //   两个方向各自记住自己的参照点数（X / Y 可以不同）。
+      if (dir === 'high') player.hezhongHighRank = point;
+      else player.hezhongLowRank = point;
       if (SGS.log) {
         SGS.log(player.name + ' 发动【和衷】，展示手牌【' + card.name +
-          '】（点数 ' + card.rank + '），摸一张牌。本回合下次使用的点数大于 / ' +
-          (player.hezhongRank || 0) + ' 或小于 ' + (player.hezhongRank || 0) +
-          ' 的锦囊牌各多结算一次。', 'sys');
+          '】（点数 ' + card.rank + '），摸一张牌。本回合下次使用点数' +
+          (dir === 'high' ? '大于' : '小于') + ' ' + point +
+          ' 的锦囊牌多结算一次。', 'sys');
       }
       await game.drawCards(player, 1);
       if (game.ui && typeof game.ui.render === 'function') game.ui.render(game);
     },
 
     /**
-     * 「下一张点数大于 / 小于此牌点数的普通锦囊牌多结算一次」：
-     * 由 Tricks.use() 在真正结算之前询问，返回 true = 这张牌多跑一轮。
-     * ★ 点数相同不满足条件，也**不消耗**这次机会（留给后面那张锦囊）。
+     * 「本回合的下一张点数大于 X / 小于 Y 的普通锦囊牌多结算几次」：
+     * 由 Tricks.use() 在真正结算之前询问，返回**额外轮数**。
+     * ★ 两个方向各自一次机会；一张锦囊如果同时满足两条，就一次性消耗
+     *   两条（返回 2 → 这张牌合计结算 3 次）。点数相同不满足任何一条，
+     *   也**不消耗**机会。
      */
     extraTrickResolve(player, game, card) {
-      if (!player || !card) return false;
-      if (!player.hezhongHigh && !player.hezhongLow) return false;
+      if (!player || !card) return 0;
+      if (!player.hezhongHighRank && !player.hezhongLowRank) return 0;
       // 只认「锦囊牌」，且不含延时锦囊：乐 / 兵 / 闪电在自己 / 对方判定阶段
       // 才结算，「再结算一次」在那儿没有意义（Tricks.use 也只跑非延时的那条路）。
       if (!SGS.Cards.isTrick(card.type) || SGS.Cards.isDelayed(card.type)) {
-        return false;
+        return 0;
       }
       const point = SGS.Cards.pointOf(card);
-      if (!point || !player.hezhongRank) return false;   // 虚拟牌没有点数 → 不满足
-      // ★ 点数相同 = 两个方向都不满足，而且**不消耗**任何一次机会
-      if (point === player.hezhongRank) return false;
-      const high = point > player.hezhongRank;
-      // 这个方向的机会已经用掉了 → 这张牌不多结算（另一个方向继续等）
-      if (high ? !player.hezhongHigh : !player.hezhongLow) return false;
-      if (high) player.hezhongHigh = false;
-      else player.hezhongLow = false;
-      if (SGS.log) {
-        SGS.log('【和衷】：【' + card.name + '】的点数 ' + card.rank +
-          (high ? ' 大于' : ' 小于') + ' 展示牌的点数 ' + player.hezhongRank +
-          '，多结算一次。', 'sys');
+      if (!point) return 0;                    // 虚拟牌没有点数 → 不满足
+      let extra = 0;
+      // ★ 点数相同不会命中任何一条（严格大于 / 小于）
+      if (player.hezhongHighRank && point > player.hezhongHighRank) {
+        player.hezhongHighRank = 0;
+        extra++;
+        if (SGS.log) {
+          SGS.log('【和衷】：【' + card.name + '】的点数 ' + card.rank +
+            ' 大于展示牌 X 的点数，多结算一次。', 'sys');
+        }
       }
-      return true;
+      if (player.hezhongLowRank && point < player.hezhongLowRank) {
+        player.hezhongLowRank = 0;
+        extra++;
+        if (SGS.log) {
+          SGS.log('【和衷】：【' + card.name + '】的点数 ' + card.rank +
+            ' 小于展示牌 Y 的点数，多结算一次。', 'sys');
+        }
+      }
+      if (extra > 1 && SGS.log) {
+        SGS.log('【和衷】：这张锦囊同时满足「大于 X」与「小于 Y」两条，' +
+          '一次消耗两条，合计结算 ' + (1 + extra) + ' 次。', 'sys');
+      }
+      return extra;
     },
 
     shaLimit(player, defaultLimit) {

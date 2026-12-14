@@ -363,9 +363,9 @@
    *   makeSnapshot / applySnapshot 都走这张表，不要再各写一遍。
    */
   const TURN_STATE_FLAGS = [
-    // 费祎【晏如】两个分支各限一次 +【和衷】每回合各一次
+    // 费祎【晏如】两个分支各限一次 +【和衷】「大于」「小于」各一次
     'yanruOddUsed', 'yanruEvenUsed',
-    'hezhongUsed', 'hezhongHigh', 'hezhongLow',
+    'hezhongHighUsed', 'hezhongLowUsed',
     // 貂蝉【离间】/ 黄盖【苦肉】/ 孙尚香【结姻】：出牌阶段限一次
     'lijianUsed', 'kurouUsed', 'jieyinUsed',
     // ★ 大乔【国色】/ 吕蒙【攻心】：出牌阶段限一次
@@ -425,6 +425,9 @@
       // ★ 荀采【蹈节】永久失去的锁定技 / 【烈誓】废除判定区：客机角色信息同步
       lostSkills: (p.lostSkills || []).slice(),
       delayedBanned: !!p.delayedBanned,
+      // ★ 费祎【和衷】：两个方向各自的参照点数（客机技能按钮 / 文案要读）
+      hezhongHighRank: p.hezhongHighRank || 0,
+      hezhongLowRank: p.hezhongLowRank || 0,
       // ★ 斗地主身份技能（飞扬 / 跋扈 / 共苦）：客机的角色信息浮层也要显示
       modeSkills: (p.modeSkills || []).slice(),
       usedSkillActions: Object.assign({}, p.usedSkillActions || {}),
@@ -546,6 +549,9 @@
       // ★【蹈节】永久失去的锁定技 / 【烈誓】废除判定区
       p.lostSkills = (d.lostSkills || []).slice();
       p.delayedBanned = !!d.delayedBanned;
+      // ★【和衷】两个方向的待生效参照点数（0 = 该方向没有待生效加成）
+      p.hezhongHighRank = d.hezhongHighRank || 0;
+      p.hezhongLowRank = d.hezhongLowRank || 0;
       p.usedSkillActions = Object.assign({}, d.usedSkillActions || {});
       (d.skills || []).forEach((n) => {
         if (typeof p.acquireSkill === 'function') p.acquireSkill(n);
