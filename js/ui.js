@@ -2816,11 +2816,14 @@
      * 回退到单字标记（乐 / 兵 / 闪）。title 始终写完整牌名，方便辨认。
      */
     judgeMarkHTML(player) {
-      // ★【烈誓】废除判定区：与乐 / 兵 / 闪电同位置显示一个「禁」字印记
-      //   （纯 CSS 绘制，不依赖 marks 素材；判定区里的牌此时已清空）
+      // ★【烈誓】废除判定区：与乐 / 兵 / 闪电同位置显示图片图标
+      //   （assets/marks/FeiChuPanDingQu.webp，用户口径；判定区里的牌此时已清空）。
+      //   用与普通判定图标相同的 <img> 结构，尺寸随 .judge-mark / .judge-mark img
+      //   自动与兵粮寸断等一致；文件缺失时浏览器显示碎图（不再做 CSS 回退）。
       const banned = (player && player.delayedBanned)
-        ? '<span class="judge-mark judge-banned" title="判定区已废除：' +
-          '不能成为延时锦囊牌的目标"><span class="jb-seal">禁</span></span>'
+        ? '<span class="judge-mark" title="判定区已废除：' +
+          '不能成为延时锦囊牌的目标">' +
+          '<img src="assets/marks/FeiChuPanDingQu.webp" alt="判定区已废除"></span>'
         : '';
       return banned + ((player && player.delayed) || []).map((c) => {
         // ★ 转化牌（【国色】♦ 当【乐不思蜀】）：判定区图标按**当作的牌**画，
