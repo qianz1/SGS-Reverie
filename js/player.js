@@ -316,6 +316,31 @@
       return false;
     },
     /**
+     * ★「回合结束后」（【博图】）：返回 true = 立即再执行一个额外回合
+     *   （不推进座次，仍在同一轮内）。调用点：Game.runTurn() 的回合收尾
+     *   （onTurnEnded 与展示区清空之后、advanceTurn 之前）。
+     *   ★ 次数 / 条件 / 询问全由技能自己处理。
+     */
+    async botuExtraTurn(player, game) {
+      return false;
+    },
+    /**
+     * ★「使用一张牌后」的通用通知（**不限阶段**，含出牌阶段 / 响应 / 回合外）：
+     *   (player, game, card, { suit, asType, targets })。【点盏】（荀采）用它
+     *   判断「每轮首次使用一种花色的牌」与「此牌唯一目标」。
+     *   注意：只覆盖「使用」，打出 / 弃置 / 重铸不通知。
+     */
+    async onUseCardAny(player, game, card, info) {
+      return undefined;
+    },
+    /**
+     * ★「一张锦囊结算完毕」通知：(player, game, card, targets, asType)。
+     *   牌此时已进弃牌堆。【蹈节】（荀采）在这里「令同族角色获得此牌」。
+     */
+    async onTrickResolved(player, game, card, targets, asType) {
+      return undefined;
+    },
+    /**
      * ★「当你成为【杀】的目标时」（【流离】）：返回一名**新的目标角色**
      *   表示把这张【杀】转移过去；返回 null / 自己 = 不转移。
      *   调用点：Game.useSha() 在目标确定、牌已离手之后，防具判定与询问
@@ -438,6 +463,14 @@
       this.lijianUsed = false;       // 【离间】出牌阶段限一次
       this.jieyinUsed = false;       // 【结姻】出牌阶段限一次
       this.kurouUsed = false;        // 【苦肉】本回合是否已发动
+      // ★【克己】（吕蒙）：本回合出牌阶段是否使用 / 打出过【杀】
+      this.kejiShaUsed = false;
+      // ★【勤学】觉醒是否已完成（整局一次）
+      this.qinxueAwakened = false;
+      // ★【攻心】（吕蒙☆勤学获得）：出牌阶段是否已发动
+      this.gongxinUsed = false;
+      // ★【博图】（吕蒙）：本轮已发动次数（每轮限 X 次，回合结束后判定）
+      this.botuUsed = 0;
       // ★【国色】（大乔）：出牌阶段限一次（两个选项共用一次机会）
       this.guoseUsed = false;
       // ★【锦织】（潘淑）：本轮发动次数 = 下次发动要弃的牌数（轮次开始清零）
@@ -456,6 +489,14 @@
       //   取消勾选 = 允许自己无懈自己的普通锦囊（如用无懈触发【涯角】等）。
       //   这是本地偏好，和顶栏「自动技能」勾选一样不进联机快照。
       this.skipSelfWuXie = true;
+      // ★【烈誓】（荀采）：判定区被废除（整局；不再能成为延时锦囊牌的目标）
+      this.delayedBanned = false;
+      // ★【蹈节】（荀采）：本局永久失去的技能名
+      this.lostSkills = [];
+      // ★【点盏】（荀采）：本轮各花色是否已触发过（每轮每种花色首次使用）
+      this.dianzhanSuits = {};
+      // ★【蹈节】（荀采）：本回合是否已触发（每回合首次非伤害锦囊）
+      this.daojieUsed = false;
       this._skillView = null;
     }
 
@@ -467,6 +508,8 @@
     /** 是否已拥有某技能（含基础技能与涅槃三选一获得的技能） */
     hasSkill(name) {
       if (!name) return false;
+      // ★【蹈节】永久失去的技能：本局不再「拥有」
+      if ((this.lostSkills || []).indexOf(name) >= 0) return false;
       if ((this.acquiredSkills || []).indexOf(name) >= 0) return true;
       // ★ 模式技能（斗地主身份技）也算「拥有」
       if ((this.modeSkills || []).indexOf(name) >= 0) return true;
@@ -487,6 +530,18 @@
       if (!this.acquiredSkills) this.acquiredSkills = [];
       this.acquiredSkills.push(name);
       this._skillView = mergeSkillView(this._skillView || base, base.fragments[name]);
+      return true;
+    }
+
+    /**
+     * 永久失去一个技能（【蹈节】：失去 1 点体力或一个锁定技）。
+     * 记在 lostSkills（整局），hasSkill 立即为 false；技能自己的钩子
+     * 需要自行检查 hasSkill，失去后不再触发。
+     */
+    loseSkill(name) {
+      if (!name || !this.hasSkill(name)) return false;
+      if (!Array.isArray(this.lostSkills)) this.lostSkills = [];
+      this.lostSkills.push(name);
       return true;
     }
 
@@ -657,6 +712,8 @@
      *     回合结束自然失效，resetTurn 里同样走这里。
      */
     resetTurnScoped() {
+      // ★【蹈节】（荀采）：「每回合首次使用非伤害锦囊」——所有人的每回合
+      this.daojieUsed = false;
       this.hezhongUsed = false;
       this.hezhongHigh = false;
       this.hezhongLow = false;
@@ -689,6 +746,8 @@
       this.zhaXiangExtraSha = 0;
       // ★【破竹】（杜预）：出其不意落空 → 本回合失效（回合开始时解除）
       this.pozhuDisabled = false;
+      // ★【克己】（吕蒙）：本回合出牌阶段是否使用 / 打出过【杀】
+      this.kejiShaUsed = false;
       // 【和衷】的 per-game-turn 状态统一走 resetTurnScoped（所有人每回合都清）
       if (typeof this.resetTurnScoped === 'function') this.resetTurnScoped();
     }
@@ -713,6 +772,8 @@
       // ★【晏如】（费祎）：两个分支的限次
       this.yanruOddUsed = false;
       this.yanruEvenUsed = false;
+      // ★【攻心】（吕蒙☆勤学获得）：出牌阶段限一次
+      this.gongxinUsed = false;
     }
 
     /**
@@ -721,7 +782,11 @@
      *   由 Game.advanceTurn() 在轮次递增后对**所有角色**各调一次。
      */
     resetRound() {
+      // ★【点盏】（荀采）：每轮每种花色的「首次使用」记账
+      this.dianzhanSuits = {};
       this.jinzhiCount = 0;
+      // ★【博图】（吕蒙）：本轮发动次数（每轮限 X 次，X=存活角色数且至多 3）
+      this.botuUsed = 0;
     }
   }
 

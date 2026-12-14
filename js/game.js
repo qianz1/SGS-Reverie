@@ -32,6 +32,15 @@
       this.ui = opts.uiRouter || ui;           // 决策入口（联机时被路由）
       this.mode = opts.mode || null;
       this.deck = new SGS.Deck();
+      // ★【博图】（吕蒙）：「本回合置入弃牌堆的牌包含四种花色」——统计**全场**。
+      //   Deck.discard 是唯一入堆口（使用 / 打出 / 弃置 / 重铸 / 判定 / 阵亡弃置…），
+      //   这里挂回调收集花色；每个回合开始时（runTurn 开头）清空重来。
+      this.turnDiscardSuits = new Set();
+      this.deck.onDiscard = (cards) => {
+        (cards || []).forEach((c) => {
+          if (c && c.suit) this.turnDiscardSuits.add(c.suit);
+        });
+      };
 
       const chars = SGS.Characters;
       const humanChar = chars[humanCharId] || chars.zhangfei;
@@ -327,6 +336,8 @@
         // ★【闪电】同一角色判定区只能有一张；自己已有闪电时不能使用
         if (type === 'shandian' &&
             (user.delayed || []).some((c) => SGS.Cards.effType(c) === 'shandian')) return [];
+        // ★【烈誓】（荀采）：判定区被废除 → 不能再成为延时锦囊牌的目标
+        if (SGS.Cards.isDelayed(type) && user.delayedBanned) return [];
         return [user];
       }
       if (t.mode === 'all') return this.players.filter((p) => !p.isDead());
@@ -349,6 +360,8 @@
         type === 'shandian');
       const ok = (p) =>
         !p.isDead() &&
+        // ★【烈誓】：判定区已废除的角色不能再成为延时锦囊牌的目标
+        !(SGS.Cards.isDelayed(type) && p.delayedBanned) &&
         (!delayedDup ||
           !(p.delayed || []).some((c) => SGS.Cards.effType(c) === type)) &&
         (!t.needCards || SGS.Zones.hasAny(p)) &&
@@ -793,6 +806,29 @@
     }
 
     /**
+     * ★【烈誓】（荀采）「废除判定区」：
+     *   · 判定区已有的牌**直接置入弃牌堆**（不是弃置，不触发【法箓】类）；
+     *   · 之后该角色**整局**不能再成为延时锦囊牌的目标
+     *     （Game.listTargets 从候选池源头排除，UI 面板也就点不到）。
+     */
+    async banDelayedZone(player) {
+      if (!player || player.dead) return false;
+      if (player.delayedBanned) return false;
+      const cards = (player.delayed || []).slice();
+      player.delayed = [];
+      cards.forEach((c) => this.deck.discard(c));
+      player.delayedBanned = true;
+      if (SGS.log) {
+        SGS.log(player.name + ' 废除判定区' +
+          (cards.length
+            ? '，' + cards.map((c) => '【' + c.name + '】').join('') + '置入弃牌堆'
+            : '') + '（本局不能再成为延时锦囊牌的目标）。', 'sys');
+      }
+      if (this.ui && typeof this.ui.render === 'function') this.ui.render(this);
+      return true;
+    }
+
+    /**
      * ★「这些牌因弃置进了弃牌堆」的统一收口（张琪瑛【法箓】）。
      *   弃牌阶段 / 过河拆桥 / 寒冰剑 / 麒麟弓 / 贯石斧 这些「直接 deck.discard」
      *   的路径由调用方显式调用；走 discardConsumed 的弃置传 { discard: true }。
@@ -1035,15 +1071,27 @@
      * 【渐营】在其中判断同花色/点数并摸牌（默认自动，顶栏可改为询问）。
      */
     async noteUsedCard(p, card, opts) {
-      if (!p || !card || this.phase !== 'play' || this.actor !== p) return;
+      if (!p || !card) return;
       opts = opts || {};
       const suit = opts.suit || card.suit || '';
       const rank = card.rank || '';
       const asType = opts.asType || card.type;
+      // ★「使用一张牌」的**通用**通知（不限阶段）：【点盏】按花色记账、
+      //   需要「此牌唯一目标」；【蹈节】另走 onTrickResolved（结算后拿牌）。
+      if (typeof p.hook === 'function') {
+        try {
+          await p.hook('onUseCardAny', this, card,
+            { suit: suit, asType: asType, targets: opts.targets || [] });
+        } catch (e) { /* 技能异常不影响用牌 */ }
+      }
+      if (this.phase !== 'play' || this.actor !== p) return;
       if (!Array.isArray(p.playLog)) p.playLog = [];
       const previous = p.playLog.length ? p.playLog[p.playLog.length - 1] : null;
       const current = { card: card, suit: suit, rank: rank, asType: asType };
       p.playLog.push(current);
+      // ★【克己】（吕蒙）：本回合出牌阶段**使用**过【杀】→ 不能再跳过弃牌阶段
+      //   （「打出」由 askRespond 记；这里只限自己的出牌阶段，与 playLog 同口径）。
+      if (SGS.Cards.isSha(asType)) p.kejiShaUsed = true;
       // 【藏拙】：锦囊牌（含延时锦囊）使用后，本回合锦囊牌不再免计手牌上限
       if (SGS.Cards.isTrick(asType)) p.trickUsedThisTurn = true;
       const hook = p.skill && p.skill.onPlayCard;
@@ -1176,6 +1224,9 @@
       // ★ 阵亡角色不再行动：直接轮到下一名存活角色（2v2 里队友继续打，死者观战）。
       if (!p || p.dead) { await this.advanceTurn(); return; }
       p.resetTurn();
+      // ★【博图】（吕蒙）：本回合「置入弃牌堆的牌」的花色统计，每回合重新开始
+      //   （含额外回合 —— 额外回合是一个新回合，统计同样从空开始）。
+      this.turnDiscardSuits = new Set();
       // ★【矢北】「每回合第一次回血，此后每次失去体力」：每个回合开始时，
       //   所有角色的受伤计数都清零（不只行动方），对手回合里挨打也要计数。
       // ★同理【和衷】的「每回合各限一次」也不限在自己回合：手牌在别人的
@@ -1229,6 +1280,15 @@
       //   替换弃置 / 被拆弃置的牌都能一直看到本角色回合结束。
       if (SGS.log) SGS.log(p.name + ' 回合结束，展示区清空。');
       if (this.ui && typeof this.ui.clearTableCard === 'function') this.ui.clearTableCard();
+
+      // ★【博图】（吕蒙）：回合结束后，若本回合置入弃牌堆的牌包含四种花色，
+      //   可以执行一个额外回合。★ 不推进座次：主循环会再跑一次 runTurn，
+      //   行动者仍是自己（同一轮内，round 不变）。
+      if (!this.over && !p.dead && !this.aborted) {
+        let extra = false;
+        try { extra = !!(await p.hook('botuExtraTurn', this)); } catch (e) { extra = false; }
+        if (extra) return;
+      }
 
       await this.advanceTurn();
     }
@@ -3041,7 +3101,9 @@
       if (!opts.consumed) {
         await this.noteUsedCard(attacker, real, {
           suit: opts.suit,
-          asType: opts.asType || (SGS.Cards.isSha(card.type) ? card.type : 'sha')
+          asType: opts.asType || (SGS.Cards.isSha(card.type) ? card.type : 'sha'),
+          // ★【点盏】（荀采）：需要知道「此牌唯一目标」
+          targets: target ? [target] : []
         });
         // ★【咆哮】是纯 shaLimit 钩子、没有「发动【X】」日志，日志兜底识别不到。
         //   张飞每次使用【杀】都算发动这个锁定技，这里显式播一次技能大字。
@@ -3786,6 +3848,12 @@
           ? (res.conversion.asType || res.conversion.to)
           : (res.viaSkill ? (need || 'shan')
              : (res.card.type || need || 'shan'));
+        // ★【克己】（吕蒙）：本回合出牌阶段**打出**过【杀】（南蛮 / 决斗 / 借刀）→
+        //   本回合不能跳过弃牌阶段。
+        if (this.phase === 'play' && this.actor === target &&
+            SGS.Cards.isSha(asType)) {
+          target.kejiShaUsed = true;
+        }
         SGS.Game.prototype.playCardVoice.call(this, target, res.card, asType);
       }
       return res;
@@ -4152,11 +4220,13 @@
 
     async brink(target) {
       if (SGS.log) SGS.log(target.name + ' 濒死！', 'dmg');
-      // ★ 先问其他角色（【仁心】等）：救起来就不必进入自救循环。
-      await this.askBrinkRescue(target);
+      // ★「进入濒死状态时」的锁定技（【还阴】：摸至四张）必须**先于**
+      //   询问救援结算 —— 摸到的牌可能就是那张【桃】。
       const passive = (target.skill && typeof target.skill.onBrinkState === 'function')
         ? target.skill.onBrinkState : null;
       if (passive) await passive(this, target, 'enter');
+      // ★ 再问其他角色（【仁心】等）：救起来就不必进入自救循环。
+      await this.askBrinkRescue(target);
 
       let guard = 0;
       while (target.hp <= 0 && guard++ < 16) {
@@ -4389,6 +4459,21 @@
      *   置灰不可选，AI 的 pickDiscards 也已按同一口径优先弃非免计牌。
      */
     async phaseDiscard(p) {
+      // ★【克己】（吕蒙）：本回合出牌阶段未使用 / 打出过【杀】→ 可以跳过弃牌阶段。
+      //   每次询问（用户口径：不自动）—— 真人弹「是否跳过」，AI 走默认同意。
+      if (p && !p.dead && typeof p.hasSkill === 'function' &&
+          p.hasSkill('克己') && !p.kejiShaUsed) {
+        const skip = await this.askOptional(p, {
+          name: '克己',
+          desc: '【克己】：本回合你未使用或打出过【杀】，是否跳过弃牌阶段？',
+          yes: '跳过弃牌阶段', no: '正常弃牌'
+        });
+        if (skip) {
+          if (SGS.log) SGS.log(p.name + ' 发动【克己】，跳过弃牌阶段。', 'sys');
+          this.ui.render(this);
+          return;
+        }
+      }
       const exempt = (c) => (typeof p.hook === 'function')
         ? !!p.hook('handLimitExempt', c) : false;
       const effective = () => p.hand.filter((c) => !exempt(c)).length;

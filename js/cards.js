@@ -847,11 +847,13 @@
       return out;
     }
 
-    /** 牌进入弃牌堆 */
+    /** 牌进入弃牌堆（★ 唯一入堆口：Game 挂 onDiscard 收集本回合花色） */
     discard(cards) {
-      (Array.isArray(cards) ? cards : [cards]).forEach((c) => {
-        if (c) this.discardPile.push(c);
-      });
+      const list = (Array.isArray(cards) ? cards : [cards]).filter(Boolean);
+      list.forEach((c) => this.discardPile.push(c));
+      if (list.length && typeof this.onDiscard === 'function') {
+        try { this.onDiscard(list); } catch (e) { /* 统计失败不影响结算 */ }
+      }
     }
 
     /**

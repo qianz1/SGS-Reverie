@@ -368,8 +368,8 @@
     'hezhongUsed', 'hezhongHigh', 'hezhongLow',
     // 貂蝉【离间】/ 黄盖【苦肉】/ 孙尚香【结姻】：出牌阶段限一次
     'lijianUsed', 'kurouUsed', 'jieyinUsed',
-    // ★ 大乔【国色】：出牌阶段限一次
-    'guoseUsed'
+    // ★ 大乔【国色】/ 吕蒙【攻心】：出牌阶段限一次
+    'guoseUsed', 'gongxinUsed'
   ];
 
   /** 打包上述状态（只发布尔，不发牌面信息） */
@@ -422,6 +422,9 @@
       turnState: turnStateData(p),
       // ★ 涅槃等局中获得的技能 / 已用掉的一次性技能：客机按钮与技能栏要同步
       skills: (p.acquiredSkills || []).slice(),
+      // ★ 荀采【蹈节】永久失去的锁定技 / 【烈誓】废除判定区：客机角色信息同步
+      lostSkills: (p.lostSkills || []).slice(),
+      delayedBanned: !!p.delayedBanned,
       // ★ 斗地主身份技能（飞扬 / 跋扈 / 共苦）：客机的角色信息浮层也要显示
       modeSkills: (p.modeSkills || []).slice(),
       usedSkillActions: Object.assign({}, p.usedSkillActions || {}),
@@ -540,6 +543,9 @@
       // 重建本玩家的技能视图：char.skill 不共享，避免污染另一个座位
       p.acquiredSkills = [];
       p._skillView = null;
+      // ★【蹈节】永久失去的锁定技 / 【烈誓】废除判定区
+      p.lostSkills = (d.lostSkills || []).slice();
+      p.delayedBanned = !!d.delayedBanned;
       p.usedSkillActions = Object.assign({}, d.usedSkillActions || {});
       (d.skills || []).forEach((n) => {
         if (typeof p.acquireSkill === 'function') p.acquireSkill(n);

@@ -185,16 +185,20 @@
       await chuanwu(game, player, '造成');
     },
 
-    /** 回合结束：把【穿屋】失掉的技能全部恢复（顺序保持轮换后的样子）
+    /** 回合结束：把【穿屋】失掉的技能全部恢复、顺序拨回武将牌原位
      *  ★ 所有角色的回合结束都会收到（Game.runTurn 对场上存活角色广播）；
      *    render() 不重建右下技能栏，所以要再补一次 refreshActions，
      *    按钮在回合结束的瞬间就恢复显示，不用等下一次询问。 */
     onTurnEnded(player, game) {
       const s = player.zhanghuaState;
       if (!s || !s.off) return;
-      const names = Object.keys(s.off).filter((n) => s.off[n]);
+      const names = SKILL_ORDER.filter((n) => s.off[n]);
       if (!names.length) return;
       s.off = {};
+      // ★ 顺序也要**恢复到原位**（不是保留轮换结果）：轮换只在同一回合内
+      //   连续触发【穿屋】时用，跨回合还留着的话，「前 X 个技能」会先失去
+      //   上回合没失去过的技能（典型 bug：第二次进回合先失去【穿屋】自己）。
+      s.order = SKILL_ORDER.slice();
       log(player.name + ' 的回合结束，【穿屋】失掉的技能恢复：' +
         names.join(' / ') + '。', 'sys');
       if (game.ui && typeof game.ui.refreshActions === 'function') {
@@ -251,10 +255,10 @@
 
   /* ── 剑合实现 ─────────────────────────────────────────────── */
 
-  /** 还没被剑合指定过的其他存活角色 */
+  /** 还没被剑合指定过的存活角色（**含自己**：剑合可以令自己二选一） */
   function jianheTargetPool(game, player) {
     const used = player.jianheUsed || {};
-    return (game.players || []).filter((p) => p && p !== player &&
+    return (game.players || []).filter((p) => p &&
       !p.isDead() && !used[p.seat]);
   }
 
@@ -492,6 +496,8 @@
     lost.forEach((n) => { s.off[n] = true; });
     // ★ 失掉的技能挪到末尾：下一次「前 X 个」就轮到别的技能
     //   （用户口径：第一次失去弼昏后，剑合就成了第一个技能）。
+    //   ★ 这个轮换**只在本回合内有效**：回合结束时 onTurnEnded 会把
+    //   order 拨回 SKILL_ORDER 原位，下回合重新从【弼昏】开始失去。
     s.order = s.order.filter((n) => lost.indexOf(n) < 0).concat(lost);
     log(player.name + ' 发动【穿屋】（' + how + '伤害后，攻击范围 ' + x +
       '）：失去技能 ' + lost.join(' / ') + ' 直到回合结束。', 'sys');

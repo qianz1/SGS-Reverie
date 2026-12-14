@@ -889,7 +889,10 @@
     if (game.noteUsedCard) {
       await game.noteUsedCard(user, real, {
         asType: opts.asType || card.type,
-        suit: opts.suit || undefined
+        suit: opts.suit || undefined,
+        // ★【点盏】（荀采）：锦囊的「唯一目标」= chosen 恰好一名
+        targets: (chosen && chosen.length) ? chosen
+          : (mode === 'self' ? [user] : [])
       });
     }
 
@@ -1100,6 +1103,14 @@
     //   刚好剩 1 张 —— 和衷同样要插入到这一步之后再往下跑。
     if (typeof game.settleHandBelowX === 'function') {
       await game.settleHandBelowX();
+    }
+    // ★「一张锦囊结算完毕」通知（牌此时已在弃牌堆）：【蹈节】（荀采）
+    //   在这里「令一名同族角色获得此牌」。
+    if (typeof user.hook === 'function') {
+      try {
+        await user.hook('onTrickResolved', game, real, chosen || [],
+          opts.asType || card.type);
+      } catch (e) { /* 技能异常不影响结算 */ }
     }
     // 展示区保留到回合结束，由 Game.runTurn 统一清空
     return true;

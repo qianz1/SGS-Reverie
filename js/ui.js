@@ -7032,6 +7032,9 @@
           cards: (opts.cards || []).slice(),
           selected: null, justPicked: null,
           confirmLabel: opts.confirmLabel || '展示',
+          // ★ 面板标题 / 副标题可定制（【攻心】与【火攻】共用这套观手牌面板）
+          title: opts.title || null,
+          sub: opts.sub || null,
           card: opts.card || null
         };
         this.setHint(opts.hint || '查看对方手牌，点选一张展示，再点【展示】。');
@@ -7047,6 +7050,10 @@
       const panel = $('huogong-peek-panel');
       if (!panel) return;
       const who = (pd.target && pd.target.name) || '目标';
+      // ★ 标题 / 副标题：调用方没给就退回【火攻】原文案
+      const title = pd.title || ('火计 · 查看 ' + who + ' 的手牌');
+      const sub = pd.sub || ('点选一张让 ' + who + ' 展示，' +
+        '再弃置一张与其颜色相同的手牌以造成伤害。');
       const rows = pd.cards.map((c) =>
         '<div class="peek-card' +
         (pd.selected === c.id ? ' sel' : '') +
@@ -7056,9 +7063,8 @@
         (pd.selected === c.id ? '<div class="peek-badge">展示这张</div>' : '') +
         '</div>').join('');
       panel.innerHTML =
-        '<div class="peek-title">火计 · 查看 ' + who + ' 的手牌</div>' +
-        '<div class="peek-sub">点选一张让 ' + who + ' 展示，' +
-          '再弃置一张与其颜色相同的手牌以造成伤害。</div>' +
+        '<div class="peek-title">' + escText(title) + '</div>' +
+        '<div class="peek-sub">' + escText(sub) + '</div>' +
         '<div class="peek-cards">' + rows + '</div>';
       if (panel.classList) panel.classList.remove('hidden');
     }
