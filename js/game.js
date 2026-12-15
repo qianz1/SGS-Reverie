@@ -1525,8 +1525,10 @@
     }
 
     /**
-     * 【闪电】传递：从当前角色起按逆时针找下一个「存活且判定区没有闪电」的角色。
-     * 下一家已有闪电则跳过，继续往后找；找不到则进弃牌堆。
+     * 【闪电】传递：从当前角色起按逆时针找下一个「存活、判定区未废除、
+     * 且判定区没有闪电」的角色。
+     * 下一家已有闪电 **或 判定区已废除**（【烈誓】）则跳过、继续往后找；
+     * 找不到则进弃牌堆。
      */
     nextLightningTarget(from) {
       const n = this.players.length;
@@ -1535,6 +1537,9 @@
       for (let k = 1; k < n; k++) {
         const p = this.players[(i + k) % n];
         if (!p || p === from || p.isDead()) continue;
+        // ★ 判定区已废除（【烈誓】）：不能成为延时锦囊牌的目标，闪电也不能
+        //   传到这里 —— 直接跳到下下家（用户口径）。
+        if (p.delayedBanned) continue;
         if ((p.delayed || []).some((c) => c.type === 'shandian')) continue;
         return p;
       }
@@ -1549,7 +1554,8 @@
         SGS.Zones.addDelayed(next, card);
         if (SGS.log) {
           SGS.log('【闪电】' + (reasonText || '未命中') +
-            '，跳过已有【闪电】的角色后，置入 ' + next.name + ' 的判定区。', 'warn');
+            '，跳过已有【闪电】或判定区已废除的角色后，置入 ' +
+            next.name + ' 的判定区。', 'warn');
         }
       } else {
         this.deck.discard(card);
