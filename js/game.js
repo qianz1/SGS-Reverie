@@ -697,7 +697,8 @@
       const before = target.hp;
       target.hp -= amount;
       const lost = before - target.hp;
-      // 失去体力不是伤害：音效走「自残」轨，数值飘字照常显示，便于察觉
+      // 失去体力不是伤害：音效统一走 08【体失】（sound:'self' → SOUND_FILE['self']），
+      // 数值飘字照常显示，便于察觉
       this.playDamageSound('normal', amount, { sound: 'self' });
       if (SGS.log) {
         SGS.log(target.name + ' 失去 ' + amount + ' 点体力' +
@@ -864,7 +865,22 @@
         await this.ui.flyCards(cards, fromPlayer, opts || {});
         return;
       }
-      for (const c of cards) await this.presentCard(c, fromPlayer, opts);
+      // ★ 混合来源（手牌 + 装备区，如【三陈】）或没有 flyCards：逐张 presentCard，
+      //   但**并行**发起（与弃牌阶段一样一次性弃完，不再一张张串行）；
+      //   多张进展示区时带错位参数 → 与 flyCards 退化路径同款「部分重叠」。
+      opts = opts || {};
+      const dest = opts.dest || 'showcase';
+      const n = cards.length;
+      const stagger = dest === 'showcase' && n > 1 && !opts.onArrive;
+      await Promise.all(cards.map((c, i) => {
+        const o = stagger
+          ? Object.assign({}, opts, {
+            stackCount: n, stackIndex: i,
+            delay: (opts.delay || 0) + i * 110
+          })
+          : opts;
+        return this.presentCard(c, fromPlayer, o);
+      }));
     }
 
     /**
@@ -4107,10 +4123,13 @@
       target.hp -= total;
       // ★ 作用音效：按最终实际点数（已含藤甲加伤 / 白银狮子减伤）与来源选文件。
       //   与受击抖动动画同帧开始，不参与规则结算。
-      //   将来「角色技能对自己造成伤害」（source === target）且调用方没显式
-      //   指定来源时，自动走 08【自残】；目前没有任何此类技能，纯预留。
-      const soundOpts = (opts.sound || source !== target)
-        ? opts : Object.assign({}, opts, { sound: 'self' });
+      //   ★ 失去体力统一走 08【体失】：绝情（asLoss）整次伤害视为失去体力；
+      //     另外 source === target 且未显式指定来源时（预留：角色技能对自己
+      //     造成伤害）同样走 08。
+      const soundOpts = asLoss
+        ? Object.assign({}, opts, { sound: 'self' })
+        : ((opts.sound || source !== target)
+          ? opts : Object.assign({}, opts, { sound: 'self' }));
       this.playDamageSound(dmgType, total, soundOpts);
       if (SGS.log) {
         const dmgName = dmgType === 'fire' ? '火焰' : dmgType === 'thunder' ? '雷电' : '';

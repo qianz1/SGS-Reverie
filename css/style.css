@@ -317,12 +317,36 @@ body input, body textarea, body [contenteditable="true"] {
 .hero-card.acting {
   border-color: #8fe0a0;
   box-shadow: 0 0 0 2px rgba(143,224,160,.45), 0 0 22px rgba(143,224,160,.4), 0 6px 18px rgba(0,0,0,.5);
+  /* ★ 当前回合角色绿框：呼吸式明暗流动，一眼定位「现在轮到谁」 */
+  animation: hero-acting-breathe 2.4s ease-in-out infinite;
+}
+@keyframes hero-acting-breathe {
+  0%, 100% {
+    border-color: #8fe0a0;
+    box-shadow: 0 0 0 2px rgba(143,224,160,.40), 0 0 14px rgba(143,224,160,.28), 0 6px 18px rgba(0,0,0,.5);
+  }
+  50% {
+    border-color: #bdf5c9;
+    box-shadow: 0 0 0 3px rgba(166,242,182,.66), 0 0 32px rgba(143,224,160,.64), 0 6px 18px rgba(0,0,0,.5);
+  }
 }
 /* ★ 2v2 联机读秒：正在被询问、但**不是**当前回合角色 → 与绿色 .acting 相对的柔和红框。
    只在别人被问住时点亮，用来一眼看出「现在是谁在拖时间」。 */
 .hero-card.answering {
   border-color: #cf8175;
   box-shadow: 0 0 0 2px rgba(190,104,92,.40), 0 0 18px rgba(190,104,92,.32), 0 6px 18px rgba(0,0,0,.5);
+  /* ★ 读秒中红框：急促的脉冲呼吸，与回合绿框的缓慢节奏区分开 */
+  animation: hero-answering-pulse 1.1s ease-in-out infinite;
+}
+@keyframes hero-answering-pulse {
+  0%, 100% {
+    border-color: #cf8175;
+    box-shadow: 0 0 0 2px rgba(190,104,92,.38), 0 0 12px rgba(190,104,92,.26), 0 6px 18px rgba(0,0,0,.5);
+  }
+  50% {
+    border-color: #ff9d88;
+    box-shadow: 0 0 0 3px rgba(255,132,110,.72), 0 0 30px rgba(232,112,92,.64), 0 6px 18px rgba(0,0,0,.5);
+  }
 }
 /* ★ 铁索连环：横向锁链。不旋转角色框，只在框中央画一条金属链表示连环状态。
    ★ 锁链改为「圆环相扣」的图案 + 入场动画 + 缓慢流光；锁链出现 / 消失不再突兀。 */

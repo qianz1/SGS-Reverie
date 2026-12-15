@@ -4123,8 +4123,21 @@
         typeof app.appendChild === 'function' &&
         typeof document.createElement === 'function';
       if (!canBatch) {
-        return Promise.all(cards.map((c) => this.flyCard(c, fromPlayer, opts)))
-          .then(() => undefined);
+        // ★ 其他角色弃牌（from:'hero'）/ 混合来源 / 单张：逐张飞但**同时**发起。
+        //   多张落向展示区时带错位参数 → 与摸牌动画同款「部分重叠」（每张露出
+        //   1/3、后一张盖住前一张 2/3），不再全部叠在展示区正中央。
+        const n = cards.length;
+        const stagger = (opts.dest || 'showcase') === 'showcase' &&
+          n > 1 && !opts.onArrive;
+        return Promise.all(cards.map((c, i) => {
+          const o = stagger
+            ? Object.assign({}, opts, {
+              stackCount: n, stackIndex: i,
+              delay: (opts.delay || 0) + i * 110
+            })
+            : opts;
+          return this.flyCard(c, fromPlayer, o);
+        })).then(() => undefined);
       }
       const batch = this.showTableCardsBatch(cards, opts);
       if (!batch || batch.some((b) => !b.item || !b.rect)) {
@@ -4377,7 +4390,12 @@
           toTop = r.top + r.height * 0.72 - h / 2;
         }
       } else {
-        toLeft = dRect.left + dRect.width / 2 - w / 2;
+        // ★ 多张飞向展示区（其他人弃牌 / 混合来源批量弃置）：与摸牌动画同款
+        //   部分重叠 —— 每张错开 1/3 卡宽、后一张盖住前一张 2/3，整体以展示区
+        //   中央为轴居中排开；单张时 fanShift = 0，仍是正中央。
+        const fanShift = stackCount > 1
+          ? (stackIndex - (stackCount - 1) / 2) * stackStep : 0;
+        toLeft = dRect.left + dRect.width / 2 - w / 2 + fanShift;
         toTop = dRect.top + dRect.height / 2 - h / 2;
       }
 
@@ -4514,7 +4532,7 @@
             else app.removeChild(fly);
           } catch (e) { /* 已移除，忽略 */ }
           resolve();
-        }, 520); // 略长于 .45s 过渡，落地时动画已播完
+        }, 520 + (opts.delay || 0)); // 略长于 .45s 过渡；错峰延迟也要算进去
       });
     }
 

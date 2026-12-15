@@ -149,6 +149,8 @@
       }
       // ★ 此后每一次（第 2、3、4… 次）都再失去 1 点体力，不再只算第二次
       player.hp -= 1;
+      // ★ 失去体力统一走 08【体失】（与 Game.loseHp 同一条音效轨）
+      try { if (SGS.Audio && SGS.Audio.playSelfHurt) SGS.Audio.playSelfHurt(); } catch (e) {}
       // 直接失血使 X 变大 → 复查【伤逝】的「手牌数 < X」条件
       if (typeof game.checkHandBelowX === 'function') {
         await game.checkHandBelowX(player);

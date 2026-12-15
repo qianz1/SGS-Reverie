@@ -60,9 +60,13 @@
       const card = (player.hand || []).find((c) => c && c.id === id);
       if (card && picked.indexOf(card) < 0) picked.push(card);
     });
-    for (const card of picked) {
-      await game.presentCard(card, player, {
-        dest: 'showcase', note: note || '弃置'
+    // ★ 与弃牌阶段完全同一条批量动画：presentCards → flyCards
+    //   （玩家多张同时起飞 / 同时落地；其他角色部分重叠飞向展示区），
+    //   不再一张张串行 presentCard。
+    if (picked.length) {
+      await game.presentCards(picked, player, {
+        dest: 'showcase', note: note || '弃置',
+        from: player.isHuman ? undefined : 'hero'
       });
     }
     for (const card of picked) {
