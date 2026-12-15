@@ -428,6 +428,14 @@
       // ★ 费祎【和衷】：两个方向各自的参照点数（客机技能按钮 / 文案要读）
       hezhongHighRank: p.hezhongHighRank || 0,
       hezhongLowRank: p.hezhongLowRank || 0,
+      // ★ 黄盖【诈降】：本阶段红杀强化（无距离 / 不可闪）+ 追加的【杀】次数。
+      //   客机端 `Player.shaLimit()` 走技能钩子读这两个字段，漏同步 → 牌局
+      //   记录写了「使用【杀】的次数上限 +1」，客机出杀按钮却按上限 1 灰掉。
+      zhaXiangActive: !!p.zhaXiangActive,
+      zhaXiangExtraSha: p.zhaXiangExtraSha || 0,
+      // ★ 黄盖【诈降】：本阶段红杀强化（无距离 / 不可闪）+ 追加的【杀】次数。
+      //   客机端 `Player.shaLimit()` 走技能钩子读这两个字段，漏同步 → 牌局
+      //   记录写了「使用【杀】的次数上限 +1」，客机出杀按钮却按上限 1 灰掉。
       // ★ 斗地主身份技能（飞扬 / 跋扈 / 共苦）：客机的角色信息浮层也要显示
       modeSkills: (p.modeSkills || []).slice(),
       usedSkillActions: Object.assign({}, p.usedSkillActions || {}),
@@ -552,6 +560,9 @@
       // ★【和衷】两个方向的待生效参照点数（0 = 该方向没有待生效加成）
       p.hezhongHighRank = d.hezhongHighRank || 0;
       p.hezhongLowRank = d.hezhongLowRank || 0;
+      // ★【诈降】本阶段红杀强化 / 追加出杀次数
+      p.zhaXiangActive = !!d.zhaXiangActive;
+      p.zhaXiangExtraSha = d.zhaXiangExtraSha || 0;
       p.usedSkillActions = Object.assign({}, d.usedSkillActions || {});
       (d.skills || []).forEach((n) => {
         if (typeof p.acquireSkill === 'function') p.acquireSkill(n);
