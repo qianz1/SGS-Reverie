@@ -341,6 +341,16 @@
       return undefined;
     },
     /**
+     * ★「当你使用或打出【闪】/ 使用【闪电】时」通知（【张角·雷击】）：
+     *   (player, game, card, { how:'use'|'play', asType:'shan'|'shandian' })。
+     *   使用/打出的【闪】由 Game.useSha / Tricks.resolveAOE 在闪结算后通知
+     *   （含八卦阵等虚拟闪，每张分别触发）；【闪电】由 Tricks.use 置入
+     *   判定区后通知。技能异常不影响主流程。
+     */
+    async onUseOrPlayCard(player, game, card, info) {
+      return undefined;
+    },
+    /**
      * ★「当你成为【杀】的目标时」（【流离】）：返回一名**新的目标角色**
      *   表示把这张【杀】转移过去；返回 null / 自己 = 不转移。
      *   调用点：Game.useSha() 在目标确定、牌已离手之后，防具判定与询问
@@ -380,6 +390,34 @@
      */
     async rescueOthers(player, game, target) {
       return false;
+    },
+    /**
+     * ★「主公技：其他同势力角色替你使用/打出【杀】或【闪】」（【激将】/【护驾】）：
+     *   返回虚拟响应（同【锦织】/【八卦阵】形状），或 null = 不发动、继续正常询问。
+     *   调用点：Game._askRespondInner()（need = 'shan' | 'sha'，先问八卦阵 / 锦织）。
+     *   ★ 技能自己负责：询问主公 → 依次询问其他同势力角色 → 替其消耗素材 / 弃置
+     *     那张牌（下游按 virtual 不再对主公扣牌）。
+     */
+    async lordAssistRespond(player, game, need, reason, opts) {
+      return null;
+    },
+    /**
+     * ★「其他角色回复体力时，改为…」（【救援】孙权主公技）：
+     *   在 Game.healPlayer() 真正加血**之前**逐个询问其他角色的这个钩子；
+     *   返回 true = 已改为别的效果（本次原始回复取消，不再加血 / 播加血音效）。
+     *   参数：(owner=self 技能拥有者, game, target=正在回复的吴势力角色, amount)
+     */
+    async healReplace(owner, game, target, amount) {
+      return false;
+    },
+    /**
+     * ★「其他角色在**其回合外**使用 / 打出手牌」的广播钩子（主公技摸牌触发）：
+     *   某角色回合外用/打出【杀】/【闪】后，Game.noteCardPlayed() 向其他角色
+     *   逐个询问本钩子。参数：(owner, game, actor=出牌者, card, how, effType)。
+     *   返回 undefined；是否摸牌由技能内部处理（可询问 actor）。
+     */
+    async onOtherPlayedOutOfTurn(owner, game, actor, card, how, effType) {
+      return undefined;
     }
   };
 
@@ -485,6 +523,21 @@
       //   由 Game 按身份在开局时挂上；钩子实现见 js/ddz.js。
       this.modeSkills = [];
       this.role = null;              // 'landlord' / 'farmer'（仅斗地主模式）
+      // ★ 主公身份（主公技唯一开关；目前无身份局，默认 false，
+      //   将来身份局开局给主公置 true。见 SGS.isLord）
+      this.isLord = false;
+      // ★【仁德】（刘备）：出牌阶段「每名角色限一次」的已给目标 + 累计给出的张数
+      //   + 「给出第二张牌」的基本牌机会是否已处理；出牌阶段开始时清空
+      this.rendeTargets = {};        // { seat: true }
+      this.rendeCount = 0;           // 本阶段以此法给出的牌数
+      this.rendeBasicUsed = false;   // 本阶段「视为使用基本牌」是否已过触发时点
+      // ★【制衡】（孙权）：出牌阶段限一次
+      this.zhihengUsed = false;
+      // ★【黄天】（张角主公技）：其他群势力角色自己的出牌阶段限一次
+      this.huangtianUsed = false;
+      // ★主公技附加「令主公摸一张牌」：每回合限一次（游戏回合，所有人每回合清）
+      this.jijiangDrawUsed = false;  // 刘备【激将】
+      this.hujiaDrawUsed = false;    // 曹操【护驾】
       // ★「不自无懈」（顶栏左上角勾选，默认勾选）：
       //   勾选 = 自己使用普通锦囊时**不被问**「是否无懈自己这张牌」（原行为）；
       //   取消勾选 = 允许自己无懈自己的普通锦囊（如用无懈触发【涯角】等）。
@@ -719,6 +772,9 @@
       this.hezhongLowUsed = false;
       this.hezhongHighRank = 0;
       this.hezhongLowRank = 0;
+      // ★主公技「每回合限一次，其他同势力角色回合外杀/闪 → 令主公摸一张牌」
+      this.jijiangDrawUsed = false;
+      this.hujiaDrawUsed = false;
     }
 
     /**
@@ -775,6 +831,14 @@
       this.yanruEvenUsed = false;
       // ★【攻心】（吕蒙☆勤学获得）：出牌阶段限一次
       this.gongxinUsed = false;
+      // ★【仁德】（刘备）：每名角色限一次（目标记账）+ 累计给出张数 + 基本牌机会
+      this.rendeTargets = {};
+      this.rendeCount = 0;
+      this.rendeBasicUsed = false;
+      // ★【制衡】（孙权）：出牌阶段限一次
+      this.zhihengUsed = false;
+      // ★【黄天】（张角主公技）：其他群势力角色本出牌阶段是否已交给张角牌
+      this.huangtianUsed = false;
     }
 
     /**

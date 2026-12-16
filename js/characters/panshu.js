@@ -289,7 +289,7 @@
       }
       if (!await payJinzhi(game, player, x)) return false;
       log(player.name + ' 发动【锦织】，视为对 ' + target.name + ' 使用【桃】。', 'heal');
-      if (typeof game.healPlayer === 'function') game.healPlayer(target, 1);
+      if (typeof game.healPlayer === 'function') await game.healPlayer(target, 1);
       else target.hp = Math.min(target.maxHp, target.hp + 1);
       log(target.name + ' 体力恢复至 ' + Math.max(0, target.hp) +
         '/' + target.maxHp + '。', 'heal');
@@ -356,7 +356,7 @@
             }
             const nm = SGS.Cards.nameOf(type);
             log(player.name + ' 发动【锦织】，视为使用【' + nm + '】自救。', 'heal');
-            if (typeof game.healPlayer === 'function') game.healPlayer(player, 1);
+            if (typeof game.healPlayer === 'function') await game.healPlayer(player, 1);
             else player.hp = Math.min(player.maxHp, player.hp + 1);
             log(player.name + ' 体力恢复至 ' + player.hp + '/' + player.maxHp + '。', 'heal');
             if (game.ui && typeof game.ui.render === 'function') game.ui.render(game);
@@ -412,7 +412,7 @@
             return ok !== false;
           }
           if (type === 'tao') {
-            if (typeof game.healPlayer === 'function') game.healPlayer(player, 1);
+            if (typeof game.healPlayer === 'function') await game.healPlayer(player, 1);
             else player.hp = Math.min(player.maxHp, player.hp + 1);
             log(player.name + ' 体力恢复至 ' + player.hp + '/' + player.maxHp + '。', 'heal');
           } else if (type === 'jiu') {
@@ -488,7 +488,7 @@
       }
     } else {
       log(owner.name + ' 发动【威仪】，令 ' + target.name + ' 回复 1 点体力。', 'heal');
-      if (typeof game.healPlayer === 'function') game.healPlayer(target, 1);
+      if (typeof game.healPlayer === 'function') await game.healPlayer(target, 1);
       else target.hp = Math.min(target.maxHp, target.hp + 1);
       if (game.ui && typeof game.ui.render === 'function') game.ui.render(game);
     }

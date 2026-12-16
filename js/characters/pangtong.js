@@ -199,7 +199,7 @@
 
           // ④ 体力回复至 3 点（统一走 healPlayer，保证加血音效不漏）
           if (player.hp < 3) {
-            if (typeof game.healPlayer === 'function') game.healPlayer(player, 3 - player.hp);
+            if (typeof game.healPlayer === 'function') await game.healPlayer(player, 3 - player.hp);
             else player.hp = 3;
           }
           parts.push('体力回复至 ' + player.hp + '/' + player.maxHp);

@@ -274,7 +274,7 @@
     // 花色追加效果
     if (suitIs(picked, HEART)) {
       if (player.hp < player.maxHp) {
-        game.healPlayer(player, 1);
+        await game.healPlayer(player, 1);
         if (SGS.log) {
           SGS.log('【鬼才】：打出的是♥，' + player.name + ' 回复 1 点体力至 ' +
             player.hp + '/' + player.maxHp + '。', 'heal');
@@ -296,7 +296,7 @@
     titles: '反馈 · 鬼才',
     desc: '反馈：当你受到1点伤害后，你可以判定，若结果为♥，你获得一名其他角色的' +
           '一张牌；否则你获得伤害来源的一张牌。｜' +
-          '鬼才：当一名角色的判定牌生效前，你可以打出一张牌代替之，' +
+          '鬼才：当一张判定牌生效前，你可以打出一张牌代替之，' +
           '然后若此牌为：♥，你回复1点体力；♣，你摸两张牌。',
     active: false,   // 两个技能都不需要主动点按钮
 

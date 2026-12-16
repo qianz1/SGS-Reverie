@@ -369,7 +369,13 @@
     // 貂蝉【离间】/ 黄盖【苦肉】/ 孙尚香【结姻】：出牌阶段限一次
     'lijianUsed', 'kurouUsed', 'jieyinUsed',
     // ★ 大乔【国色】/ 吕蒙【攻心】：出牌阶段限一次
-    'guoseUsed', 'gongxinUsed'
+    'guoseUsed', 'gongxinUsed',
+    // ★ 孙权【制衡】：出牌阶段限一次
+    'zhihengUsed',
+    // ★ 刘备【激将】/ 曹操【护驾】：每回合限一次「同势力回合外杀/闪 → 令主公摸一张牌」
+    'jijiangDrawUsed', 'hujiaDrawUsed',
+    // ★【黄天】（张角主公技）：其他群势力角色出牌阶段限一次
+    'huangtianUsed'
   ];
 
   /** 打包上述状态（只发布尔，不发牌面信息） */
@@ -428,11 +434,21 @@
       // ★ 费祎【和衷】：两个方向各自的参照点数（客机技能按钮 / 文案要读）
       hezhongHighRank: p.hezhongHighRank || 0,
       hezhongLowRank: p.hezhongLowRank || 0,
+      // ★ 主公身份（主公技开关）/ 刘备【仁德】本阶段状态（客机按钮置灰与目标过滤）
+      isLord: !!p.isLord,
+      rendeTargets: Object.assign({}, p.rendeTargets || {}),
+      rendeCount: p.rendeCount || 0,
+      rendeBasicUsed: !!p.rendeBasicUsed,
       // ★ 黄盖【诈降】：本阶段红杀强化（无距离 / 不可闪）+ 追加的【杀】次数。
       //   客机端 `Player.shaLimit()` 走技能钩子读这两个字段，漏同步 → 牌局
       //   记录写了「使用【杀】的次数上限 +1」，客机出杀按钮却按上限 1 灰掉。
       zhaXiangActive: !!p.zhaXiangActive,
       zhaXiangExtraSha: p.zhaXiangExtraSha || 0,
+      // ★ 主公身份（主公技开关）/ 刘备【仁德】本阶段状态（客机按钮置灰与目标过滤）
+      isLord: !!p.isLord,
+      rendeTargets: Object.assign({}, p.rendeTargets || {}),
+      rendeCount: p.rendeCount || 0,
+      rendeBasicUsed: !!p.rendeBasicUsed,
       // ★ 黄盖【诈降】：本阶段红杀强化（无距离 / 不可闪）+ 追加的【杀】次数。
       //   客机端 `Player.shaLimit()` 走技能钩子读这两个字段，漏同步 → 牌局
       //   记录写了「使用【杀】的次数上限 +1」，客机出杀按钮却按上限 1 灰掉。
@@ -563,6 +579,11 @@
       // ★【诈降】本阶段红杀强化 / 追加出杀次数
       p.zhaXiangActive = !!d.zhaXiangActive;
       p.zhaXiangExtraSha = d.zhaXiangExtraSha || 0;
+      // ★ 主公身份 / 刘备【仁德】本阶段状态
+      p.isLord = !!d.isLord;
+      p.rendeTargets = Object.assign({}, d.rendeTargets || {});
+      p.rendeCount = d.rendeCount || 0;
+      p.rendeBasicUsed = !!d.rendeBasicUsed;
       p.usedSkillActions = Object.assign({}, d.usedSkillActions || {});
       (d.skills || []).forEach((n) => {
         if (typeof p.acquireSkill === 'function') p.acquireSkill(n);

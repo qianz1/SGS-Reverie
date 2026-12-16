@@ -21,7 +21,7 @@
  *       → Game.healPlayer() 广播 hook('onOtherHealed')（同步，不走动画）。
  *
  *   筹策
- *     · 当你受到 1 点伤害后，你可以进行判定：
+ *     · 当你受到 1 点伤害后，你可以判定：
  *       红色 → 令一名角色摸一张牌；若该角色是「先辅」角色，改为摸两张牌；
  *       黑色 → 弃置一名角色区域里的一张牌（手牌 / 装备 / 判定区）。
  *       ★ 无论判出什么花色都有确定效果 → 判定牌一律画「生效」
@@ -111,7 +111,7 @@
     desc: '天妒：当你的判定牌生效后，你可以获得此牌。｜' +
           '先辅（锁定技）：游戏开始时，你选择一名其他角色获得“先辅”标记，' +
           '当其受到伤害后，你受到等量的无来源普通伤害，当其回复体力后，你回复等量的体力。｜' +
-          '筹策：当你受到1点伤害后，你可以进行判定，若结果为：红色，' +
+          '筹策：当你受到1点伤害后，你可以判定，若结果为：红色，' +
           '你令一名角色摸一张牌，若其为“先辅”角色，改为摸两张牌；黑色，' +
           '你弃置一名角色区域里的一张牌。',
 
@@ -186,7 +186,7 @@
     },
 
     /** 先辅目标回复体力后：自己回复等量体力 */
-    onOtherHealed(player, game, target, amount) {
+    async onOtherHealed(player, game, target, amount) {
       if (!player || player.dead || game.over) return;
       if (!target || target !== xianfuTarget(player)) return;
       if (!(amount > 0)) return;
@@ -196,7 +196,7 @@
       game._xianfuChain = true;
       try {
         const got = (typeof game.healPlayer === 'function')
-          ? game.healPlayer(player, amount)
+          ? await game.healPlayer(player, amount)
           : Math.min(player.maxHp, player.hp + amount) - player.hp;
         if (got > 0) {
           log(player.name + ' 的「先辅」目标 ' + target.name + ' 回复 ' +

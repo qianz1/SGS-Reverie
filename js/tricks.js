@@ -222,7 +222,7 @@
    * 【火杀】【雷杀】也能直接打出响应。
    * ★【藤甲】装备者对这些群体锦囊完全无效：跳过响应与伤害。
    */
-  async function resolveAOE(game, user, targets, need, reason, wxCtx) {
+  async function resolveAOE(game, user, targets, need, reason, wxCtx, realCard) {
     const needName = SGS.Cards.nameOf(need);
     for (const t of targets) {
       if (halted(game)) return;        // 旧局已中止：不再逐个目标结算
@@ -259,13 +259,23 @@
         log(t.name + ' ' + txt + '，抵消了【' + reason + '】。', 'shan');
         game.ui.render(game);
         await SGS.sleep(200);
+        // ★「使用 / 打出【闪】时」（【张角·雷击】）：群体锦囊里打出的闪同样通知
+        if (need === 'shan' && !halted(game) && t && !t.dead &&
+            typeof t.hook === 'function') {
+          try {
+            await t.hook('onUseOrPlayCard', game, c || null,
+              { how: 'play', asType: 'shan' });
+          } catch (e) { /* 技能异常不影响结算 */ }
+          if (halted(game)) return;
+        }
       } else {
         log(t.name + ' 没有打出【' + needName + '】。', 'warn');
         // ★ 发起者若在本次 AOE 结算途中阵亡，后续伤害改为无来源伤害，
         //   群体锦囊不停，继续按座次结算剩下的人。
         const src = (user && !user.dead) ? user : null;
         if (!src) log('（发起者已阵亡，本次伤害无来源）', 'sys');
-        await game.damage(t, src, 1);
+        // ★ 造成伤害的牌 = 这张群体锦囊的实体牌（【奸雄】）
+        await game.damage(t, src, 1, 'normal', { card: realCard || null });
         if (game.over) return;
       }
     }
@@ -288,7 +298,7 @@
       }
       // ★ 统一加血入口：真正回复才播 07 号加血音效（满血已在上面 continue）
       if (typeof game.healPlayer === 'function') {
-        game.healPlayer(t, 1);
+        await game.healPlayer(t, 1);
       } else {
         t.hp = Math.min(t.maxHp, t.hp + 1);
         try { if (SGS.Audio && SGS.Audio.playHeal) SGS.Audio.playHeal(); } catch (e) {}
@@ -304,7 +314,7 @@
    * 受到「另一方造成的」1 点伤害。打出的【杀】只进弃牌堆，不计出杀次数、
    * 不消耗【酒】加成（那是「使用」而非「打出」）。
    */
-  async function resolveDuel(game, user, target, wxCtx) {
+  async function resolveDuel(game, user, target, wxCtx, realCard) {
     if (game.isEffectNegated(wxCtx, target)) return;
     // ★ 阵亡角色不再结算：任一方已阵亡，【决斗】不成立
     //   （【和衷】第二轮 / 目标上一轮被打死的防御）
@@ -366,7 +376,7 @@
           ? ' 无法再打出足够的【杀】（需要 ' + need + ' 张），受到 '
           : ' 无法再打出【杀】，受到 ') + other.name + ' 造成的 ' + amount + ' 点伤害。', 'warn');
         if (halted(game)) return;
-        await game.damage(cur, other, amount);
+        await game.damage(cur, other, amount, 'normal', { card: realCard || null });
         return;
       }
       const tmp = cur; cur = other; other = tmp;
@@ -407,7 +417,7 @@
    * ★ 弃置的牌明确写「手牌」，因此只从 user.hand 里选（不含装备区）；
    *   「牌」与「手牌」的区分由 SGS.Zones.conversionCards() 统一约定。
    */
-  async function resolveHuogong(game, user, target, card, wxCtx) {
+  async function resolveHuogong(game, user, target, card, wxCtx, realCard) {
     if (halted(game)) return;
     if (game.isEffectNegated(wxCtx, target)) return;
     // ★ 阵亡角色不再结算（【和衷】第二轮目标已死）
@@ -506,7 +516,7 @@
     game.ui.render(game);
     await SGS.sleep(200);
     // ★【火攻】造成的伤害固定走 06 号作用音效（不按 1 点火焰伤害走 05）
-    await game.damage(target, user, 1, 'fire', { sound: 'huogong' });
+    await game.damage(target, user, 1, 'fire', { sound: 'huogong', card: realCard || card });
   }
 
   /** 通知角色「这张【出其不意】有没有造成伤害」（【破竹】未造成伤害则本回合失效） */
@@ -524,7 +534,7 @@
    *   结算结束后不进入弃牌堆。
    * ★ 主要来源是【破竹】：一张手牌当【出其不意】使用，此时花色取素材牌。
    */
-  async function resolveChubuyi(game, user, target, card, wxCtx) {
+  async function resolveChubuyi(game, user, target, card, wxCtx, realCard) {
     if (halted(game)) return;
     let dealt = false;
     try {
@@ -589,7 +599,7 @@
           '与【出其不意】' + (card.suit || '无花色') + '花色不同，' +
           target.name + ' 受到 1 点伤害。', 'dmg');
         dealt = true;
-        await game.damage(target, user, 1);
+        await game.damage(target, user, 1, 'normal', { card: realCard || card });
       } else {
         log('【出其不意】：展示牌与【出其不意】花色相同，未造成伤害。', 'warn');
       }
@@ -909,6 +919,17 @@
     }
     game.ui.render(game);
     await SGS.sleep(220);
+    // ★「使用【闪电】时」通知（【张角·雷击】）：闪电已进入判定区后触发；
+    //   被【弼昏】取消的路径在上方已 return，不算成功使用。
+    if (!halted(game) && SGS.Cards.isDelayed(card.type) &&
+        (SGS.Cards.effType ? SGS.Cards.effType(real) : card.type) === 'shandian' &&
+        user && !user.dead && typeof user.hook === 'function') {
+      try {
+        await user.hook('onUseOrPlayCard', game, real,
+          { how: 'use', asType: 'shandian' });
+      } catch (e) { /* 技能异常不影响结算 */ }
+      if (halted(game)) return true;
+    }
 
     // ★ 这张牌已经离手（discardConsumed / 置入判定区），手牌数可能因此
     //   变为 1 → 登记在延后队列里的【和衷】会在微任务里弹询问。
@@ -1053,24 +1074,24 @@
         } else if (card.type === 'wanjian') {
           // ★ 从使用者下家起逆时针
           await resolveAOE(game, user,
-            orderAoeTargets(game, user, chosen, false), 'shan', '万箭齐发', ctx);
+            orderAoeTargets(game, user, chosen, false), 'shan', '万箭齐发', ctx, real);
 
         } else if (card.type === 'nanman') {
           await resolveAOE(game, user,
-            orderAoeTargets(game, user, chosen, false), 'sha', '南蛮入侵', ctx);
+            orderAoeTargets(game, user, chosen, false), 'sha', '南蛮入侵', ctx, real);
 
         } else if (card.type === 'taoyuan') {
           // ★ 从使用者本人起逆时针
           await resolveTaoyuan(game, orderAoeTargets(game, user, chosen, true), user, ctx);
 
         } else if (card.type === 'juedou') {
-          await resolveDuel(game, user, target, ctx);
+          await resolveDuel(game, user, target, ctx, real);
 
         } else if (card.type === 'huogong') {
-          await resolveHuogong(game, user, target, card, ctx);
+          await resolveHuogong(game, user, target, card, ctx, real);
 
         } else if (card.type === 'chubuyi') {
-          await resolveChubuyi(game, user, target, card, ctx);
+          await resolveChubuyi(game, user, target, card, ctx, real);
 
         } else if (card.type === 'jiedaosharen') {
           await resolveBorrow(game, user, target, chosen[1], card, ctx);

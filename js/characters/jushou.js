@@ -134,7 +134,7 @@
         }
         // ★ 统一加血入口：矢北第一次受伤回血也走 07 号加血音效
         if (typeof game.healPlayer === 'function') {
-          game.healPlayer(player, 1);
+          await game.healPlayer(player, 1);
         } else {
           player.hp = Math.min(player.maxHp, player.hp + 1);
           try { if (SGS.Audio && SGS.Audio.playHeal) SGS.Audio.playHeal(); } catch (e) {}

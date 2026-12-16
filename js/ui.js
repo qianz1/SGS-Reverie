@@ -673,10 +673,30 @@
       const who = m[1].trim(), name = m[2].trim();
       if (!this.characterSkillNames()[name]) return;
       const players = this.game.players || [];
-      const p = players.find((x) => x && (
-        x.name === who || x.displayName === who ||
-        (x.char && (x.char.name === who || x.char.displayName === who))
-      ));
+      // ★ 优先按日志里的**完整角色名**精确匹配（player.name = char.name，
+      //   「曹操」与「神曹操」是两个不同的 name）：神曹操的 displayName 也叫
+      //   「曹操」，若直接用 OR 条件 find，神曹操排在前面时会误把横幅播到
+      //   神曹操框上（曹操发动【奸雄】，神曹操框也弹出「奸雄」）。
+      //   精确名找不到时再退回 displayName / char 名兜底，并优先挑确实拥有
+      //   这个技能的角色。
+      const owns = (x) => !!(x && name && (
+        typeof x.hasSkill === 'function' ? x.hasSkill(name)
+          : (x.skill && (x.skill.name === name ||
+            String(x.skill.titles || '').indexOf(name) >= 0))));
+      let p = players.find((x) => x && x.name === who && owns(x)) ||
+        players.find((x) => x && x.name === who);
+      if (!p) {
+        p = players.find((x) => x && owns(x) && (
+          x.displayName === who ||
+          (x.char && (x.char.name === who || x.char.displayName === who))
+        ));
+      }
+      if (!p) {
+        p = players.find((x) => x && (
+          x.displayName === who ||
+          (x.char && (x.char.name === who || x.char.displayName === who))
+        ));
+      }
       if (p) this.skillFX(p, name);
     }
 
@@ -939,6 +959,11 @@
       setHTML('actions', '');
       setHTML('skill-actions', '');
       setHTML('me-judge-marks', '');
+      {
+        const ha = $('huangtian-area'), hb = $('huangtian-btn');
+        if (ha && ha.classList) ha.classList.add('hidden');
+        if (hb) hb.disabled = true;
+      }
       const box = $('table-card');
       if (box && box.style) box.style.setProperty('--show-overlap', '0px');
       // 手牌叠放 / 悬停 / 拖动 / 在途牌
@@ -1134,8 +1159,8 @@
         '伤逝', '渐营', '闭月',
         // 洛神：勾选语义是「自动获得牌并重复此流程」（默认勾上）
         '洛神',
-        // 称象 / 涯角 / 利驭 / 反馈 / 鬼才 / 归心：默认不勾（到点询问是否发动）
-        '称象', '涯角', '利驭', '反馈', '鬼才', '归心'
+        // 称象 / 涯角 / 利驭 / 反馈 / 鬼才 / 归心 / 张角雷击鬼道：默认不勾（到点询问是否发动）
+        '称象', '涯角', '利驭', '反馈', '鬼才', '归心', '雷击', '鬼道'
       ];
       return all.filter((n) => titles.indexOf(n) >= 0);
     }
@@ -3595,6 +3620,7 @@
       const old = {};
       ((prev && prev.players) || []).forEach((d) => { old[d.seat] = d; });
       const me = game.human, ai = game.aiPlayer;
+      this.syncHuangtianUI(game);
       const meChanged = !prev || dSig(old[me.seat]) !== dSig(cur[me.seat]);
       const aiChanged = !prev || dSig(old[ai.seat]) !== dSig(cur[ai.seat]);
 
@@ -3826,6 +3852,8 @@
       // ★ 五谷丰登面板的层级仲裁：本机正在处理别的交互时先收起面板，
       //   否则它（z-index 16）会盖住目标牌区面板（z-index 15），全部点不动。
       this.syncWuguLayer();
+      // ★ 黄天按钮（手牌区右上方）：其他群势力角色 + 张角为主公时显示
+      this.syncHuangtianUI(game);
     }
 
     /* ---------------- 中央展示区（最多 5 张，死亡弃置不受上限） ---------------- */
@@ -4929,12 +4957,51 @@
       }
     }
 
+    /**
+     * ★ 主公技【黄天】按钮（#huangtian-area / #huangtian-btn）：
+     *   仅当真人角色是**其他群势力角色**且场上有存活的主公张角时显示；
+     *   可点击要同时满足：当前正停在出牌阶段（pending.mode==='play'）、
+     *   本阶段尚未发动过、且手里有【闪】或♠手牌。
+     *   按钮位置固定在玩家手牌区右上方，与判定区标记同一行（见 css）。
+     */
+    syncHuangtianUI(game) {
+      if (typeof document === 'undefined' || !document.getElementById) return;
+      const area = $('huangtian-area'), btn = $('huangtian-btn');
+      if (!area || !btn) return;
+      if (!btn._huangtianBound && btn.addEventListener) {
+        btn._huangtianBound = true;
+        btn.addEventListener('click', () => {
+          const pd = this.pending;
+          if (!pd || pd.mode !== 'play') return;
+          this.invokeSkillAction(pd, 'play', '黄天');
+        });
+      }
+      const g = game || this.game;
+      const me = g && g.human;
+      let show = false, enabled = false;
+      if (g && me && !me.dead && me.char &&
+          me.char.faction === '群' && me.char.id !== 'zhangjiao') {
+        const lord = (g.players || []).find((p) => p && !p.isDead() &&
+          p.char && p.char.id === 'zhangjiao' && SGS.isLord(p));
+        if (lord) {
+          show = true;
+          const pd = this.pending;
+          enabled = !!(pd && pd.mode === 'play' && pd.player === me &&
+            typeof SGS.canUseSkillAction === 'function' &&
+            SGS.canUseSkillAction(me, '黄天', 'play', g));
+        }
+      }
+      if (area.classList) area.classList.toggle('hidden', !show);
+      btn.disabled = !enabled;
+    }
+
     /** 根据 pending 状态刷新按钮区 */
     refreshActions() {
       if (this._paused) return;      // 重开静默期：旧局的按钮刷新不生效
       // ★ 读秒与 pending 对齐：所有 waitXxx 建完 pending 都会走到这里，
       //   因此不需要在每个等待方法里各写一遍 startTimer。
       this._syncAskTimer();
+      this.syncHuangtianUI();
       const pd = this.pending;
       if (!pd) {
         // ★ 动画期间（摸牌 / 出牌飞牌 / 展示区让位）pending 已清空：

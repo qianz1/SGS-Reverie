@@ -342,7 +342,7 @@
             const high = player.hp > target.hp ? player : target;
             const low = high === player ? target : player;
             await game.drawCards(high, 1);
-            game.healPlayer(low, 1);
+            await game.healPlayer(low, 1);
             if (SGS.log) {
               SGS.log('【结姻】：' + high.name + ' 摸一张牌，' + low.name +
                 ' 回复 1 点体力至 ' + low.hp + '/' + low.maxHp + '。', 'heal');

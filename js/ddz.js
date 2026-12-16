@@ -224,7 +224,7 @@
         });
         if (choice === 'heal') {
           const gained = (typeof game.healPlayer === 'function')
-            ? game.healPlayer(player, 1) : 0;
+            ? await game.healPlayer(player, 1) : 0;
           if (SGS.log) {
             SGS.log(player.name + '【共苦】回复 ' + (gained || 0) + ' 点体力。', 'sys');
           }

@@ -45,7 +45,7 @@
    *   顶栏勾选框默认不勾，到点先问「是否发动」。
    */
   SGS.SKILL_AUTO_DEFAULT_OFF = ['称象', '涯角', '利驭', '反馈', '鬼才', '归心',
-    '天妒', '筹策'];
+    '天妒', '筹策', '雷击', '鬼道'];
 
   /** 该技能是否处于「自动发动」状态（未设置过按技能自己的默认值） */
   SGS.skillAutoEnabled = function (name) {
@@ -227,8 +227,18 @@
   SGS.FACTION_ORDER = ['神', '魏', '蜀', '吴', '群', '晋'];
 
   /**
+   * ★ 是否「主公」身份（主公技的唯一开关）：目前还没有身份局模式，
+   *   角色默认 `player.isLord = false`，所以主公技一律不可用；
+   *   将来身份局开局把主公的 isLord 置 true 即可生效。
+   */
+  SGS.isLord = function (player) {
+    return !!(player && player.isLord === true);
+  };
+
+  /**
    * 按势力排序角色列表：先比势力在 `FACTION_ORDER` 中的位次（未知势力排最后），
-   * 同势力内**保持传入顺序** = 角色登场先后（脚本引入顺序 = 加入项目的顺序）。
+   * 同势力内：**领衔角色**（`char.pickLead === true`，如蜀·刘备 / 魏·曹操 / 吴·孙权）
+   * 排在同势力最前，其余保持传入顺序 = 角色登场先后（脚本引入顺序 = 加入项目的顺序）。
    * 不改原数组，返回新数组。
    * @param {Array} list 角色数据数组（{ faction, ... }）
    */
@@ -238,10 +248,12 @@
       const i = order.indexOf(c && c.faction);
       return i < 0 ? order.length : i;
     };
-    // ★ 用「原下标」做第二关键字显式保序：不依赖 sort 是否稳定实现
+    // ★ 同势力内「领衔」优先（主公武将排最前），其次按原下标保序
+    const leadRank = (c) => (c && c.pickLead === true) ? 0 : 1;
     return (list || [])
       .map((c, i) => ({ c, i }))
-      .sort((a, b) => (rank(a.c) - rank(b.c)) || (a.i - b.i))
+      .sort((a, b) => (rank(a.c) - rank(b.c)) ||
+        (leadRank(a.c) - leadRank(b.c)) || (a.i - b.i))
       .map((x) => x.c);
   };
 
@@ -307,17 +319,37 @@
    * UI 用它点亮右下技能按钮，Game 用它分发行动，AI 用它决定是否发动。
    * 全部只读玩家当前 skill 视图，因此涅槃后动态获得的技能自动参与。
    */
-  SGS.findSkillAction = function (player, name, scene) {
-    const sk = player && (player.skill || (player.char && player.char.skill));
-    if (!sk || !name || !sk.actions) return null;
+  SGS.findSkillAction = function (player, name, scene, game) {
     const sc = scene || 'play';
-    return sk.actions.find((a) => a && a.name === name &&
-      (a.scenes || ['play']).indexOf(sc) >= 0) || null;
+    const sk = player && (player.skill || (player.char && player.char.skill));
+    if (sk && name && sk.actions) {
+      const own = sk.actions.find((a) => a && a.name === name &&
+        (a.scenes || ['play']).indexOf(sc) >= 0);
+      if (own) return own;
+    }
+    // ★ 客座主动技（`skill.guestActions`）：技能属于别的角色，但由当前玩家
+    //   在自己的场景里发动 —— 典型是【张角·黄天】主公技：其他群势力角色
+    //   于其出牌阶段交给张角一张【闪】或♠手牌。由 guestActions 的 usable
+    //   判断「这名玩家此刻是否可以用它」。
+    if (!name || !game || !Array.isArray(game.players)) return null;
+    for (const owner of game.players) {
+      if (!owner || owner === player) continue;
+      const osk = (owner.char && owner.char.skill) || null;
+      const list = osk && osk.guestActions;
+      if (!Array.isArray(list)) continue;
+      const a = list.find((x) => x && x.name === name &&
+        (x.scenes || ['play']).indexOf(sc) >= 0);
+      if (!a) continue;
+      if (typeof a.usable !== 'function' || a.usable(player, sc, game, owner)) {
+        return a;
+      }
+    }
+    return null;
   };
 
   /** 这个一次性技能此刻能否发动（每局一次的状态记在 player.usedSkillActions） */
   SGS.canUseSkillAction = function (player, name, scene, game) {
-    const action = SGS.findSkillAction(player, name, scene);
+    const action = SGS.findSkillAction(player, name, scene, game);
     if (!action) return false;
     // once!==false 的是限定技（每局一次）；翦灭这类「出牌阶段限一次」
     // 自己用 usable 判断本回合状态，不写进 usedSkillActions。
@@ -336,10 +368,30 @@
    *   敌方角色池），AI 侧调用时应把对局传进来；不传时技能自己容错。
    */
   SGS.availableSkillActions = function (player, scene, game) {
+    const sc = scene || 'play';
     const sk = player && (player.skill || (player.char && player.char.skill));
-    if (!sk || !sk.actions) return [];
-    return sk.actions.filter((a) => a &&
-      SGS.canUseSkillAction(player, a.name, scene, game));
+    const out = (sk && sk.actions ? sk.actions : []).filter((a) => a &&
+      SGS.canUseSkillAction(player, a.name, sc, game));
+    // ★ 其他角色 skill.guestActions 里当前玩家可发动的（【黄天】）：AI 的
+    //   主动技循环 / 可用性查询同样能拿到；自己的常规技能按钮不受影响。
+    if (game && Array.isArray(game.players)) {
+      const seen = new Set(out.map((a) => a.name));
+      for (const owner of game.players) {
+        if (!owner || owner === player) continue;
+        const osk = (owner.char && owner.char.skill) || null;
+        const list = osk && osk.guestActions;
+        if (!Array.isArray(list)) continue;
+        for (const a of list) {
+          if (!a || seen.has(a.name)) continue;
+          if ((a.scenes || ['play']).indexOf(sc) < 0) continue;
+          if (SGS.canUseSkillAction(player, a.name, sc, game)) {
+            out.push(a);
+            seen.add(a.name);
+          }
+        }
+      }
+    }
+    return out;
   };
 
   /** 由 ui.js 注入的日志函数，纯逻辑层可在没有 UI 的环境里安全调用 */

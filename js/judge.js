@@ -131,6 +131,54 @@
     return list.slice(i).concat(list.slice(0, i));
   }
 
+  /** 判定牌是否已在弃牌堆里（【鬼才】/【鬼道】的改判牌先由技能弃置） */
+  function inDiscard(game, card) {
+    const pile = game && game.deck && game.deck.discardPile;
+    return !!(card && Array.isArray(pile) &&
+      pile.some((c) => c === card || (c && card.id != null && String(c.id) === String(card.id))));
+  }
+
+  /** 把旧判定牌弃入弃牌堆；已在弃牌堆（上一轮改判打出的牌）则不重复入堆 */
+  function discardOld(game, card) {
+    if (!card) return;
+    if (inDiscard(game, card)) return;
+    game.deck.discard(card);
+  }
+
+  /**
+   * ★【鬼道】这类「替换后**获得**原判定牌」的改判：把被换掉的旧判定牌
+   *   从弃牌堆（若是前一手的改判牌）/ 展示区移出，放进 toPlayer 手牌。
+   */
+  async function giveOldJudgeCard(game, toPlayer, oldCard, ui) {
+    if (!toPlayer || !oldCard) return;
+    if (game.aborted) { discardOld(game, oldCard); return; }
+    const pile = game.deck && game.deck.discardPile;
+    if (Array.isArray(pile)) {
+      const i = pile.indexOf(oldCard);
+      if (i >= 0) pile.splice(i, 1);
+    }
+    const commit = () => {
+      if ((toPlayer.hand || []).indexOf(oldCard) < 0) toPlayer.hand.push(oldCard);
+      if (ui && typeof ui.render === 'function') ui.render(game);
+    };
+    try {
+      if (typeof game.presentCard === 'function') {
+        await game.presentCard(oldCard, toPlayer, {
+          dest: toPlayer.isHuman ? 'hand' : 'ai-hero',
+          toPlayer: toPlayer, faceDown: false,
+          onArrive: commit
+        });
+        commit();
+      } else {
+        commit();
+      }
+    } catch (e) { commit(); }
+    if (typeof game.noteHandGained === 'function') game.noteHandGained(toPlayer);
+    log(toPlayer.name + ' 获得被替换的判定牌【' +
+      ((oldCard.rank || '') + (oldCard.suit || '') +
+        (oldCard.name ? ' ' + oldCard.name : '')) + '】。', 'sys');
+  }
+
   /**
    * 执行一次判定。
    * @param {object} game   Game 实例（提供 deck / ui / players）
@@ -210,7 +258,16 @@
         //   改判 AI 要据此判断「改完之后技能 / 锦囊是命中还是不中」，必须透传。
         isEffective: (typeof opts.isEffective === 'function') ? opts.isEffective : null
       };
-      const replacement = await p.hook('modifyJudge', game, player, card, ctx);
+      const rawReplacement = await p.hook('modifyJudge', game, player, card, ctx);
+      // ★ 兼容两种返回：直接返回新判定牌；或 `{ card: 新判定牌, takeOld: 角色 }`
+      //   表示「被替换下来的旧判定牌交给该角色」（【鬼道】：旧判定牌进张角手牌）。
+      let replacement = rawReplacement;
+      let takeOld = null;
+      if (rawReplacement && rawReplacement.card && !rawReplacement.type &&
+          !rawReplacement.judgeOverride) {
+        replacement = rawReplacement.card;
+        takeOld = rawReplacement.takeOld || null;
+      }
       if (!replacement || replacement === card) continue;
       // ★ 只改结果不改牌（【真仪·紫微】）：牌不动、不弃置，只换结果覆盖值
       if (replacement.judgeOverride) {
@@ -229,7 +286,9 @@
         }
         continue;
       }
-      game.deck.discard(card);                  // 被改掉的旧判定牌立即弃置
+      // 被改掉的旧判定牌：默认弃置；【鬼道】takeOld 则移交给该角色手牌
+      if (takeOld) await giveOldJudgeCard(game, takeOld, card, ui);
+      else discardOld(game, card);
       card = replacement;
       modified = true;
       // 换了一张牌 → 之前那张牌上的结果覆盖作废（新牌有自己的判定结果）
@@ -276,7 +335,7 @@
         }
         continue;
       }
-      game.deck.discard(card);                  // 被改掉的旧判定牌立即弃置
+      discardOld(game, card);                   // 被改掉的旧判定牌立即弃置
       card = replacement;
       modified = true;
       override = null;
@@ -326,7 +385,9 @@
     }
     // ★ card.virtual：技能凭空造出的判定结果（历史实现的兼容分支）——
     //   没有实体牌，绝不能塞进弃牌堆（否则牌堆里会多出一张假牌）。
-    if (!opts.keepCard && !takenByJudge && !card.virtual) game.deck.discard(card);
+    // ★ 改判牌（鬼才 / 鬼道）在判定位阶已由技能弃置进弃牌堆，不要重复入堆
+    //   （否则洗牌时同一张牌对象会被摸到两次）。
+    if (!opts.keepCard && !takenByJudge && !card.virtual) discardOld(game, card);
     if (ui && typeof ui.render === 'function') ui.render(game);
 
     return {

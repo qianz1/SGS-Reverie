@@ -653,11 +653,27 @@
      *   只在体力真正增加时播；满血 / 已到上限时不播，也不溢出。
      * @returns {number} 实际回复点数
      */
-    healPlayer(player, amount) {
+    async healPlayer(player, amount) {
       if (this.aborted) return 0;    // 旧局已中止：不再改体力 / 播加血音效
       if (!player) return 0;
+      amount = amount || 1;
+      // ★「回复体力改为…」钩子（孙权主公技【救援】）：在真正加血之前询问
+      //   **其他角色**的技能；返回 true = 本次回复已被改写成别的效果
+      //   （通常由钩子自己完成：令主公回复体力 + 回复者摸牌），这里不再加血、
+      //   不播加血音效，返回 0。
+      if (Array.isArray(this.players)) {
+        for (const q of this.players) {
+          if (!q || q === player || q.dead) continue;
+          if (!q.skill || typeof q.hook !== 'function') continue;
+          let replaced = false;
+          try {
+            replaced = await q.hook('healReplace', this, player, amount);
+          } catch (e) { replaced = false; }
+          if (replaced) return 0;
+        }
+      }
       const before = player.hp;
-      player.hp = Math.min(player.maxHp, player.hp + (amount || 1));
+      player.hp = Math.min(player.maxHp, player.hp + amount);
       const gained = player.hp - before;
       if (gained > 0) {
         try {
@@ -671,7 +687,8 @@
         for (const q of this.players) {
           if (!q || q === player || q.dead) continue;
           if (!q.skill || typeof q.hook !== 'function') continue;
-          try { q.hook('onOtherHealed', this, player, gained); } catch (e) { /* 忽略 */ }
+          // ★ 钩子统一 await（【先辅】等可能继续连锁回复；不再假定同步）
+          try { await q.hook('onOtherHealed', this, player, gained); } catch (e) { /* 忽略 */ }
         }
       }
       return gained;
@@ -1161,9 +1178,9 @@
      * @param {object} card   实际打出的实体牌
      * @param {string} how    'use' = 使用，'play' = 打出
      */
-    async noteCardPlayed(player, card, how) {
+    async noteCardPlayed(player, card, how, asType) {
       if (!player || !card || !this.players) return;
-      // 回合内不触发：涯角的时机是「回合外」
+      // 回合内不触发：涯角 / 主公技摸牌都要求「其回合外」
       if (this.actor === player) return;
       if (player.dead || this.over) return;
       // 只认手牌：装备区 / 判定区的牌离场不算「使用或打出手牌」
@@ -1173,20 +1190,44 @@
         // 仍在装备区 / 判定区 → 不是手牌，直接跳过。
         if (entry && entry.zone !== 'hand') return;
       }
+      const how2 = how || 'use';
+      // ★ 实际使用的牌型（转化牌如龙胆【闪】当【杀】打出 → asType='sha'）；
+      //   不传时按牌面 card.type。
+      const effType = asType || card.type || '';
+      // ① 角色自己的「回合外使用/打出手牌后」（【涯角】）
       const hook = player.skill && player.skill.onCardPlayedOutOfTurn;
-      if (typeof hook !== 'function') return;
-      // 防重入：涯角自己不会再「使用或打出」牌，但给出牌 / 弃牌的过程
-      // 可能触发别的结算，这里仍加一道闸，保证一次出牌只结算一次涯角。
-      if (player._yajiaoBusy) return;
-      player._yajiaoBusy = true;
-      try {
-        await hook(this, player, card, how || 'use');
-      } catch (e) {
-        if (typeof console !== 'undefined' && console.warn) {
-          try { console.warn('[yajiao] 回合外出牌钩子异常', e); } catch (e2) { /* 忽略 */ }
+      if (typeof hook === 'function' && !player._yajiaoBusy) {
+        // 防重入：涯角自己不会再「使用或打出」牌，但给出牌 / 弃牌的过程
+        // 可能触发别的结算，这里仍加一道闸，保证一次出牌只结算一次涯角。
+        player._yajiaoBusy = true;
+        try {
+          await hook(this, player, card, how2);
+        } catch (e) {
+          if (typeof console !== 'undefined' && console.warn) {
+            try { console.warn('[yajiao] 回合外出牌钩子异常', e); } catch (e2) { /* 忽略 */ }
+          }
+        } finally {
+          player._yajiaoBusy = false;
         }
-      } finally {
-        player._yajiaoBusy = false;
+      }
+      // ② 其他角色的「主公技：同势力角色回合外使用/打出/替主公使用打出
+      //    【杀】/【闪】→ 其可令主公摸一张牌」（【激将】/【护驾】）。
+      //    逐个通知其他存活角色，由各自主人技钩子判断势力 / 每回合限一次。
+      for (const q of this.players) {
+        if (!q || q === player || q.dead) continue;
+        if (!q.skill || typeof q.hook !== 'function') continue;
+        if (typeof q.skill.onOtherPlayedOutOfTurn !== 'function') continue;
+        if (q._lordPlayBusy || player.dead || this.over) continue;
+        q._lordPlayBusy = true;
+        try {
+          await q.hook('onOtherPlayedOutOfTurn', this, player, card, how2, effType);
+        } catch (e) {
+          if (typeof console !== 'undefined' && console.warn) {
+            try { console.warn('[lord] 回合外同势力出牌钩子异常', e); } catch (e2) { /* 忽略 */ }
+          }
+        } finally {
+          q._lordPlayBusy = false;
+        }
       }
     }
 
@@ -1491,7 +1532,7 @@
               this.ui.markTrickStatus(card.id, 'ok');
             }
             // ★【闪电】固定走 09 号作用音效（优先于普通雷电属性规则）
-            await this.damage(p, null, 3, 'thunder', { sound: 'shandian' });
+            await this.damage(p, null, 3, 'thunder', { sound: 'shandian', card });
           } else {
             if (this.ui && typeof this.ui.markTrickStatus === 'function') {
               this.ui.markTrickStatus(card.id, 'fail');
@@ -2051,7 +2092,7 @@
       // ★ 第 4 个参数把 game 交给 usable()：有的技能的可发动性要看场上局势
       //   （【剑合】需要「还没被指定过的目标」、【离间】需要两名男性角色）。
       if (!SGS.canUseSkillAction(player, name, scene, this)) return false;
-      const action = SGS.findSkillAction(player, name, scene);
+      const action = SGS.findSkillAction(player, name, scene, this);
       if (!action) return false;
       if (action.once !== false) {
         if (!player.usedSkillActions) player.usedSkillActions = {};
@@ -2201,7 +2242,7 @@
         }
         return false;
       }
-      this.healPlayer(player, heal);
+      await this.healPlayer(player, heal);
       if (SGS.log) {
         SGS.log(player.name + ' 失去装备区里的【' + card.name + '】，回复 ' +
           heal + ' 点体力，至 ' + player.hp + '/' + player.maxHp + '。', 'heal');
@@ -2228,7 +2269,7 @@
         });
         await this.discardConsumed(p, real);
       }
-      this.healPlayer(p, 1);
+      await this.healPlayer(p, 1);
       if (SGS.log) {
         const head = opts.skillName
           ? p.name + ' 发动【' + opts.skillName + '】，将【' + card.name + '】当【桃】使用'
@@ -2299,7 +2340,7 @@
           '普通【杀】（无点数花色，不带火 / 雷属性伤害）。', 'sys');
       }
       return await this.useSha(p, asSha, true, null,
-        { consumed: true, equipConvert: true });
+        { consumed: true, equipConvert: true, sourceCards: cards.slice() });
     }
 
     /**
@@ -2344,7 +2385,7 @@
 
       if (conv.to === 'tao') {
         await this.noteUsedCard(p, pair.real[0], { asType: 'tao' });
-        this.healPlayer(p, 1 + (pair.red ? 1 : 0));
+        await this.healPlayer(p, 1 + (pair.red ? 1 : 0));
         if (SGS.log) {
           SGS.log(p.name + ' 回复至 ' + p.hp + '/' + p.maxHp + '。', 'heal');
         }
@@ -2369,7 +2410,8 @@
           convertTo: conv.asType || null,
           damageBonus: pair.red ? 1 : 0,
           noShaCount: !!opts.noShaCount,
-          skillName: pair.skillName
+          skillName: pair.skillName,
+          sourceCards: pair.real.slice()
         });
       }
 
@@ -2459,7 +2501,7 @@
       const conv = used && used.conversion;
       const pair = await this.takePairCards(target, used && used.cards, conv, 'brink');
       if (!pair) return false;
-      this.healPlayer(target, 1 + (pair.red ? 1 : 0));
+      await this.healPlayer(target, 1 + (pair.red ? 1 : 0));
       if (SGS.log) {
         SGS.log(target.name + ' 回复至 ' + Math.max(0, target.hp) + '/' +
           target.maxHp + '。', 'heal');
@@ -3150,11 +3192,21 @@
       // ★ opts.realCard：渐营等「当作牌」只用于规则判定，飞牌 / 离手 /
       //   进弃牌堆都用原来的实体牌，弃牌堆不会被改写成别的基本牌。
       const real = opts.realCard || card;
+      // ★ 这张【杀】对应的全部实体牌（伤害来源牌）：丈八蛇矛 / 龙魂是两张，
+      //   普通杀 / 渐营是一张，锦织的虚拟牌是零张。由 damage 传给【奸雄】。
+      const sourceCards = Array.isArray(opts.sourceCards)
+        ? opts.sourceCards.filter((c) => c && !c.virtual)
+        : ((real && !real.virtual) ? [real] : []);
+      // ★ opts.supplier（【激将】主公技）：这张【杀】的实体牌来自**另一名
+      //   角色**的响应（如蜀势力角色替刘备打出【杀】）。规则上视为由
+      //   attacker（主公）使用，但飞牌 / 离手 / 弃置必须作用在实体牌持有者身上。
+      const supplier = opts.supplier || null;
+      const cardOwner = supplier || attacker;
       // ★【弼昏】（张华，锁定技）：手牌数 > 手牌上限时，使用牌指定其他角色
       //   为目标会被**取消** —— 只有一个目标时这张牌交给该目标；
       //   多个目标（方天画戟）则整张牌取消、置入弃牌堆。
-      //   方天画戟的追加结算（opts.consumed）不重复触发。
-      if (!opts.consumed) {
+      //   方天画戟的追加结算（opts.consumed）不重复触发。（借来的牌不走）
+      if (!opts.consumed && !supplier) {
         const only = [target].concat(extraTargets || [])
           .filter((t) => t && t !== attacker);
         if (only.length >= 1 && typeof attacker.hook === 'function' &&
@@ -3172,10 +3224,12 @@
         }
       }
       if (!opts.consumed) {
-        await this.presentCard(real, attacker, {
-          asName: converted ? convertedName : null
+        await this.presentCard(real, cardOwner, {
+          asName: converted ? convertedName : null,
+          // 借来的牌从持有者（响应者）处起飞：人类从手牌区、AI 从角色框
+          from: supplier ? (cardOwner.isHuman ? undefined : 'hero') : undefined
         });
-        await this.discardConsumed(attacker, real);
+        await this.discardConsumed(cardOwner, real);
       }
       // ★ 方天画戟的额外目标会复用本次杀（consumed/noShaCount），
       //   不能再写一次出牌记录，否则【渐营】会误判成「又用了一张牌」。
@@ -3198,7 +3252,13 @@
         // ★【涯角】：回合外使用【杀】（借刀杀人等）同样触发；
         //   借刀那条路径的杀由 tricks.js 先消耗再以 consumed:true 进来，
         //   会在那边单独通知，这里不会被重复调用。
-        await this.noteCardPlayed(attacker, real, 'use');
+        if (supplier) {
+          // 响应者「替你使用【杀】」：通知其回合外出杀（涯角 / 主公技摸牌）
+          await this.noteCardPlayed(supplier, real, 'use',
+            SGS.Cards.isSha(card.type) ? card.type : 'sha');
+        } else {
+          await this.noteCardPlayed(attacker, real, 'use');
+        }
       }
       if (!opts.noShaCount) attacker.shaUsed++;
 
@@ -3262,7 +3322,12 @@
         this.playCardVoice(attacker, card,
           converted ? (convertTo || 'sha') : (card.type || 'sha'));
       }
-      const actionText = equipConvert
+      const actionText = supplier
+        ? attacker.name + ' 发动【' + (opts.skillName || '激将') + '】，' +
+          supplier.name + ' 打出一张【' + (converted ? convertedName : card.name) +
+          '】，视为由 ' + attacker.name + ' 对 ' + target.name + ' 使用【' +
+          displayName + '】'
+        : equipConvert
         ? attacker.name + ' 发动【丈八蛇矛】，将两张手牌当【杀】对 ' + target.name + ' 使用'
         : converted
           ? attacker.name + ' 发动【' + (opts.skillName || SGS.skillNameFor(attacker, 'play')) +
@@ -3370,6 +3435,17 @@
         }
         this.ui.render(this);
         await SGS.sleep(240);
+        // ★「使用 / 打出【闪】时」通知（【张角·雷击】）：实体闪 / 虚拟闪
+        //   （八卦阵、龙魂…）都算；每打出一张闪各通知一次（【无双】多张分别触发）。
+        if (!this.over && target && !target.dead &&
+            typeof target.hook === 'function') {
+          try {
+            await target.hook('onUseOrPlayCard', this, r.card || null,
+              { how: 'play', asType: 'shan' });
+          } catch (e) { /* 技能异常不影响杀结算 */ }
+        }
+        if (this.over) return false;
+        if (this.aborted) return false;
         shanResponses.push(r);
       }
       const res = shanResponses.length
@@ -3442,7 +3518,8 @@
         }
         if (revived) {
           await this.damage(target, attacker, dmg + wushuangBonus(),
-            dmgType, { armorNegated, sha: true });
+            dmgType, { armorNegated, sha: true,
+              card: sourceCards[0] || null, cards: sourceCards.slice() });
           dealt = true;
         } else if (hasGuanshi && attacker && typeof attacker.hook === 'function') {
           // ★【咆哮】：「被其他角色使用【闪】抵消后」累计 +1。
@@ -3504,7 +3581,8 @@
             if (yes) await this.qilinDiscard(attacker, target);
           }
           await this.damage(target, attacker, dmg + wushuangBonus(),
-            dmgType, { armorNegated, sha: true });
+            dmgType, { armorNegated, sha: true,
+              card: sourceCards[0] || null, cards: sourceCards.slice() });
           dealt = true;
         }
       }
@@ -4034,6 +4112,12 @@
         const virt = await target.hook('jinzhiRespond', this, need,
           reason || '', opts);
         if (virt) return virt;
+        // ★主公技【激将】/【护驾】：主公需要【杀】/【闪】时，可令其他同势力
+        //   角色替其使用 / 打出（视为由主公使用或打出）。仅主公身份可用，
+        //   技能自己负责询问、消耗响应角色的牌并返回虚拟响应；null = 继续原流程。
+        const lordVirt = await target.hook('lordAssistRespond', this, need,
+          reason || '', opts);
+        if (lordVirt) return lordVirt;
       }
 
       if (SGS.isDecider(target)) {
@@ -4086,8 +4170,10 @@
      *   藤甲火焰加伤与白银狮子减伤都不生效。
      * ★【铁索连环】：属性伤害（火 / 雷）落在连环状态角色身上时，会依次
      *   传导给其他连环角色（同来源、同程度、同属性），并重置所有受伤害者；
-     *   opts.noChain = 传导出来的伤害不再二次传导，opts.chainFixed = 伤害点数
-     *   已经固定，不再因目标自己的藤甲再次 +1。opts.sha = 这是【杀】的伤害，
+     *   opts.noChain = 传导出来的伤害不再二次传导，opts.chainFixed = 传导伤害
+     *   （点数沿用上游已结算值；古锭刀 / 玉清这类「造成伤害时」加伤不再重复，
+     *   但**受击者自己的【藤甲】**仍对传导来的火焰伤害 +1 —— 每次传导是一个
+     *   新的受伤害事件，由该目标自己的防具修正）。opts.sha = 这是【杀】的伤害，
      *   才参与「造成伤害时」【古锭刀】加伤（绝情转体力流失时不参与）。
      */
     async damage(target, source, amount, dmgType, opts) {
@@ -4103,6 +4189,17 @@
       //   受击特效、濒死 / 阵亡结算完全照常。
       const asLoss = !!(source && typeof source.hook === 'function' &&
         source.hook('damageAsLoss', target, amount, dmgType, opts));
+      // ★「造成伤害的牌」= 实体牌列表（可 0 / 1 / 多张）：
+      //   · 丈八蛇矛两张手牌当杀 → 两张都在列表里（【奸雄】全拿）；
+      //   · 龙魂两张同花色当杀 → 两张都算；
+      //   · 锦织 / 仁德等虚拟牌没有实体牌 → 空列表（一张都不拿）；
+      //   · 铁索连环传导的是**初始伤害牌**（如火杀 / 火攻 / 闪电），不是
+      //     铁索连环自己 —— 传导调用方把同一份 dmgCards 透传下去。
+      const dmgCards = (Array.isArray(opts.cards)
+        ? opts.cards
+        : (opts.card ? [opts.card] : []))
+        .filter((c) => c && !c.virtual)
+        .filter((c, i, arr) => arr.findIndex((x) => String(x.id) === String(c.id)) === i);
       // ★【古锭刀】：锁定技，【杀】「造成伤害时」目标无手牌则伤害 +1。
       //   绝情把整次伤害改为失去体力，不存在「造成伤害」这个时点，因此吃不到；
       //   所以必须放在 asLoss 判定之后（和藤甲加伤同一层），不能在 useSha 里预处理。
@@ -4110,8 +4207,10 @@
       const gudingBonus = (!asLoss && opts.sha && !opts.chainFixed && source &&
         typeof this.shaDamageAmount === 'function')
         ? this.shaDamageAmount(source, target, 0) : 0;
-      // ★ 传导伤害「同程度」：沿用上游已经算好的点数，不再叠加藤甲加伤
-      const fireBonus = (!asLoss && !armorNegated && !opts.chainFixed &&
+      // ★ 传导伤害「同程度」：伤害点数沿用上游已算好的值（total），
+      //   但**受击者自己的【藤甲】**照常对该次火焰伤害 +1（传导目标穿藤甲
+      //   也要加成；上游目标的藤甲加伤已经包含在传入的 amount 里）。
+      const fireBonus = (!asLoss && !armorNegated &&
         dmgType === 'fire' && SGS.Equipment)
         ? SGS.Equipment.fireDamageBonus(target) : 0;
       // ★【真仪·玉清】（张琪瑛）：来源「造成伤害时」可以令此伤害 +1。
@@ -4191,8 +4290,11 @@
         target.turnDamageCount = (target.turnDamageCount || 0) + 1;
         const dmgHook = target.skill && target.skill.onDamaged;
         if (typeof dmgHook === 'function') {
+          // ★ info.cards = 造成这次伤害的**全部实体牌**（0 / 1 / 多张）；
+          //   info.card 保留第一张兼容旧钩子。虚拟牌 / 无牌伤害为空。
           await dmgHook(this, target, target.turnDamageCount,
-            { amount: total, source: source, dmgType: dmgType });
+            { amount: total, source: source, dmgType: dmgType,
+              card: dmgCards[0] || null, cards: dmgCards.slice() });
         }
       }
 
@@ -4265,7 +4367,10 @@
           this.ui.render(this);
           await this.damage(p, chainSource, total, dmgType, {
             noChain: true, chainFixed: true,
-            sound: opts.sound    // 火攻 / 闪电的固定音效随传导沿用
+            sound: opts.sound,   // 火攻 / 闪电的固定音效随传导沿用
+            // ★ 传导伤害拿的是**造成初始伤害的牌**（如火杀 / 火攻 / 闪电…），
+            //   绝不是【铁索连环】本身；曹操因传导受伤时能获得那张初始牌。
+            card: dmgCards[0] || null, cards: dmgCards.slice()
           });
           if (this.over) return;
         }
@@ -4398,7 +4503,7 @@
         this.playCardVoice(target, card, asName ? 'tao' : card.type);
         await this.presentCard(card, target, { dest: 'showcase', asName: asName });
         await this.discardConsumed(target, card);
-        this.healPlayer(target, 1);
+        await this.healPlayer(target, 1);
         // ★【真仪·后土】：濒死自救时「一张牌当【桃】」同样消耗标记
         if (typeof target.hook === 'function') {
           await target.hook('onRescueTao', this, target,
@@ -4533,7 +4638,7 @@
             note: used.asName ? null : '濒死求桃'
           });
           await this.discardConsumed(p, used.card);
-          this.healPlayer(target, 1);
+          await this.healPlayer(target, 1);
           // ★【真仪·后土】（张琪瑛）：这样用掉的那张「牌当【桃】」消耗标记
           if (typeof p.hook === 'function') {
             await p.hook('onRescueTao', this, target, used);

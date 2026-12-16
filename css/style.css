@@ -1313,6 +1313,19 @@ body input, body textarea, body [contenteditable="true"] {
   color: #f0d79b;
 }
 .judge-area .judge-mark.fallback { font-size: clamp(27px, 4.2vh, 39px); }
+/* ★ 主公技【黄天】：手牌区右上方的独立入口（与判定区标记同一行） */
+.huangtian-area {
+  position: absolute;
+  right: 25vw;
+  bottom: calc(1vh + var(--hand-h) + 6px);
+  z-index: 7;
+  display: flex; align-items: center;
+}
+.huangtian-area.hidden { display: none; }
+.huangtian-area .btn.huangtian-btn {
+  padding: clamp(3px, .6vh, 6px) clamp(9px, 1.1vw, 14px);
+  font-size: clamp(10px, 1.35vh, 13px);
+}
 .hand {
   display: flex; align-items: flex-end; justify-content: center;
   gap: var(--hand-gap);

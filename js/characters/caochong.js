@@ -331,7 +331,7 @@
       // 回复体力至 1 点（可能要从负数回到 1，所以补的是 1 - hp）
       if (dying.hp < 1) {
         const need = 1 - dying.hp;
-        if (typeof game.healPlayer === 'function') game.healPlayer(dying, need);
+        if (typeof game.healPlayer === 'function') await game.healPlayer(dying, need);
         else dying.hp = 1;
       }
       if (SGS.log) {

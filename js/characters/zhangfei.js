@@ -48,7 +48,7 @@
   async function tishen(game, player) {
     const before = player.hp;
     const healed = (typeof game.healPlayer === 'function')
-      ? game.healPlayer(player, Math.max(0, player.maxHp - player.hp))
+      ? await game.healPlayer(player, Math.max(0, player.maxHp - player.hp))
       : 0;
     if (typeof game.ui === 'object' && game.ui && typeof game.ui.render === 'function') {
       game.ui.render(game);

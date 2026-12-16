@@ -48,7 +48,8 @@
   const VOICE_DIR = 'assets/voices/';
   const CARD_DIR = VOICE_DIR + 'cards/';
   const SOUND_DIR = 'assets/sounds/';
-  const BGM_VOLUME = 0.34;
+  // ★ 背景音乐整体上限 = 原基准 0.34 的 60%（用户口径：改后的 100% = 原 60%）
+  const BGM_VOLUME = 0.204;
   const VOICE_VOLUME = 0.9;
   const CARD_VOLUME = 0.9;
   const EFFECT_VOLUME = 0.85;
@@ -178,7 +179,16 @@
     '烈誓': 'LieShi',
     '点盏': 'DianZhan',
     '还阴': 'HuanYin',
-    '蹈节': 'DaoJie'
+    '蹈节': 'DaoJie',
+    '仁德': 'RenDe',
+    '激将': 'JiJiang',
+    '奸雄': 'JianXiong',
+    '护驾': 'HuJia',
+    '制衡': 'ZhiHeng',
+    '救援': 'JiuYuan',
+    '雷击': 'LeiJi',
+    '鬼道': 'GuiDao',
+    '黄天': 'HuangTian'
   };
 
   let bgm = null;
@@ -188,7 +198,7 @@
 
   /**
    * ★ 战斗 BGM 的用户音量档位（0~100，**相对 BGM_VOLUME 基准**，默认 100）。
-   *   顶栏滑块的语义就是它：拖到 60% = 0.34 × 60% ≈ 0.204。
+   *   顶栏滑块的语义就是它：100% = 0.204（原 0.34 的 60%），拖到 60% ≈ 0.1224。
    *   只作用于背景音乐，语音 / 牌音 / 特效各用各的常量，互不影响。
    *   纯本地表现层设置（联机两端各调各的），存 localStorage 跨局保留。
    */

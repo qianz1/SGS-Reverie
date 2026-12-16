@@ -106,7 +106,7 @@
       pick = (player.hp < player.maxHp) ? 'heal' : 'draw';
     }
     if (pick === 'heal') {
-      game.healPlayer(player, 1);
+      await game.healPlayer(player, 1);
       log(player.name + ' 回复 1 点体力，至 ' + player.hp + '/' +
         player.maxHp + '。', 'heal');
     } else {
