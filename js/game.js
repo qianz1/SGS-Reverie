@@ -52,7 +52,11 @@
       // ★ 斗地主也算「多阵营」：地主 A / 农民 B，复用 2v2 的队友、阵营、
       //   胜负与拆顺口径；两者差别只在起手牌 / 座次 / 身份技能，下面逐处区分。
       this.ddzMode = this.mode === 'ddz';
-      const teamMode = this.mode === '2v2' || this.ddzMode;
+      // ★ 军争（身份局）：5 人 / 8 人，身份 = 主忠 / 反贼 / 内奸多阵营。
+      //   复用 team 字段做阵营（camp）判断，但胜负 / 奖惩 / 亮身份完全不同。
+      this.junzhengMode = this.mode === 'junzheng';
+      this.identityMode = this.junzhengMode;
+      const teamMode = this.mode === '2v2' || this.ddzMode || this.junzhengMode;
       this.teamMode = teamMode;
       let aiChar = (opts.remoteCharId && chars[opts.remoteCharId]) || null;
       if (!aiChar && this.mode === '1v1' && others.length) {
@@ -74,7 +78,13 @@
           p.seat = r.seat;
           p.nickname = r.nickname || '';
           p.isRemote = !p.isHuman && !!r.isRemote;
-          if (teamMode) p.team = SGS.teamOfSeat(p.seat);
+          if (this.mode === '2v2') p.team = SGS.teamOfSeat(p.seat);
+          if (this.identityMode) {
+            p.identity = r.identity || null;
+            p.isLord = p.identity === 'lord';
+            p.identityRevealed = p.isLord;
+            p.team = (SGS.Junzheng ? SGS.Junzheng.campOf(p.identity) : '') || p.team;
+          }
           return p;
         }).sort((a, b) => a.seat - b.seat);
         this.human = this.players.find((p) => p.isHuman) || this.players[0];
@@ -136,11 +146,13 @@
         if (!p.seat) p.seat = i + 1;
         // ★ 2v2 阵营跟着座位号走（1/4 = A，2/3 = B）；其它模式不设置，
         //   identityOf() 会退回「主 / 敌」。
-        if (teamMode) p.team = SGS.teamOfSeat(p.seat);
+        if (this.mode === '2v2') p.team = SGS.teamOfSeat(p.seat);
       });
       }
       // ★ 斗地主：按座位定身份（一号位 = 地主），挂上模式技能并补体力上限。
       if (this.ddzMode) this.applyDdzRoles(opts);
+      // ★ 军争：按 roster.identity 定阵营 / 主公（体力上限 +1）。
+      if (this.identityMode) this.applyJunzhengRoles();
       // ★【伤逝】桥接：Player.removeCard() 移走手牌后回到这里复查
       //   「手牌数 < X」；同时保留失血时的复查（X 变大也会让条件成立）。
       //   ★ 这里只【排队】，不在当前同步栈里立刻摸牌 —— 见 queueHandBelowX。
@@ -214,6 +226,37 @@
         this.landlord = lord;
       }
       this.landlord = lord || null;
+    }
+
+    /**
+     * ★ 军争（身份局）身份结算：
+     *   · identity：'lord' / 'loyal' / 'rebel' / 'renegade'（由开局 roster 下发）；
+     *   · 阵营 team：主忠 = 'lord'，反贼 = 'rebel'，内奸 = 'renegade'（各自独立）；
+     *     既有 isTeammate / teammatesOf / AI 队友判断 / 求桃只救队友等逻辑
+     *     全部自动复用 —— 主公与忠臣互相视为队友，反贼之间互相视为队友，
+     *     内奸没有队友；
+     *   · 主公（一号位）体力上限 +1 并回满；isLord = true（主公技开关）；
+     *   · 仅主公身份公开，其余身份在阵亡时亮出。
+     */
+    applyJunzhengRoles() {
+      const list = this.players || [];
+      list.forEach((p) => {
+        if (!p) return;
+        if (!p.identity) p.identity = Number(p.seat) === 1 ? 'lord' : 'rebel';
+        p.isLord = p.identity === 'lord';
+        p.identityRevealed = p.isLord;
+        p.team = (SGS.Junzheng ? SGS.Junzheng.campOf(p.identity) : '') || p.team;
+      });
+      const lord = list.find((p) => p && p.identity === 'lord') ||
+        list.find((p) => Number(p.seat) === 1) || null;
+      if (lord) {
+        lord.isLord = true;
+        lord.identity = 'lord';
+        lord.identityRevealed = true;
+        lord.maxHp = (lord.maxHp || 4) + 1;
+        lord.hp = lord.maxHp;
+        this.lord = lord;
+      }
     }
 
     /**
@@ -736,8 +779,10 @@
       }
       if (target.hp <= 0) await this.brink(target);
       if (target.hp <= 0 && !this.over) {
-        await this.onDeath(target);
-        if (this.teamMode) {
+        await this.onDeath(target, opts.source || null);
+        if (this.identityMode) {
+          if (this.checkIdentityWin()) this.gameOver(null);
+        } else if (this.teamMode) {
           // ★ 2v2：只有「一个阵营全灭」才结束对局
           if (this.wipedTeam()) this.gameOver(opts.source || null);
         } else {
@@ -1239,7 +1284,7 @@
      */
     dealStartHands() {
       this.players.forEach((p) => {
-        const n = (this.teamMode && p.seat === 4) ? 5 : 4;
+        const n = (this.mode === '2v2' && p.seat === 4) ? 5 : 4;
         p.draw(this.deck, n);
         if (SGS.log) SGS.log(p.name + ' 获得 ' + n + ' 张起手牌。', 'sys');
       });
@@ -1260,23 +1305,34 @@
         //     AI」都会在另一半屏幕上变成错的（客机看到的「你」其实是主机）。
         if (this.mode && this.players.length) {
           const seats = this.players.map((p) =>
-            SGS.seatLabel(p.seat) + '号位 ' + p.name).join('，');
+            SGS.seatLabel(p.seat) + '号位 ' + p.name +
+            (this.identityMode && p.isLord ? '（主公）' : '')).join('，');
           SGS.log('本局座次：' + seats + '；' + this.actor.name + ' 先手。', 'turn');
         }
         SGS.log(
           this.teamMode
             ? '对局开始：' + this.players.map((p) =>
-                '【' + p.name + '·' + p.skill.name + '】').join(' VS ')
+                '【' + p.name + '·' + p.skill.name + '】').join(
+                this.identityMode ? ' / ' : ' VS ')
             : '对局开始：【' + h.name + '·' + h.skill.name + '】 VS 【' +
                 a.name + '·' + a.skill.name + '】',
           'turn'
         );
-        if (this.ddzMode) {
+        if (this.identityMode) {
+          const conf = SGS.Junzheng ? SGS.Junzheng.COUNTS[this.players.length] : null;
+          const desc = conf
+            ? (conf.lord + ' 主公 · ' + conf.loyal + ' 忠臣 · ' +
+               conf.rebel + ' 反贼 · ' + conf.renegade + ' 内奸')
+            : (this.players.length + ' 人身份局');
+          SGS.log('军争规则（' + desc + '）：主公体力上限 +1，仅主公身份可用主公技；' +
+            '主公与所有反贼、内奸均阵亡则主忠胜；主公阵亡则反贼胜（仅剩内奸时内奸胜）；' +
+            '内奸存活至最后即胜。击杀反贼者摸三张牌；主公击杀忠臣须弃置全部手牌与装备区牌。', 'sys');
+        } else if (this.ddzMode) {
           const lord = this.landlord;
           SGS.log('斗地主规则：' + (lord ? lord.name : '地主') + ' 为地主（一号位，' +
             '体力上限 +1，拥有【飞扬】【跋扈】）；其余两名角色为农民（互相可见手牌，' +
             '享有【共苦】）。地主或两名农民全部阵亡即告负。', 'sys');
-        } else if (this.teamMode) {
+        } else if (this.mode === '2v2') {
           SGS.log('2v2 规则：一四号位同阵营、二三号位同阵营；一方两人全部阵亡即告负。' +
             '一号位首回合少摸一张，四号位起手五张，队友阵亡时同阵营另一人摸一张。', 'sys');
         }
@@ -4271,8 +4327,11 @@
 
       if (target.hp <= 0) await this.brink(target);
       if (target.hp <= 0 && !this.over) {
-        await this.onDeath(target);
-        if (this.teamMode) {
+        await this.onDeath(target, source || null);
+        if (this.identityMode) {
+          // ★ 军争：任一身份阵营达成胜利条件即结束对局
+          if (this.checkIdentityWin()) this.gameOver(null);
+        } else if (this.teamMode) {
           // ★ 2v2：只有「一个阵营全灭」才结束对局，个别角色阵亡继续打
           if (this.wipedTeam()) this.gameOver(source);
         } else {
@@ -4305,8 +4364,10 @@
       if (!target.dead && target.hp <= 0 && !this.over) {
         await this.brink(target);
         if (target.hp <= 0 && !target.dead && !this.over) {
-          await this.onDeath(target);
-          if (this.teamMode) {
+          await this.onDeath(target, source || null);
+          if (this.identityMode) {
+            if (this.checkIdentityWin()) this.gameOver(null);
+          } else if (this.teamMode) {
             if (this.wipedTeam()) this.gameOver(source);
           } else {
             this.gameOver(source);
@@ -4345,7 +4406,8 @@
       //      每个人都完整结算（含濒死 / 阵亡）之后才轮到下一个人；
       //   ③ 传导伤害不再二次传导（noChain）。
       const elemental = !asLoss && (dmgType === 'fire' || dmgType === 'thunder');
-      if (elemental && target.chained && !opts.noChain && this.players) {
+      if (!(this.identityMode && this.over) && elemental &&
+          target.chained && !opts.noChain && this.players) {
         target.chained = false;
         const origin = (this.actor && this.actor.dead) ? target : (this.actor || target);
         const order = this.turnOrderFrom(origin, true);
@@ -4773,10 +4835,63 @@
     }
 
     /**
+     * ★ 军争击杀奖惩（在阵亡者弃牌之后、胜负判定之前结算）：
+     *   · 任意角色击杀反贼（含反贼之间互杀）→ 击杀者立即摸三张牌；
+     *   · 主公击杀忠臣 → 主公弃置全部手牌及装备区的牌（不含判定区）。
+     * 击杀者 = 造成致命伤害的来源；无来源 / 来源已阵亡 / 自伤均不触发。
+     */
+    async settleIdentityDeath(player, killer) {
+      if (!this.identityMode || !player || !SGS.Junzheng) return;
+      const validKiller = !!(killer && killer !== player && !killer.dead);
+      if (!validKiller) return;
+      if (player.identity === 'rebel') {
+        if (SGS.log) {
+          SGS.log(killer.name + ' 击杀了反贼 ' + player.name +
+            '，立即摸三张牌。', 'sys');
+        }
+        await this.drawCards(killer, 3);
+        return;
+      }
+      if (player.identity === 'loyal' && killer.identity === 'lord') {
+        const entries = (SGS.Zones && typeof SGS.Zones.disposable === 'function')
+          ? SGS.Zones.disposable(killer) : [];
+        const cards = entries.map((e) => e.card).filter(Boolean);
+        if (SGS.log) {
+          SGS.log(killer.name + '（主公）击杀了忠臣 ' + player.name +
+            '，须弃置全部手牌及装备区的 ' + cards.length + ' 张牌。', 'sys');
+        }
+        if (!cards.length) return;
+        if (typeof this.presentCards === 'function') {
+          await this.presentCards(cards, killer, {
+            dest: 'showcase', note: '误杀忠臣弃置',
+            from: killer.isHuman ? undefined : 'hero'
+          });
+        }
+        for (const card of cards) {
+          if (this.over || this.aborted || killer.dead) break;
+          await this.discardConsumed(killer, card, { discard: true });
+        }
+        this.ui.render(this);
+      }
+    }
+
+    /**
+     * ★ 军争胜负判定：满足任一阵营胜利条件时记下结果并返回 true。
+     * 具体条件见 SGS.Junzheng.evaluateWinner（纯函数，可单测）。
+     */
+    checkIdentityWin() {
+      if (!this.identityMode || !SGS.Junzheng) return false;
+      const res = SGS.Junzheng.evaluateWinner(this.players);
+      if (!res) return false;
+      this.identityWinner = res;
+      return true;
+    }
+
+    /**
      * 阵亡弃置：手牌 / 装备区 / 判定区的牌一次性全部进弃牌堆，
      * 展示区只给一条「XX阵亡弃置」描述，不逐张飞牌；之后才结算胜负。
      */
-    async onDeath(player) {
+    async onDeath(player, killer) {
       // ★ 打上「已阵亡」标记：isDead() 只等价于 hp<=0（濒死阶段也算），
       //   但【伤逝】这类「手牌数小于 X」的复查必须区分「濒死前」与「真死」，
       //   否则阵亡弃置后还会再摸牌。
@@ -4785,6 +4900,14 @@
       //   假 UI（headless 自测）没有 playDeathVoice 时静默跳过。
       if (this.ui && typeof this.ui.playDeathVoice === 'function') {
         this.ui.playDeathVoice(player);
+      }
+      // ★ 军争：非主公身份在阵亡时亮出（主公身份开局即公开）
+      if (this.identityMode) {
+        player.identityRevealed = true;
+        if (SGS.log && SGS.Junzheng) {
+          SGS.log(player.name + ' 阵亡，身份亮出：' +
+            SGS.Junzheng.roleName(player.identity) + '。', 'turn');
+        }
       }
       const cards = SGS.Zones.list(player).map((e) => e.card).filter(Boolean);
       player.hand = [];
@@ -4803,10 +4926,10 @@
           cards.length + ' 张牌。', 'dmg');
       }
       this.ui.render(this);
-      // ★ 2v2：同阵营的队友阵亡 → 另一名同阵营角色摸一张牌（鼓励配合）
-      // ★ 斗地主：只有两名农民之间才有【共苦】（摸两张 / 回 1 点体力），
-      //   地主死了直接判负、不需要这条补偿。
-      if (this.mode === '2v2') {
+      // ★ 军争奖惩：击杀反贼摸三张牌；主公击杀忠臣弃置全部手牌与装备区牌。
+      if (this.identityMode) {
+        await this.settleIdentityDeath(player, killer || null);
+      } else if (this.mode === '2v2') {
         const mate = this.teammatesOf(player, true)[0];
         if (mate) {
           if (SGS.log) {
@@ -4843,6 +4966,19 @@
         winner = (this.players || []).find((p) => p && !p.isDead()) || winner;
       }
       let win;
+      if (this.identityMode) {
+        let res = this.identityWinner;
+        if (!res && SGS.Junzheng) res = SGS.Junzheng.evaluateWinner(this.players);
+        this.identityWinner = res || { camp: '', label: '无人', winner: null };
+        const myCamp = (SGS.Junzheng && this.human)
+          ? SGS.Junzheng.campOf(this.human.identity) : '';
+        win = !!(res && myCamp && res.camp === myCamp);
+        if (SGS.log) {
+          SGS.log('🎉 对局结束：' + (res ? res.label : '无人') + ' 阵营获胜。', 'turn');
+        }
+        this.ui.showGameOver(win, this);
+        return;
+      }
       if (this.teamMode) {
         // ★ 2v2：胜负看阵营 —— 自己所在阵营还有活人就算赢（此时对方已全灭）。
         const myTeam = this.human && this.human.team;

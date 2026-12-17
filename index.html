@@ -67,17 +67,16 @@
         <span class="mode-tag">进入对局 <em>→</em></span>
       </button>
 
-      <button class="mode-item locked" data-mode="junzheng" type="button">
+      <button class="mode-item open" data-mode="junzheng" type="button">
         <span class="mode-no">04</span>
         <span class="mode-text">
           <span class="mode-name">军争</span>
-          <span class="mode-desc">八人身份 &nbsp;·&nbsp; 阵营对抗</span>
+          <span class="mode-desc">五人 / 八人身份 &nbsp;·&nbsp; 阵营对抗</span>
         </span>
-        <span class="mode-tag">敬请期待</span>
+        <span class="mode-tag">进入对局 <em>→</em></span>
       </button>
     </nav>
 
-    <p class="mode-foot">当前开放 01 单挑 / 02 组队 / 03 斗地主 &nbsp;·&nbsp; 其余模式敬请期待</p>
   </div>
 
   <!-- 右下角署名：纯装饰，不承载交互；pointer-events:none 不挡任何点击 -->
@@ -181,8 +180,12 @@
   <!-- 引导 / 描述文字移到展示区下方，避免遮挡展示区里的卡牌 -->
   <div id="hint" class="hint"></div>
 
-  <!-- 牌局记录浮层：左下 -->
-  <aside class="log-box">
+  <!-- 牌局记录浮层：左上 -->
+  <aside class="log-box" id="log-box">
+    <!-- 军争模式折叠入口：只保留这一枚按钮，点击从左上角展开 / 收起 -->
+    <button id="log-toggle" class="log-toggle" type="button" aria-expanded="false">
+      <span class="log-toggle-ico" aria-hidden="true">▸</span>牌局记录
+    </button>
     <div class="log-title">牌局记录</div>
     <div id="log" class="log" aria-label="对局日志"></div>
   </aside>
@@ -234,6 +237,9 @@
 
   <!-- 操作按钮区：手牌上方横排（由 ui.js 动态生成） -->
   <div id="actions" class="actions"></div>
+
+  <!-- 军争身份标记菜单：点击未明置角色的身份徽标弹出 -->
+  <div id="jz-mark-menu" class="jz-mark-menu hidden"></div>
 
   <!-- 玩家判定区：无需面板，图标直接贴在手牌区左上方的背景上 -->
   <div id="me-judge-area" class="judge-area">
@@ -422,6 +428,58 @@
   </div>
 </div>
 
+<!-- ★ 军争（单机）设置：选人数（5 / 8）与自己的身份 -->
+<div id="jz-setup" class="overlay team-pick jz-setup hidden">
+  <div id="jz-setup-bg-wrap" class="team-pick-bg-wrap">
+    <img id="jz-setup-bg" class="team-pick-bg" alt="">
+  </div>
+  <div class="team-pick-veil"></div>
+  <!-- 左上角返回主界面（与选将界面同款按钮，不创建对局） -->
+  <button id="btn-jz-back" class="pick-back" type="button">
+    <span class="pick-back-ico" aria-hidden="true">←</span> 返回主界面
+  </button>
+  <div class="team-pick-panel">
+    <div class="start-kicker"><i></i>MODE SETUP &nbsp;/&nbsp; 军争身份局<i></i></div>
+    <div class="team-pick-title">军争 · 身份局</div>
+    <div class="team-pick-sub">身份局五人 / 八人标准配置 · 其余角色由 AI 执掌</div>
+    <div class="jz-setup-block">
+      <div class="jz-setup-label">对局人数</div>
+      <div class="jz-opt-row">
+        <button class="jz-opt jz-opt-count active" data-count="5" type="button">五人局</button>
+        <button class="jz-opt jz-opt-count" data-count="8" type="button">八人局</button>
+      </div>
+    </div>
+    <div class="jz-setup-block">
+      <div class="jz-setup-label">你的身份</div>
+      <div class="jz-opt-row">
+        <button class="jz-opt jz-opt-role active" data-role="lord" type="button">主公</button>
+        <button class="jz-opt jz-opt-role" data-role="loyal" type="button">忠臣</button>
+        <button class="jz-opt jz-opt-role" data-role="rebel" type="button">反贼</button>
+        <button class="jz-opt jz-opt-role" data-role="renegade" type="button">内奸</button>
+      </div>
+    </div>
+    <div id="jz-setup-note" class="jz-setup-note"></div>
+    <button id="jz-setup-start" class="pick-btn" type="button">开始选将 <em>→</em></button>
+  </div>
+</div>
+
+<!-- ★ 军争（单机）选将：主公 5 张候选 / 其余 3 张候选 -->
+<div id="jz-pick" class="overlay team-pick jz-pick hidden">
+  <div id="jz-pick-bg-wrap" class="team-pick-bg-wrap">
+    <img id="jz-pick-bg" class="team-pick-bg" alt="">
+  </div>
+  <div class="team-pick-veil"></div>
+  <div class="team-pick-panel">
+    <div class="start-kicker" id="jz-pick-kicker"><i></i>CHARACTER SELECT &nbsp;/&nbsp; 军争选将<i></i></div>
+    <div class="team-pick-title" id="jz-pick-title">选择你的武将</div>
+    <div class="team-pick-sub" id="jz-pick-sub">从候选武将中选择一名</div>
+    <div id="jz-pick-info" class="tp-sys jz-pick-info hidden"></div>
+    <div id="jz-pick-cards" class="team-pick-cards"></div>
+    <div class="team-pick-foot"><span id="jz-pick-status"></span></div>
+    <p class="team-pick-tip">悬停或长按角色框查看技能 · 点角色框下方按钮确认</p>
+  </div>
+</div>
+
 <!-- 结算 -->
 <div id="result-screen" class="overlay hidden">
   <div class="panel small-panel">
@@ -490,6 +548,7 @@
 <script src="js/player.js"></script>
 <!-- ★ 斗地主模式技能（飞扬 / 跋扈 / 共苦）：不属于任何武将，跟身份绑定。 -->
 <script src="js/ddz.js"></script>
+<script src="js/junzheng.js"></script>
 <script src="js/ai.js"></script>
 <script src="js/ui.js"></script>
 <script src="js/game.js"></script>

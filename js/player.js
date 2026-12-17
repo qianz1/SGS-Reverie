@@ -523,8 +523,11 @@
       //   由 Game 按身份在开局时挂上；钩子实现见 js/ddz.js。
       this.modeSkills = [];
       this.role = null;              // 'landlord' / 'farmer'（仅斗地主模式）
-      // ★ 主公身份（主公技唯一开关；目前无身份局，默认 false，
-      //   将来身份局开局给主公置 true。见 SGS.isLord）
+      // ★ 军争（身份局）：'lord' 主公 / 'loyal' 忠臣 / 'rebel' 反贼 / 'renegade' 内奸
+      this.identity = null;
+      // 身份是否已公开：主公始终公开；其他人阵亡时公开（自己当然知道自己的）
+      this.identityRevealed = false;
+      // ★ 主公身份（主公技唯一开关；军争开局给主公置 true，见 SGS.isLord）
       this.isLord = false;
       // ★【仁德】（刘备）：出牌阶段「每名角色限一次」的已给目标 + 累计给出的张数
       //   + 「给出第二张牌」的基本牌机会是否已处理；出牌阶段开始时清空

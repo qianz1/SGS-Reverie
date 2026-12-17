@@ -358,6 +358,13 @@
       //   一律丢弃，直到新一局 bindGame() 把它清掉。没有这个开关，旧局
       //   在主循环退出前最后几次渲染会把选将层下面的战场刷回旧局面。
       this._paused = false;
+      // ★ 军争：玩家手动标记的身份（seat → 'lord'/'loyal'/'rebel'/'renegade'）
+      //   仅在身份尚未明置时生效；角色阵亡亮出真实身份后自动以真实身份为准。
+      this._jzMarks = {};
+      // ★ 军争牌局记录折叠态（默认收起，只显示左上角按钮）
+      this._jzLogOpen = false;
+      // ★ 当前身份标记菜单针对的座位（null = 菜单未打开）
+      this._jzMarkSeat = null;
     }
 
     init() {
@@ -366,6 +373,38 @@
 
       $('btn-restart').addEventListener('click', () => this.restartGame());
       $('btn-again').addEventListener('click', () => this.restartGame());
+
+      // ★ 军争牌局记录：折叠按钮（左上角），点击展开 / 收起
+      const logToggle = $('log-toggle');
+      if (logToggle && typeof logToggle.addEventListener === 'function') {
+        logToggle.addEventListener('click', (e) => {
+          if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
+          if (!this.game || !this.game.identityMode) return;
+          this._jzLogOpen = !this._jzLogOpen;
+          this.syncJzLogUI();
+        });
+      }
+      // ★ 军争身份标记菜单：点选身份 / 清除 / 点空白关闭
+      const jzMenu = $('jz-mark-menu');
+      if (jzMenu && typeof jzMenu.addEventListener === 'function') {
+        jzMenu.addEventListener('click', (e) => {
+          if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
+          const t = e && e.target && typeof e.target.closest === 'function'
+            ? e.target.closest('[data-jz-mark]') : null;
+          if (!t) return;
+          const role = (t.dataset && t.dataset.jzMark) || '';
+          this.setJzMark(this._jzMarkSeat, role);
+        });
+      }
+      if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+        document.addEventListener('click', (e) => {
+          if (this._jzMarkSeat == null) return;
+          const menu = $('jz-mark-menu');
+          if (menu && e && e.target && typeof menu.contains === 'function' &&
+              menu.contains(e.target)) return;
+          this.closeJzMarkMenu();
+        });
+      }
 
       // 顶栏玩家侧开关（AI 托管 / 技能自动摸牌）
       this.initOptions();
@@ -432,6 +471,27 @@
           guard: () => {
             const mode = this.pending && this.pending.mode;
             return mode === 'target' || mode === 'chainTargets';
+          }
+        });
+      });
+
+      // ★ 军争：点击未明置角色的身份徽标 → 弹出身份标记菜单
+      this.seatFrameIds().forEach((id) => {
+        const qEl = $(id.replace('-area', '-q'));
+        if (!qEl || !qEl.addEventListener) return;
+        const heroKey = id.replace('-area', '');
+        qEl.addEventListener('click', (e) => {
+          const handled = this.onJzBadgeClick(heroKey, qEl);
+          if (handled && e && typeof e.stopPropagation === 'function') {
+            e.stopPropagation();
+          }
+        });
+        qEl.addEventListener('pointerdown', (e) => {
+          const g = this.game;
+          const p = g && g.identityMode ? this.playerByUiKey(heroKey, g) : null;
+          if (p && this.isJzMarkable(p) && e &&
+              typeof e.stopPropagation === 'function') {
+            e.stopPropagation();
           }
         });
       });
@@ -865,6 +925,11 @@
       // ★ 新一局开始：解除「重开过渡期」的静默，旧局的残留流程从此被
       //   render 的 game 身份校验挡掉（见 restartGame）。
       this._paused = false;
+      // ★ 军争：身份标记与牌局记录折叠状态每局复位
+      this._jzMarks = {};
+      this._jzLogOpen = false;
+      this.closeJzMarkMenu();
+      this.syncJzLogUI();
       // ★ 每局回到默认值：AI 托管关闭、【伤逝/渐营】自动摸牌勾选。
       //   放在 bindGame（新开一局的唯一入口）里重置，避免上一局的勾选残留。
       if (SGS.Options) {
@@ -939,10 +1004,13 @@
       if (old && typeof old.abandon === 'function') old.abandon();
       // ⑦ 清战场
       this.clearBattlefield();
-      // ⑧ 回选将：沿用当前模式与启动回调（斗地主会重新问一次叫地主）
+      // ⑧ 回选将：沿用当前模式与启动回调（斗地主重新问叫地主；军争重新走
+      //    人数 / 身份设置与选将流程）
       const onPick = this._pickOnPick;
       const mode = this._pickMode;
-      if (typeof onPick === 'function') this.showStartScreen(onPick, mode);
+      if (mode === 'junzheng' && typeof this._junzhengRestart === 'function') {
+        this._junzhengRestart();
+      } else if (typeof onPick === 'function') this.showStartScreen(onPick, mode);
       else this.backToModeScreen();
     }
 
@@ -992,11 +1060,22 @@
             else if (el.parentNode) el.parentNode.removeChild(el);
           });
       }
-      // 结算层 / 联机房间 / 斗地主叫地主层
-      ['result-screen', 'room-screen', 'team-pick', 'ddz-call'].forEach((id) => {
+      // 结算层 / 联机房间 / 斗地主叫地主层 / 军争设置与选将层
+      ['result-screen', 'room-screen', 'team-pick', 'ddz-call',
+        'jz-setup', 'jz-pick'].forEach((id) => {
         const el = $(id);
         if (el && el.classList) el.classList.add('hidden');
       });
+      {
+        const appEl = $('app');
+        if (appEl && appEl.classList) {
+          appEl.classList.remove('seats-many', 'seats-5', 'seats-8', 'jz-mode');
+        }
+      }
+      this._jzMarks = {};
+      this._jzLogOpen = false;
+      this.closeJzMarkMenu();
+      this.syncJzLogUI();
       if (typeof document !== 'undefined' && document.body && document.body.classList) {
         document.body.classList.remove('room-picking');
       }
@@ -1341,8 +1420,7 @@
 
     /**
      * 显示开局主界面并绑定四张卡片。
-     *   · 1v1               → 淡出主界面，回调 onEnter('1v1') 进入选将流程
-     *   · 2v2 / 斗地主 / 军争 → 只弹「暂未开放」，界面不动、不创建对局
+     *   · 1v1 / 2v2 / 斗地主 / 军争 → 淡出主界面，回调 onEnter(mode)
      * 无该界面（自测 / 极简 DOM）时直接放行 1v1，保证游戏仍可启动。
      */
     showModeScreen(onEnter) {
@@ -1360,7 +1438,8 @@
         if (!btn || typeof btn.addEventListener !== 'function') return;
         btn.addEventListener('click', () => {
           const mode = (btn.dataset && btn.dataset.mode) || '';
-          if (mode !== '1v1' && mode !== '2v2' && mode !== 'ddz') {
+          if (mode !== '1v1' && mode !== '2v2' && mode !== 'ddz' &&
+              mode !== 'junzheng') {
             this.showModeToast('【' + (MODE_LABELS[mode] || '该模式') +
               '】暂未开放，敬请期待');
             return;
@@ -1368,7 +1447,12 @@
           if (screen.classList) screen.classList.add('leaving');
           const enter = this._modeEnter;
           if (enter) enter(mode);
-          const hide = () => { if (screen.classList) screen.classList.add('hidden'); };
+          const hide = () => {
+            // 若期间已通过「返回主界面」回到模式选择（leaving 被清掉），不要误隐藏
+            if (!screen.classList || screen.classList.contains('leaving')) {
+              if (screen.classList) screen.classList.add('hidden');
+            }
+          };
           if (typeof setTimeout === 'function') setTimeout(hide, 300);
           else hide();
         });
@@ -2919,6 +3003,15 @@
         ' · 体力 ' + p.hp + '/' + p.maxHp +
         (noHand ? '' : ' · 手牌 ' + (p.hand || []).length) +
         (p.role && p.role === 'landlord' ? ' · 地主' : p.role ? ' · 农民' : '') +
+        (p.identity && SGS.Junzheng
+          ? ' · 身份 ' + esc((() => {
+              const shown = (this.game && this.game.identityMode)
+                ? this.jzShownIdentity(p)
+                : ((p.identity === 'lord' || p.identityRevealed ||
+                    (this.game && this.game.human === p)) ? p.identity : null);
+              return shown ? SGS.Junzheng.roleName(shown) : '未明';
+            })())
+          : '') +
         '</div>' +
         // ★ 标记（【法箓】四象）：角色框右侧只有花色字形，这里补一行
         //   「标记：♠紫微 · ♣后土 …」，悬停 / 长按角色框就能看全称。
@@ -2942,9 +3035,10 @@
      */
     /* ---------------- 2v2：四席角色框 ---------------- */
 
-    /** 局内四个角色框的 DOM id（1v1 时后两个不存在，遍历自动跳过） */
+    /** 局内角色框的 DOM id（最多 8 席：me + ai + p2..p7；未使用的由 render 隐藏） */
     seatFrameIds() {
-      return ['me-area', 'ai-area', 'p2-area', 'p3-area'];
+      return ['me-area', 'ai-area', 'p2-area', 'p3-area',
+        'p4-area', 'p5-area', 'p6-area', 'p7-area'];
     }
 
     /**
@@ -2956,7 +3050,7 @@
       const tpl = $('ai-area');
       const app = $('app');
       if (!tpl || !app || typeof tpl.cloneNode !== 'function') return;
-      ['p2', 'p3'].forEach((key) => {
+      ['p2', 'p3', 'p4', 'p5', 'p6', 'p7'].forEach((key) => {
         if ($(key + '-area')) return;
         const node = tpl.cloneNode(true);
         node.id = key + '-area';
@@ -2993,7 +3087,7 @@
      */
     assignUiKeys(game) {
       const list = (game && game.players) || [];
-      list.forEach((p) => { p.uiKey = null; });
+      list.forEach((p) => { p.uiKey = null; p._jzOffset = null; });
       if (!game || !game.human) return;
       game.human.uiKey = 'me';
       if (list.length <= 2) {
@@ -3010,9 +3104,21 @@
         list[(h + 2) % n].uiKey = 'ai';
         return;
       }
-      list[(h + 1) % n].uiKey = 'p2';
-      list[(h + 2) % n].uiKey = 'ai';
-      list[(h + 3) % n].uiKey = 'p3';
+      if (n <= 4) {
+        list[(h + 1) % n].uiKey = 'p2';
+        list[(h + 2) % n].uiKey = 'ai';
+        list[(h + 3) % n].uiKey = 'p3';
+        return;
+      }
+      // ★ 军争 5 / 8 人：自己（me）+ 其余按「自己 → 右手边 → 逆时针绕桌」
+      //   分配 p2 / ai / p3 / p4..p7，并记下相对偏移（供 CSS 槽位定位）。
+      const keys = ['p2', 'ai', 'p3', 'p4', 'p5', 'p6', 'p7'];
+      for (let k = 1; k < n; k++) {
+        const who = list[(h + k) % n];
+        if (!who) continue;
+        who.uiKey = keys[k - 1] || ('p' + (k + 3));
+        who._jzOffset = k;
+      }
     }
 
     /** 该角色对应的角色框元素（无框时返回 null） */
@@ -3045,7 +3151,7 @@
     /** 这个角色框的手牌数是否可点（同阵营队友、且还活着） */
     canPeekTeamHand(p) {
       const g = this.game;
-      if (!g || !g.teamMode || !g.human || !p) return false;
+      if (!g || !g.teamMode || g.identityMode || !g.human || !p) return false;
       if (g.over) return false;                       // 对局结束后不再提供查看
       if (p === g.human) return false;
       if (p.dead || p.isDead()) return false;
@@ -3135,7 +3241,21 @@
       if (qEl) {
         let label;
         let mine;
-        if (g && g.ddzMode) {
+        let hidden = false;
+        let jzRole = '';
+        if (g && g.identityMode && SGS.Junzheng) {
+          // ★ 军争：主公身份公开；其余身份阵亡时亮出；自己知道自己的身份；
+          //   未明置的身份可由玩家手动标记（标记以真实身份为准，阵亡后失效）。
+          //   徽标与 1v1 同款单字圆形，按身份配色：主红 / 忠黄 / 反绿 / 内蓝。
+          const shownRole = this.jzShownIdentity(p);
+          const known = !!shownRole;
+          jzRole = known ? shownRole : '';
+          label = known ? SGS.Junzheng.roleShort(shownRole) : '？';
+          hidden = !known;
+          const myCamp = SGS.Junzheng.campOf(g.human && g.human.identity);
+          const pCamp = SGS.Junzheng.campOf(shownRole);
+          mine = known && !!pCamp && pCamp === myCamp;
+        } else if (g && g.ddzMode) {
           label = SGS.ddzRoleName(p.role);
           mine = !!(g.human && g.human.role === p.role);
         } else {
@@ -3146,11 +3266,21 @@
         // 「地主 / 农民」是两个字，圆形徽标放不下 → 换成胶囊样式
         if (qEl.classList) qEl.classList.toggle('wide', label.length > 1);
         if (qEl.classList) {
-          ['q-self', 'q-ally', 'q-enemy'].forEach((c) => qEl.classList.remove(c));
-          if (teamMode) {
+          ['q-self', 'q-ally', 'q-enemy', 'q-hidden',
+            'q-role-lord', 'q-role-loyal', 'q-role-rebel', 'q-role-renegade']
+            .forEach((c) => qEl.classList.remove(c));
+          if (hidden) {
+            qEl.classList.add('q-hidden');
+          } else if (jzRole) {
+            qEl.classList.add('q-role-' + jzRole);
+          } else if (teamMode) {
             qEl.classList.add(mine
               ? (p === (g && g.human) ? 'q-self' : 'q-ally') : 'q-enemy');
           }
+          if (qEl.classList.toggle) qEl.classList.toggle('q-markable', this.isJzMarkable(p));
+        }
+        if (qEl.title !== undefined) {
+          qEl.title = this.isJzMarkable(p) ? '点击标记该角色的身份' : '';
         }
       }
       // ★ 昵称：显示在角色框内部上方（势力与身份之间）；没有昵称时留空隐藏
@@ -3197,279 +3327,6 @@
       // ★ 角色标记（【法箓】四象）：贴在角色框右侧内沿的竖排玉牌
       this.renderMarks(p, hero);
     }
-
-    /** 角色标记的说明行（没有标记时返回空串，不占位置） */
-    markInfoHTML(p, esc) {
-      const marks = p && p.marks;
-      const names = marks ? Object.keys(marks) : [];
-      if (!names.length) return '';
-      const e = esc || ((s) => String(s == null ? '' : s));
-      return '<div class="hi-marks">标记：' + names.map((n) =>
-        e((marks[n] && marks[n].suit) || '') + e(n)).join(' · ') + '</div>';
-    }
-
-    /**
-     * 单个角色框的渲染（名字 / 体力 / 手牌数 / 势力 / 立绘 / 信息浮层）。
-     * 从 render() 里抽出来，供客机差量渲染只刷新真正变化的那一侧。
-     */
-    /* ---------------- 2v2：四席角色框 ---------------- */
-
-    /** 局内四个角色框的 DOM id（1v1 时后两个不存在，遍历自动跳过） */
-    seatFrameIds() {
-      return ['me-area', 'ai-area', 'p2-area', 'p3-area'];
-    }
-
-    /**
-     * ★ 克隆 #ai-area 的结构，补出右侧 / 左侧两个角色框。
-     *   所有 id 前缀 ai- 改成 p2- / p3-，渲染路径（renderSide / 飞牌 /
-     *   受击 / 技能大字 / 目标连线）就能按 uiKey 找到各自的框。
-     */
-    buildSeatFrames() {
-      const tpl = $('ai-area');
-      const app = $('app');
-      if (!tpl || !app || typeof tpl.cloneNode !== 'function') return;
-      ['p2', 'p3'].forEach((key) => {
-        if ($(key + '-area')) return;
-        const node = tpl.cloneNode(true);
-        node.id = key + '-area';
-        node.dataset.player = key;
-        if (node.classList) {
-          ['acting', 'targetable', 'target-picked', 'info-open',
-           'has-art', 'has-equips', 'hit', 'side-left', 'side-right',
-           // ★ 读秒胶囊是每局临时挂的，模板克隆时不要带过去
-           'answering', 'timing']
-            .forEach((c) => node.classList.remove(c));
-        }
-        if (typeof node.querySelectorAll === 'function') {
-          Array.prototype.forEach.call(node.querySelectorAll('.hero-timer'),
-            (el) => { if (el.parentNode) el.parentNode.removeChild(el); });
-        }
-        if (typeof node.querySelectorAll === 'function') {
-          Array.prototype.forEach.call(node.querySelectorAll('[id]'), (el) => {
-            el.id = String(el.id).replace(/^ai-/, key + '-');
-          });
-        }
-        app.appendChild(node);
-      });
-      const left = $('p3-area');
-      if (left && left.classList) left.classList.add('side-left');
-      const right = $('p2-area');
-      if (right && right.classList) right.classList.add('side-right');
-    }
-
-    /**
-     * 分配给每个角色一个角色框 key：
-     *   1v1 → me（右下）/ ai（正上），与原来完全一致；
-     *   2v2 → me（右下）/ p2（右）/ ai（上）/ p3（左），
-     *         以自己为准按号位逆时针：自己 → 右手边 → 正上方 → 左手边。
-     */
-    assignUiKeys(game) {
-      const list = (game && game.players) || [];
-      list.forEach((p) => { p.uiKey = null; });
-      if (!game || !game.human) return;
-      game.human.uiKey = 'me';
-      if (list.length <= 2) {
-        if (game.aiPlayer) game.aiPlayer.uiKey = 'ai';
-        return;
-      }
-      const n = list.length;
-      const h = Math.max(0, list.indexOf(game.human));
-      // ★ 三人局（斗地主）：自己 → 右手边（p2）→ 正上方（ai）。
-      //   旧写法按四人固定填 p2 / ai / p3，第三个人会绕回自己身上（uiKey 被
-      //   自己占两次），表现为「有一个角色框永远空着、所有人都飞向同一处」。
-      if (n === 3) {
-        list[(h + 1) % n].uiKey = 'p2';
-        list[(h + 2) % n].uiKey = 'ai';
-        return;
-      }
-      list[(h + 1) % n].uiKey = 'p2';
-      list[(h + 2) % n].uiKey = 'ai';
-      list[(h + 3) % n].uiKey = 'p3';
-    }
-
-    /** 该角色对应的角色框元素（无框时返回 null） */
-    heroEl(player) {
-      if (!player) return null;
-      // ★ 兜底：uiKey 还没分配（旧调用 / 快照路径遗漏）时先补一次，
-      //   否则调用方会静默回退到 #ai-area —— 表现为「所有人都飞向最上方」。
-      if (!player.uiKey && this.game && this.game.players &&
-          this.game.players.indexOf(player) >= 0) {
-        try { this.assignUiKeys(this.game); } catch (e) { /* 忽略 */ }
-      }
-      if (player.uiKey) return $(player.uiKey + '-area');
-      // 最后兜底：本地真人一定在右下，其余角色在没有 key 时不要抢用 #ai-area
-      return player.isHuman ? $('me-area') : null;
-    }
-
-    /** data-player 值 → 角色对象（点击角色框选目标用） */
-    playerByUiKey(key, game) {
-      const g = game || this.game || (this.pending && this.pending.game);
-      if (!g || !g.players) return null;
-      if (key === 'me') return g.human;
-      const hit = g.players.find((p) => p && p.uiKey === key);
-      if (hit) return hit;
-      if (key === 'ai') return g.aiPlayer || null;
-      return null;
-    }
-
-    /* ---------------- 2v2：查看队友手牌 ---------------- */
-
-    /** 这个角色框的手牌数是否可点（同阵营队友、且还活着） */
-    canPeekTeamHand(p) {
-      const g = this.game;
-      if (!g || !g.teamMode || !g.human || !p) return false;
-      if (g.over) return false;                       // 对局结束后不再提供查看
-      if (p === g.human) return false;
-      if (p.dead || p.isDead()) return false;
-      return !!(g.isTeammate && g.isTeammate(g.human, p));
-    }
-
-    /** 点击队友手牌数：开 / 关队友手牌面板 */
-    onTeamCountClick(key) {
-      const g = this.game || (this.pending && this.pending.game);
-      if (!g) return;
-      const p = this.playerByUiKey(key, g);
-      if (!this.canPeekTeamHand(p)) return;
-      if (this._teamHandOpen === p) { this.hideTeamHand(); return; }
-      this._teamHandOpen = p;
-      this.renderTeamHandPanel();
-    }
-
-    hideTeamHand() {
-      this._teamHandOpen = null;
-      this._teamHandSig = null;
-      const panel = $('team-hand-panel');
-      if (panel) {
-        panel.innerHTML = '';
-        if (panel.classList) panel.classList.add('hidden');
-      }
-    }
-
-    /** 重绘队友手牌面板（手牌变化时由 render 调用） */
-    renderTeamHandPanel() {
-      const panel = $('team-hand-panel');
-      if (!panel) return;
-      const p = this._teamHandOpen;
-      if (!p || !this.canPeekTeamHand(p)) {
-        if (p) this.hideTeamHand();
-        return;
-      }
-      const cards = (p.hand || []).filter(Boolean);
-      // 手牌没变就不重绘（render 会被动画高频调用，避免面板闪烁）
-      const sig = cards.map((c) => String(c.id)).join(',');
-      if (this._teamHandSig === sig && this._teamHandOpen === p &&
-          panel.classList && !panel.classList.contains('hidden')) return;
-      this._teamHandSig = sig;
-      const rows = cards.map((c) =>
-        '<div class="peek-card">' + this.cardHTML(c) + '</div>').join('');
-      panel.innerHTML =
-        '<div class="peek-title">' + escText(p.name) + ' 的手牌（' +
-          cards.length + ' 张）</div>' +
-        '<div class="peek-sub">同阵营队友手牌互相可见 · 点击空白处或【关闭】收起</div>' +
-        (rows
-          ? '<div class="peek-cards">' + rows + '</div>'
-          : '<div class="peek-empty">队友当前没有手牌</div>') +
-        '<div class="peek-actions">' +
-          '<button class="btn tiny" id="team-hand-close" type="button">关闭</button>' +
-        '</div>';
-      if (panel.classList) panel.classList.remove('hidden');
-    }
-
-    renderSide(p, prefix) {
-      if (!p || !p.char) return;      // 自测假界面偶尔有空洞角色，跳过
-      const faction = p.char.faction || '群';
-      const shownName = displayNameOf(p);
-      const nameEl = $(prefix + '-name');
-      if (nameEl) nameEl.textContent = shownName;       // ★ 只写名字，不叠势力
-      const hpEl = $(prefix + '-hp');
-      if (hpEl) hpEl.innerHTML = this.hpHTML(p);        // 体力点竖排（自上而下扣除）
-      // 对手：角色卡左下角只写手牌张数数字；玩家：底部手牌区显示文字
-      const cnt = $(prefix + '-count');
-      const countText = prefix === 'me'
-        ? '手牌 ' + p.hand.length + ' 张'
-        : String(p.hand.length);
-      if (cnt && cnt.textContent !== countText) cnt.textContent = countText;
-      // ★ 队友的手牌数可点开「查看手牌」
-      if (cnt && cnt.classList) {
-        cnt.classList.toggle('clickable', this.canPeekTeamHand(p));
-        if (cnt.title !== undefined) {
-          cnt.title = this.canPeekTeamHand(p) ? '点击查看队友手牌' : '';
-        }
-      }
-      const f = $(prefix + '-faction');
-      if (f) { f.textContent = faction; f.dataset.faction = faction; }
-
-      // ★ 身份字：主 / 友（绿）、敌（红）；斗地主改写成「地主 / 农民」。
-      //   1v1 不启用组队身份，保持原来的「主 / 敌」样式（不加颜色类）。
-      const g = this.game;
-      const teamMode = !!(g && g.teamMode);
-      const qEl = $(prefix + '-q');
-      if (qEl) {
-        let label;
-        let mine;
-        if (g && g.ddzMode) {
-          label = SGS.ddzRoleName(p.role);
-          mine = !!(g.human && g.human.role === p.role);
-        } else {
-          label = SGS.identityOf(g && g.human, p, teamMode);
-          mine = label === '主' || label === '友';
-        }
-        if (qEl.textContent !== label) qEl.textContent = label;
-        // 「地主 / 农民」是两个字，圆形徽标放不下 → 换成胶囊样式
-        if (qEl.classList) qEl.classList.toggle('wide', label.length > 1);
-        if (qEl.classList) {
-          ['q-self', 'q-ally', 'q-enemy'].forEach((c) => qEl.classList.remove(c));
-          if (teamMode) {
-            qEl.classList.add(mine
-              ? (p === (g && g.human) ? 'q-self' : 'q-ally') : 'q-enemy');
-          }
-        }
-      }
-      // ★ 昵称：显示在角色框内部上方（势力与身份之间）；没有昵称时留空隐藏
-      const nickEl = $(prefix + '-nick');
-      if (nickEl) {
-        const nick = p.nickname || '';
-        if (nickEl.textContent !== nick) nickEl.textContent = nick;
-      }
-
-      // ★ 阵亡：角色框整体灰掉（去色 + 降低不透明度），并打上「阵亡」标记，
-      //   与存活角色一眼可分。用 player.dead（真阵亡）而不是 isDead()
-      //   （那等价于 hp <= 0，濒死途中也会命中）。
-      const cardEl = $(prefix + '-area');
-      if (cardEl && cardEl.classList) {
-        cardEl.classList.toggle('dead', !!p.dead && !p.isHuman);
-        cardEl.classList.toggle('dead-self', !!p.dead && !!p.isHuman);
-      }
-
-      // 角色图片：探测成功才设置 src 并启用 has-art；失败保持 CSS 绘制。
-      // 只在 src 变化时重设，避免每次 render 都重新加载 / 闪烁。
-      const hero = $(prefix + '-area');
-      const artEl = $(prefix + '-art');
-      if (!hero || !artEl) return;
-      const artUrl = (this.art.characters[p.char.id]) || '';
-      // ★ 名字竖排在左侧、紧接势力图标下方，字号固定与势力一致。
-      //   只把名字字数（换算成 1/字数 保护系数）与体力圆点数交给 CSS。
-      if (hero.style && typeof hero.style.setProperty === 'function') {
-        const len = Math.max(1, shownName.length);
-        hero.style.setProperty('--name-scale', (1 / len).toFixed(4));
-        hero.style.setProperty('--hp-pips', String(Math.max(1, p.maxHp || 1)));
-      }
-      if (artEl.dataset.art !== artUrl) {
-        artEl.dataset.art = artUrl;
-        artEl.style.display = '';
-        hero.classList.remove('has-art');
-        if (artUrl) artEl.src = artUrl;
-      }
-      if (artUrl) hero.classList.add('has-art');
-      else hero.classList.remove('has-art');
-      // ★ 角色信息浮层内容随体力 / 手牌实时刷新；显隐由 CSS hover + 点击 class 控制
-      const info = $(prefix + '-info');
-      if (info) info.innerHTML = this.heroInfoHTML(p);
-
-      // ★ 角色标记（【法箓】四象）：贴在角色框右侧内沿的竖排玉牌
-      this.renderMarks(p, hero);
-    }
-
     /**
      * ★ 角色标记条（张琪瑛【法箓】：紫微 / 后土 / 玉清 / 勾陈）。
      *   数据口径由角色文件维护：`player.marks = { 名称: { suit, tone, desc } }`，
@@ -3691,13 +3548,35 @@
       $('deck-info').textContent = '牌堆 ' + game.deck.remaining + ' 张 / 弃牌 ' +
         (game.deck.discardPile ? game.deck.discardPile.length : 0) + ' 张';
 
-      // ★ 四个角色框：key 由「相对自己的号位」决定（2v2 时共四席）
+      // ★ 角色框：key 由「相对自己的号位」决定（1v1 两席 / 2v2 四席 /
+      //   军争 5 人五席 / 8 人八席）；未使用的克隆框一律隐藏，不占位。
       this.assignUiKeys(game);
-      // 1v1 只有两位：右侧 / 左侧两个框隐藏，不占位也不显示空框；
-      // 三人的斗地主只用右侧（p2）+ 正上方（ai），左侧 p3 仍然隐藏。
-      [['p2-area', 3], ['p3-area', 4]].forEach(([id, min]) => {
-        const el = $(id);
-        if (el && el.classList) el.classList.toggle('hidden', game.players.length < min);
+      const usedKeys = {};
+      game.players.forEach((p) => { if (p && p.uiKey) usedKeys[p.uiKey] = true; });
+      const appEl = $('app');
+      if (appEl && appEl.classList) {
+        appEl.classList.toggle('seats-many', game.players.length >= 5);
+        appEl.classList.toggle('seats-5', game.players.length === 5);
+        appEl.classList.toggle('seats-8', game.players.length === 8);
+        // ★ 军争：牌局记录折叠成左上角按钮（点击展开）
+        appEl.classList.toggle('jz-mode', !!game.identityMode);
+      }
+      this.syncJzLogUI();
+      ['ai', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7'].forEach((key) => {
+        const el = $(key + '-area');
+        if (!el || !el.classList) return;
+        el.classList.toggle('hidden', !usedKeys[key]);
+        for (let i = 1; i <= 7; i++) el.classList.remove('jz-slot-' + i);
+        el.classList.remove('side-left', 'side-right');
+        if (!usedKeys[key]) return;
+        if (game.identityMode) {
+          const p = game.players.find((x) => x && x.uiKey === key);
+          if (p && p._jzOffset) el.classList.add('jz-slot-' + p._jzOffset);
+        } else if (key === 'p2') {
+          el.classList.add('side-right');
+        } else if (key === 'p3') {
+          el.classList.add('side-left');
+        }
       });
       game.players.forEach((p) => this.renderSide(p, p.uiKey || 'ai'));
       this.renderEquips(game);   // 玩家四栏装备区 + 其他角色框内迷你装备栏
@@ -7288,6 +7167,273 @@
     }
 
     /**
+     * ★ 军争：该角色当前对外显示的身份。
+     *   主公 / 已亮身份 / 自己 / 已阵亡 → 真实身份；
+     *   否则若被玩家手动标记 → 返回标记身份；都没有 → null（显示「？」）。
+     */
+    jzShownIdentity(p) {
+      const g = this.game;
+      if (!p || !g || !g.identityMode || !SGS.Junzheng) return null;
+      if (p.identity === 'lord' || p.identityRevealed || p === g.human || p.dead) {
+        return p.identity || null;
+      }
+      const mark = (this._jzMarks && p.seat != null) ? this._jzMarks[p.seat] : null;
+      return (mark && SGS.Junzheng.ROLE_NAMES[mark]) ? mark : null;
+    }
+
+    /** ★ 军争：该角色的身份徽标是否可由玩家点击标记 */
+    isJzMarkable(p) {
+      const g = this.game;
+      return !!(g && g.identityMode && p && p !== g.human && !p.dead &&
+        p.identity !== 'lord' && !p.identityRevealed);
+    }
+
+    /** ★ 军争：点击身份徽标 → 打开标记菜单（目标选择期间不拦截） */
+    onJzBadgeClick(key, anchorEl) {
+      const g = this.game;
+      if (!g || !g.identityMode) return false;
+      const pd = this.pending;
+      if (pd && (pd.mode === 'target' || pd.mode === 'chainTargets')) return false;
+      const p = this.playerByUiKey(key, g);
+      if (!this.isJzMarkable(p)) return false;
+      this.openJzMarkMenu(p, anchorEl);
+      return true;
+    }
+
+    /** ★ 军争：打开 / 关闭身份标记菜单 */
+    openJzMarkMenu(p, anchorEl) {
+      if (!p || typeof document === 'undefined') return;
+      const menu = $('jz-mark-menu');
+      if (!menu) return;
+      const J = SGS.Junzheng;
+      if (!J) return;
+      const cur = (this._jzMarks && p.seat != null) ? this._jzMarks[p.seat] : null;
+      // 主公只有一个且本就公开，不需要标记 → 菜单只列忠 / 反 / 内
+      const roles = ['loyal', 'rebel', 'renegade'];
+      menu.innerHTML =
+        '<div class="jz-mark-menu-title">标记 ' +
+          escText(p.displayName || p.name || '') + ' 的身份</div>' +
+        roles.map((r) => '<button type="button" data-jz-mark="' + r + '"' +
+          (cur === r ? ' class="active"' : '') + '>' +
+          escText(J.roleName(r)) + '</button>').join('') +
+        (cur ? '<button type="button" class="jz-mark-clear" data-jz-mark="">清除标记</button>' : '');
+      this._jzMarkSeat = p.seat;
+      if (menu.classList) menu.classList.remove('hidden');
+      try {
+        const rect = anchorEl && typeof anchorEl.getBoundingClientRect === 'function'
+          ? anchorEl.getBoundingClientRect() : null;
+        const mw = 118;
+        const mh = cur ? 204 : 176;
+        const vw = (typeof window !== 'undefined' && window.innerWidth) || 1280;
+        const vh = (typeof window !== 'undefined' && window.innerHeight) || 720;
+        let left = rect ? rect.left - mw + rect.width : 16;
+        let top = rect ? rect.top + rect.height + 4 : 44;
+        left = Math.max(8, Math.min(left, vw - mw - 8));
+        top = Math.max(8, Math.min(top, vh - mh - 8));
+        if (menu.style) {
+          if (typeof menu.style.setProperty === 'function') {
+            menu.style.setProperty('left', left + 'px');
+            menu.style.setProperty('top', top + 'px');
+          } else {
+            menu.style.left = left + 'px';
+            menu.style.top = top + 'px';
+          }
+        }
+      } catch (e) { /* 无布局环境忽略 */ }
+    }
+
+    /** ★ 军争：写入 / 清除某座位的身份标记（role 为空 = 清除）并重绘 */
+    setJzMark(seat, role) {
+      if (seat == null) return;
+      if (!this._jzMarks) this._jzMarks = {};
+      if (role && SGS.Junzheng && SGS.Junzheng.ROLE_NAMES[role]) {
+        this._jzMarks[seat] = role;
+      } else {
+        delete this._jzMarks[seat];
+      }
+      this.closeJzMarkMenu();
+      if (this.game && typeof this.render === 'function') this.render(this.game);
+    }
+
+    closeJzMarkMenu() {
+      this._jzMarkSeat = null;
+      const menu = $('jz-mark-menu');
+      if (menu && menu.classList) menu.classList.add('hidden');
+      if (menu && typeof document !== 'undefined' && document) menu.innerHTML = '';
+    }
+
+    /** ★ 军争：同步牌局记录折叠按钮 / 展开状态 */
+    syncJzLogUI() {
+      const box = $('log-box');
+      const btn = $('log-toggle');
+      const open = !!(this._jzLogOpen && this.game && this.game.identityMode);
+      if (box && box.classList) box.classList.toggle('expanded', open);
+      if (btn) {
+        if (typeof btn.setAttribute === 'function') {
+          btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+        }
+        if (btn.title !== undefined) {
+          btn.title = open ? '点击收起牌局记录' : '点击展开牌局记录';
+        }
+      }
+    }
+
+    /**
+     * ★ 军争（单机）开局设置：选择人数（5 / 8）与自己的身份，返回
+     *   { count, identity, playerRole }。无界面（极简 DOM / 自测）直接回默认。
+     */
+    waitJunzhengSetup() {
+      return new Promise((resolve) => {
+        const box = $('jz-setup');
+        if (!box || !box.classList) {
+          resolve({ count: 5, identity: 'lord', playerRole: 'lord' });
+          return;
+        }
+        try {
+          this.probeBackground('jz-setup-bg-wrap', 'jz-setup-bg',
+            'assets/backgrounds/background3.webp');
+        } catch (e) { /* 背景探测失败不影响设置 */ }
+        const state = { count: 5, identity: 'lord' };
+        const countBtns = (typeof box.querySelectorAll === 'function')
+          ? box.querySelectorAll('.jz-opt-count') : [];
+        const roleBtns = (typeof box.querySelectorAll === 'function')
+          ? box.querySelectorAll('.jz-opt-role') : [];
+        const noteEl = $('jz-setup-note');
+        const roleDesc = {
+          lord: '主公：体力上限 +1，主公技生效；从 5 张候选武将中择一并明置',
+          loyal: '忠臣：与主公同阵营；主公阵亡即告失败',
+          rebel: '反贼：主公阵亡即获胜',
+          renegade: '内奸：存活至其他所有角色阵亡即获胜'
+        };
+        const paint = () => {
+          Array.prototype.forEach.call(countBtns, (b) => {
+            const v = Number(b.dataset && b.dataset.count) || 5;
+            if (b.classList) b.classList.toggle('active', v === state.count);
+          });
+          Array.prototype.forEach.call(roleBtns, (b) => {
+            const v = (b.dataset && b.dataset.role) || '';
+            if (b.classList) b.classList.toggle('active', v === state.identity);
+          });
+          if (noteEl && SGS.Junzheng) {
+            const conf = SGS.Junzheng.COUNTS[state.count];
+            const cfg = conf
+              ? '配置：1 主公 · ' + conf.loyal + ' 忠臣 · ' + conf.rebel +
+                ' 反贼 · ' + conf.renegade + ' 内奸\n'
+              : '';
+            noteEl.textContent = cfg + (roleDesc[state.identity] || '');
+          }
+        };
+        Array.prototype.forEach.call(countBtns, (b) => {
+          b.onclick = () => {
+            state.count = (Number(b.dataset && b.dataset.count) === 8) ? 8 : 5;
+            paint();
+          };
+        });
+        Array.prototype.forEach.call(roleBtns, (b) => {
+          b.onclick = () => {
+            const v = b.dataset && b.dataset.role;
+            if (v && SGS.Junzheng && SGS.Junzheng.ROLE_NAMES[v]) {
+              state.identity = v;
+              paint();
+            }
+          };
+        });
+        const startBtn = $('jz-setup-start');
+        const backBtn = $('btn-jz-back');
+        if (startBtn) {
+          startBtn.onclick = () => {
+            if (backBtn) backBtn.onclick = null;
+            startBtn.onclick = null;
+            box.classList.add('hidden');
+            resolve({
+              count: state.count,
+              identity: state.identity,
+              playerRole: state.identity
+            });
+          };
+        }
+        // 左上角「返回主界面」：关闭设置层并回到模式选择，不创建对局
+        if (backBtn) {
+          backBtn.onclick = () => {
+            if (startBtn) startBtn.onclick = null;
+            backBtn.onclick = null;
+            box.classList.add('hidden');
+            this.backToModeScreen();
+            resolve(null);
+          };
+        }
+        paint();
+        box.classList.remove('hidden');
+      });
+    }
+
+    /**
+     * ★ 军争（单机）选将：从候选（主公 5 张 / 其余 3 张）里选一名，
+     *   返回角色 id。opts：{ title, sub, info, role, kicker }
+     *   无界面时直接返回第一张候选。
+     */
+    waitJunzhengPick(cards, opts) {
+      opts = opts || {};
+      return new Promise((resolve) => {
+        const list = (cards || []).filter(Boolean);
+        if (!list.length) { resolve(null); return; }
+        const box = $('jz-pick');
+        if (!box || !box.classList || typeof document === 'undefined') {
+          resolve(list[0].id);
+          return;
+        }
+        try {
+          this.probeBackground('jz-pick-bg-wrap', 'jz-pick-bg',
+            'assets/backgrounds/background3.webp');
+        } catch (e) { /* 背景探测失败不影响选将 */ }
+        const kicker = $('jz-pick-kicker');
+        if (kicker && opts.kicker) kicker.innerHTML = opts.kicker;
+        const titleEl = $('jz-pick-title');
+        if (titleEl) titleEl.textContent = opts.title || '选择你的武将';
+        const subEl = $('jz-pick-sub');
+        if (subEl) subEl.textContent = opts.sub || '从候选武将中选择一名';
+        const infoEl = $('jz-pick-info');
+        if (infoEl) {
+          infoEl.textContent = opts.info || '';
+          if (infoEl.classList) infoEl.classList.toggle('hidden', !opts.info);
+        }
+        const boxCards = $('jz-pick-cards');
+        if (!boxCards) { resolve(list[0].id); return; }
+        boxCards.innerHTML = list.map((c) =>
+          '<div class="pick-slot jz-pick-slot" data-id="' + escText(c.id) + '">' +
+            this.pickHeroHTML(c) +
+            '<button class="pick-btn jz-pick-btn" data-id="' + escText(c.id) +
+              '" type="button">选择此将 <em>→</em></button>' +
+          '</div>').join('');
+        const heroes = (typeof boxCards.querySelectorAll === 'function')
+          ? boxCards.querySelectorAll('.pick-hero') : [];
+        Array.prototype.forEach.call(heroes, (hero) => {
+          if (hero && typeof hero.addEventListener === 'function') {
+            this.bindHoldInfo(hero, { group: () => heroes });
+          }
+        });
+        const finish = (id) => {
+          const btns = (typeof boxCards.querySelectorAll === 'function')
+            ? boxCards.querySelectorAll('button') : [];
+          Array.prototype.forEach.call(btns, (b) => { b.disabled = true; });
+          box.classList.add('hidden');
+          resolve(id);
+        };
+        const btns = (typeof boxCards.querySelectorAll === 'function')
+          ? boxCards.querySelectorAll('.jz-pick-btn') : [];
+        Array.prototype.forEach.call(btns, (btn) => {
+          btn.addEventListener('click', (e) => {
+            if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
+            const id = btn.dataset && btn.dataset.id;
+            const c = list.find((x) => String(x.id) === String(id));
+            if (c) finish(c.id);
+          });
+        });
+        box.classList.remove('hidden');
+      });
+    }
+
+    /**
      * ★ 斗地主（单机）：选完武将后询问「是否叫地主」。
      *   叫了 → 玩家当地主（一号位，体力上限 +1，获得【飞扬】【跋扈】）；
      *   不叫 → 随机一名 AI 当地主，玩家随机落在 2 / 3 号位当农民。
@@ -7565,6 +7711,17 @@
         $('result-sub').textContent = win
           ? '你所在的「' + role + '」一方获胜，对局结束。'
           : '你所在的「' + role + '」一方全部阵亡，再来一局吧。';
+        $('result-screen').classList.remove('hidden');
+        return;
+      }
+      if (g && g.identityMode && SGS.Junzheng) {
+        const myRole = SGS.Junzheng.roleName(g.human && g.human.identity) || '未知';
+        const res = g.identityWinner;
+        $('result-sub').textContent = win
+          ? '你的身份「' + myRole + '」所在阵营获胜' +
+            (res ? '（' + res.label + '）' : '') + '，对局结束。'
+          : '你的身份「' + myRole + '」所在阵营失败' +
+            (res ? '（' + res.label + ' 获胜）' : '') + '，再来一局吧。';
         $('result-screen').classList.remove('hidden');
         return;
       }

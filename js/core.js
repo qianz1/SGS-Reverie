@@ -146,6 +146,12 @@
     //   必须两端完全一致，否则阵营与身份会错位。
     'ddz': function (list) {
       return list.slice().sort((a, b) => (Number(a.seat) || 0) - (Number(b.seat) || 0));
+    },
+    // ★ 军争（身份局）：主公固定一号位，其余按座位号逆时针依次行动；
+    //   座位由开局计划（junzheng.js createPlan / 未来联机房主）预先排好，
+    //   这里只按座位号排序，绝不重新随机。
+    'junzheng': function (list) {
+      return list.slice().sort((a, b) => (Number(a.seat) || 0) - (Number(b.seat) || 0));
     }
   };
 
@@ -227,9 +233,8 @@
   SGS.FACTION_ORDER = ['神', '魏', '蜀', '吴', '群', '晋'];
 
   /**
-   * ★ 是否「主公」身份（主公技的唯一开关）：目前还没有身份局模式，
-   *   角色默认 `player.isLord = false`，所以主公技一律不可用；
-   *   将来身份局开局把主公的 isLord 置 true 即可生效。
+   * ★ 是否「主公」身份（主公技的唯一开关）：军争身份局开局由
+   *   Game.applyJunzhengRoles() 给主公置 true；其它模式默认 false，主公技不可用。
    */
   SGS.isLord = function (player) {
     return !!(player && player.isLord === true);

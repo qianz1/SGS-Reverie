@@ -1214,6 +1214,61 @@ body input, body textarea, body [contenteditable="true"] {
 .log .line.trick { color: #9fd8bd; font-weight: 700; }
 .log .line.warn { color: #c9a05a; }
 
+/* ★ 军争：牌局记录折叠为左上角一枚按钮，点击后从左上角展开 */
+.log-toggle { display: none; }
+#app.jz-mode .log-box {
+  width: clamp(120px, 18vw, 190px);
+  height: auto; min-height: 0;
+  align-items: flex-start;
+  background: transparent;
+  border: 0; border-radius: 0;
+  box-shadow: none;
+  overflow: visible;
+}
+#app.jz-mode .log-box .log-title { display: none; }
+#app.jz-mode .log-toggle {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 4px 10px;
+  font-family: inherit;
+  font-size: clamp(10px, 1.4vh, 12px);
+  letter-spacing: .08em;
+  color: #efe2c6;
+  background: linear-gradient(180deg, rgba(32,26,20,.92), rgba(14,12,10,.94));
+  border: 1px solid rgba(217,178,106,.55);
+  border-radius: 999px;
+  cursor: pointer;
+  box-shadow: 0 3px 12px rgba(0,0,0,.5);
+  transition: border-color .15s, color .15s, transform .15s;
+}
+#app.jz-mode .log-toggle:hover {
+  color: #ffeab8; border-color: #f0d08a; transform: translateY(-1px);
+}
+.log-toggle-ico {
+  display: inline-block; font-size: .9em; line-height: 1;
+  transition: transform .18s ease;
+}
+#app.jz-mode .log-box.expanded .log-toggle-ico { transform: rotate(90deg); }
+#app.jz-mode .log-box:not(.expanded) .log { display: none; }
+#app.jz-mode .log-box.expanded .log {
+  display: block;
+  flex: 0 1 auto;
+  box-sizing: border-box;
+  width: 100%;
+  margin-top: 5px;
+  max-height: calc(var(--table-top) + var(--table-h) - clamp(26px, 7vh, 34px) - 60px);
+  padding: 4px 7px;
+  background: rgba(12, 9, 7, .86);
+  border: 1px solid rgba(217,178,106,.35);
+  border-radius: 6px;
+  box-shadow: 0 6px 18px rgba(0,0,0,.5);
+  transform-origin: top left;
+  animation: jz-log-expand .18s ease-out both;
+}
+@keyframes jz-log-expand {
+  from { opacity: 0; transform: scale(.92) translate(-8px, -8px); }
+  to   { opacity: 1; transform: scale(1) translate(0, 0); }
+}
+
 /* ================= 技能按钮位（自己角色框左侧一列，裸按钮无外框） =========
    ★ 位置就是原来的位置：right = 角色框右距 + 框宽 + 间距，正好落在
      #me-area 左侧那一列；bottom 与角色框同为 1vh，多个技能从下往上
@@ -2703,13 +2758,6 @@ body.allow-portrait .rotate-hint { display: none !important; }
 .mode-item.locked:hover .mode-name { color: rgba(214,224,236,.78); }
 .mode-item:active { transform: scale(.995); }
 
-.mode-foot {
-  margin: clamp(10px, 2vh, 20px) 0 0;
-  font-size: clamp(9px, 1.1vw, 13px); letter-spacing: .14em;
-  color: rgba(200,210,224,.46);
-  animation: mode-in .7s ease .58s both;
-}
-
 @keyframes mode-in {
   from { opacity: 0; transform: translateY(16px); }
   to   { opacity: 1; transform: translateY(0); }
@@ -2758,7 +2806,6 @@ body.allow-portrait .rotate-hint { display: none !important; }
   .mode-rule { margin: 6px 0 4px; }
   .mode-item { min-height: clamp(44px, 13vh, 62px); padding: 5px 10px; gap: 12px; }
   .mode-name { font-size: clamp(16px, 2vw, 22px); }
-  .mode-foot { display: none; }
   .mode-side { font-size: 13px; }
   .mode-signature { bottom: 9px; font-size: 11px; }
 }
@@ -4445,4 +4492,211 @@ body.room-picking #app .hero-card { box-shadow: 0 0 0 1px rgba(217,178,106,.18) 
     font-size: 10px;
   }
   .sandbox-panel .pf-btn::before { width: 4px; height: 4px; margin-right: 3px; }
+}
+
+/* ================= 军争（身份局）：设置 / 选将 / 多席布局 ================= */
+/* 设置 / 选将层盖在主界面（z-index 30）之上，点击军争后立即显示 */
+.team-pick.jz-setup, .team-pick.jz-pick { z-index: 32; }
+.jz-setup-block {
+  display: flex; flex-direction: column; align-items: center; gap: 6px;
+}
+.jz-setup-label {
+  font-size: clamp(11px, 1.5vh, 14px);
+  letter-spacing: .18em; color: rgba(240,207,130,.9);
+  text-shadow: 0 2px 8px rgba(0,0,0,.85);
+}
+.jz-opt-row { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; }
+.jz-opt {
+  padding: clamp(6px, 1.1vh, 10px) clamp(16px, 2.2vw, 28px);
+  border: 1px solid rgba(217,178,106,.45);
+  border-radius: 6px;
+  background: linear-gradient(180deg, rgba(40,34,28,.86), rgba(18,20,26,.9));
+  color: #e8dcc2; font-family: inherit;
+  font-size: clamp(12px, 1.6vh, 15px); letter-spacing: .12em;
+  cursor: pointer;
+  box-shadow: 0 4px 12px rgba(0,0,0,.4);
+  transition: transform .15s, border-color .15s, box-shadow .15s, background .15s;
+}
+.jz-opt:hover { transform: translateY(-2px); border-color: #ffe6a8; }
+.jz-opt.active {
+  border-color: #ffe6a8; color: #fff2cf;
+  background: linear-gradient(180deg, rgba(110,78,38,.95), rgba(44,34,22,.96));
+  box-shadow: 0 0 18px rgba(240,205,125,.38), 0 4px 14px rgba(0,0,0,.5);
+}
+.jz-setup-note {
+  white-space: pre-line;
+  max-width: min(660px, 92vw);
+  padding: 8px 16px; border-radius: 8px;
+  background: rgba(6,10,16,.62);
+  border: 1px solid rgba(240,205,130,.18);
+  color: #e9dfc8; line-height: 1.7;
+  font-size: clamp(10px, 1.45vh, 13px);
+  text-shadow: 0 1px 4px rgba(0,0,0,.8);
+  text-align: center;
+}
+.jz-pick-info { max-width: min(720px, 94vw); white-space: pre-line; }
+
+/* 身份徽标：未知身份用中性灰，避免通过颜色泄露阵营 */
+.hero-card .hero-q.q-hidden {
+  color: #d7d2c7;
+  background: radial-gradient(circle at 35% 30%, rgba(72,72,74,.96), rgba(34,34,36,.96));
+  border-color: rgba(160,158,150,.65);
+}
+
+/* ★ 军争身份徽标：与 1v1 同款单字圆形，尺寸与字号更大，按身份配色
+   主公=红 / 忠臣=黄 / 反贼=绿 / 内奸=蓝；未知保持中性灰（.q-hidden）
+   立体感：高光球面渐变 + 彩色描边 + 内圈高光/暗部 + 外发光，字色近白更清晰 */
+#app.jz-mode .hero-card .hero-q {
+  top: 2px; right: 2px;
+  width: clamp(21px, 3.2vh, 27px);
+  height: clamp(21px, 3.2vh, 27px);
+  font-size: clamp(13px, 2.15vh, 18px);
+  font-weight: 900;
+  letter-spacing: 0;
+  line-height: 1;
+  border-width: 1.5px;
+  box-shadow:
+    0 2px 6px rgba(0,0,0,.65),
+    inset 0 1px 1px rgba(255,255,255,.35),
+    inset 0 -2px 4px rgba(0,0,0,.4),
+    0 0 9px var(--q-glow, transparent);
+}
+#app.jz-mode .hero-card .hero-q.q-hidden {
+  color: #f0ebe0;
+  background:
+    radial-gradient(circle at 32% 26%, rgba(255,255,255,.28), transparent 42%),
+    radial-gradient(circle at 50% 42%, rgba(108,108,112,.98), rgba(42,42,46,.98) 88%);
+  border-color: rgba(196,192,184,.85);
+  text-shadow: 0 1px 2px rgba(0,0,0,.8);
+  box-shadow:
+    0 2px 6px rgba(0,0,0,.6),
+    inset 0 1px 1px rgba(255,255,255,.3),
+    inset 0 -2px 4px rgba(0,0,0,.38);
+}
+.hero-card .hero-q.q-role-lord {
+  --q-glow: rgba(255,86,70,.72);
+  color: #fff4f0;
+  background:
+    radial-gradient(circle at 32% 26%, rgba(255,255,255,.46), transparent 43%),
+    radial-gradient(circle at 50% 42%, #b83226 0%, #7a1812 58%, #450b08 100%);
+  border-color: #ff7c6e;
+  text-shadow: 0 1px 2px rgba(0,0,0,.85), 0 0 7px rgba(255,110,92,.72);
+}
+.hero-card .hero-q.q-role-loyal {
+  --q-glow: rgba(255,208,84,.68);
+  color: #fffbe8;
+  background:
+    radial-gradient(circle at 32% 26%, rgba(255,255,255,.5), transparent 43%),
+    radial-gradient(circle at 50% 42%, #c29124 0%, #8a5f12 58%, #4a3008 100%);
+  border-color: #ffdc72;
+  text-shadow: 0 1px 2px rgba(0,0,0,.85), 0 0 7px rgba(255,214,96,.7);
+}
+.hero-card .hero-q.q-role-rebel {
+  --q-glow: rgba(72,222,130,.66);
+  color: #f2fff7;
+  background:
+    radial-gradient(circle at 32% 26%, rgba(255,255,255,.44), transparent 43%),
+    radial-gradient(circle at 50% 42%, #229454 0%, #166536 58%, #08331a 100%);
+  border-color: #63e896;
+  text-shadow: 0 1px 2px rgba(0,0,0,.85), 0 0 7px rgba(88,230,144,.68);
+}
+.hero-card .hero-q.q-role-renegade {
+  --q-glow: rgba(92,176,255,.7);
+  color: #f1f8ff;
+  background:
+    radial-gradient(circle at 32% 26%, rgba(255,255,255,.46), transparent 43%),
+    radial-gradient(circle at 50% 42%, #2b74c4 0%, #1a4b8c 58%, #0a2346 100%);
+  border-color: #7cc4ff;
+  text-shadow: 0 1px 2px rgba(0,0,0,.85), 0 0 7px rgba(104,184,255,.7);
+}
+
+/* 未明置身份徽标可点击：玩家可手动标记为某一种身份 */
+.hero-card .hero-q.q-markable {
+  cursor: pointer;
+  pointer-events: auto;
+  z-index: 7;
+  transition: transform .12s ease, box-shadow .15s ease;
+}
+.hero-card .hero-q.q-markable:hover {
+  transform: scale(1.1);
+  box-shadow: 0 0 0 2px rgba(255,230,168,.55), 0 0 10px rgba(255,230,168,.5);
+}
+
+/* 身份标记菜单 */
+.jz-mark-menu {
+  position: fixed;
+  z-index: 60;
+  display: flex; flex-direction: column; gap: 4px;
+  min-width: 108px;
+  padding: 6px;
+  background: rgba(16,13,10,.96);
+  border: 1px solid rgba(217,178,106,.6);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(0,0,0,.65);
+}
+.jz-mark-menu.hidden { display: none; }
+.jz-mark-menu-title {
+  padding: 1px 2px 3px;
+  font-size: 11px; letter-spacing: .08em; text-align: center;
+  color: rgba(240,207,130,.85);
+}
+.jz-mark-menu button {
+  display: block; width: 100%;
+  padding: 5px 8px;
+  border: 1px solid rgba(217,178,106,.3);
+  border-radius: 5px;
+  background: linear-gradient(180deg, rgba(44,36,28,.9), rgba(22,18,14,.94));
+  color: #e9dfc8; font-family: inherit;
+  font-size: 12px; letter-spacing: .06em;
+  cursor: pointer;
+  transition: border-color .12s, color .12s;
+}
+.jz-mark-menu button:hover { border-color: #ffe6a8; color: #fff2cf; }
+.jz-mark-menu button.active {
+  border-color: #ffe6a8; color: #fff2cf;
+  background: linear-gradient(180deg, rgba(110,78,38,.95), rgba(44,34,22,.96));
+}
+.jz-mark-menu button.jz-mark-clear { color: #c9a05a; }
+
+/* ★ 军争 5 / 8 人：对手角色框保持默认尺寸（不缩小），只按环形槽位排布
+   （自己仍在右下）。 */
+#app.seats-many .hero-card.foe {
+  left: auto; right: auto; top: auto; bottom: auto;
+  transform: none;
+}
+#app.seats-many .hero-card.foe.hit { animation-name: hero-hit-jz; }
+@keyframes hero-hit-jz {
+  0%, 100% { transform: translateX(0); }
+  15% { transform: translate(-7px, 0) rotate(-1.4deg); }
+  30% { transform: translate(6px, 0) rotate(1.4deg); }
+  45% { transform: translate(-4px, 0) rotate(-1deg); }
+  60% { transform: translate(4px, 0) rotate(1deg); }
+  75% { transform: translate(-2px, 0); }
+}
+
+/* 五人局：1 右中 · 2 右上 · 3 左上 · 4 左中（按相对行动顺序逆时针绕桌） */
+#app.seats-5 .hero-card.foe.jz-slot-1 { right: 1.2vw; top: 42%; }
+#app.seats-5 .hero-card.foe.jz-slot-2 { left: calc(68% - var(--hero-w) / 2); top: clamp(44px, 8.5vh, 64px); }
+#app.seats-5 .hero-card.foe.jz-slot-3 { left: calc(32% - var(--hero-w) / 2); top: clamp(44px, 8.5vh, 64px); }
+#app.seats-5 .hero-card.foe.jz-slot-4 { left: 1.2vw; top: 42%; }
+
+/* 八人局：右 2 · 顶 3 · 左 2（避开左上牌局记录 / 右下自己的角色框） */
+#app.seats-8 .hero-card.foe.jz-slot-1 { right: 1.2vw; top: 48%; }
+#app.seats-8 .hero-card.foe.jz-slot-2 { right: 1.2vw; top: 24%; }
+#app.seats-8 .hero-card.foe.jz-slot-3 { left: calc(76% - var(--hero-w) / 2); top: clamp(40px, 8vh, 58px); }
+#app.seats-8 .hero-card.foe.jz-slot-4 { left: calc(50% - var(--hero-w) / 2); top: clamp(40px, 8vh, 58px); }
+#app.seats-8 .hero-card.foe.jz-slot-5 { left: calc(24% - var(--hero-w) / 2); top: clamp(40px, 8vh, 58px); }
+#app.seats-8 .hero-card.foe.jz-slot-6 { left: 1.2vw; top: 24%; }
+#app.seats-8 .hero-card.foe.jz-slot-7 { left: 1.2vw; top: 48%; }
+
+/* 右列角色框的信息浮层向左展开、左列向右展开 */
+#app.seats-5 .hero-card.foe.jz-slot-1 .hero-info,
+#app.seats-8 .hero-card.foe.jz-slot-1 .hero-info,
+#app.seats-8 .hero-card.foe.jz-slot-2 .hero-info {
+  left: auto; right: 0; transform: translateY(6px);
+}
+#app.seats-5 .hero-card.foe.jz-slot-4 .hero-info,
+#app.seats-8 .hero-card.foe.jz-slot-6 .hero-info,
+#app.seats-8 .hero-card.foe.jz-slot-7 .hero-info {
+  left: 0; right: auto; transform: translateY(6px);
 }
