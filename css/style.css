@@ -2397,6 +2397,16 @@ body input, body textarea, body [contenteditable="true"] {
   padding: 10px;
 }
 .overlay.hidden { display: none; }
+/* ★ 军争结算：遮罩半透明，能看见战斗结束时的战场背景与全员亮出的身份 */
+#result-screen.jz-result {
+  background: radial-gradient(ellipse at 50% 46%,
+    rgba(8,6,4,.10) 0%, rgba(8,6,4,.24) 52%, rgba(8,6,4,.50) 100%);
+}
+#result-screen.jz-result .panel {
+  background: linear-gradient(180deg, rgba(30,25,19,.92), rgba(15,12,9,.95));
+  border-color: rgba(240,208,130,.6);
+  box-shadow: 0 16px 50px rgba(0,0,0,.7), 0 0 0 1px rgba(240,208,130,.12);
+}
 .panel {
   background: var(--panel-solid);
   border: 1px solid var(--gold-dim);
@@ -3351,10 +3361,12 @@ body.allow-portrait .rotate-hint { display: none !important; }
 .net-row { display: flex; gap: clamp(8px, 1.4vw, 16px); align-items: flex-end;
   margin-top: clamp(6px, 1vh, 10px); flex-wrap: wrap; }
 /* ★ 1v1 / 2v2 是两套独立入口：模式决定显示哪一行，另一行整行不占位。 */
-.net-bar .net-row-1v1, .net-bar .net-row-2v2, .net-bar .net-row-ddz { display: none; }
+.net-bar .net-row-1v1, .net-bar .net-row-2v2, .net-bar .net-row-ddz,
+.net-bar .net-row-junzheng { display: none; }
 .net-bar.mode-1v1 .net-row-1v1 { display: flex; }
 .net-bar.mode-2v2 .net-row-2v2 { display: flex; }
 .net-bar.mode-ddz .net-row-ddz { display: flex; }
+.net-bar.mode-junzheng .net-row-junzheng { display: flex; }
 .net-fld { display: flex; flex-direction: column; gap: 3px; flex: 1 1 220px; min-width: 0; }
 .net-fld-room { flex: 1 1 200px; }
 .net-fld-room input { letter-spacing: .18em; text-align: center; font-weight: 700; }
@@ -4029,6 +4041,42 @@ body.room-picking #app .hero-card { box-shadow: 0 0 0 1px rgba(217,178,106,.18) 
 #room-slot-lord .room-slot { border-color: rgba(240,205,130,.5); }
 #room-slot-lord .room-slot.host { background: rgba(52,38,16,.62); }
 
+/* —— 军争房间：5 / 8 位置 + 房主切换人数 —— */
+.room-jz { display: flex; flex-direction: column; gap: 10px; }
+.room-jz.hidden { display: none; }
+.room-jz-head { display: flex; align-items: center; justify-content: center; }
+.room-jz-counts { display: inline-flex; gap: 8px; }
+.jz-room-count {
+  padding: 6px 18px;
+  border: 1px solid rgba(217,178,106,.4);
+  border-radius: 999px;
+  background: linear-gradient(180deg, rgba(38,32,24,.88), rgba(16,14,12,.92));
+  color: #d9c9a8; font-family: inherit;
+  font-size: clamp(11px, 1.5vh, 14px); letter-spacing: .12em;
+  cursor: pointer;
+  transition: border-color .15s, color .15s, background .15s;
+}
+.jz-room-count:hover:not(:disabled) { border-color: #ffe6a8; color: #fff2cf; }
+.jz-room-count.active {
+  border-color: #ffe6a8; color: #fff2cf;
+  background: linear-gradient(180deg, rgba(110,78,38,.95), rgba(44,34,22,.96));
+  box-shadow: 0 0 14px rgba(240,205,125,.3);
+}
+.jz-room-count:disabled { cursor: default; opacity: .68; }
+.room-jz-slots {
+  display: grid; gap: 8px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.room-jz-slots.count-5 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.room-jz .room-slot { padding: clamp(5px, .9vh, 8px); gap: 8px; }
+.room-jz .room-avatar { width: clamp(32px, 5vh, 44px); height: clamp(32px, 5vh, 44px); }
+.room-jz-tip {
+  text-align: center;
+  font-size: clamp(10px, 1.3vh, 12px);
+  color: rgba(226,214,190,.72); letter-spacing: .04em;
+  line-height: 1.6;
+}
+
 /* —— 身份分配模式（仅斗地主房主可见）—— */
 .room-assign {
   display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
@@ -4535,6 +4583,29 @@ body.room-picking #app .hero-card { box-shadow: 0 0 0 1px rgba(217,178,106,.18) 
   text-align: center;
 }
 .jz-pick-info { max-width: min(720px, 94vw); white-space: pre-line; }
+
+/* ★ 军争设置层：复用同一条折叠式联机面板 #net-bar（由 NetUI.setMode 挪入） */
+.jz-net-mount {
+  width: min(92vw, 880px);
+  margin: 0;
+  display: flex; flex-direction: column; align-items: center;
+}
+.jz-net-mount .net-bar { width: 100%; margin-bottom: 0; }
+
+/* 选将界面「你的局内号位」提示（联机 1v1 / 2v2 / 斗地主共用样式） */
+.start-seat-info, .tp-seat {
+  margin: 0;
+  padding: 3px 14px;
+  border-radius: 999px;
+  background: rgba(10, 26, 18, .72);
+  border: 1px solid rgba(127, 224, 162, .42);
+  color: #bfeacb;
+  font-size: clamp(10px, 1.4vw, 13px);
+  letter-spacing: .08em;
+  box-shadow: 0 2px 10px rgba(0,0,0,.35);
+  text-shadow: 0 1px 3px rgba(0,0,0,.75);
+}
+.start-seat-info.hidden, .tp-seat.hidden { display: none; }
 
 /* 身份徽标：未知身份用中性灰，避免通过颜色泄露阵营 */
 .hero-card .hero-q.q-hidden {

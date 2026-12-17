@@ -4957,6 +4957,10 @@
     abandon() {
       this.over = true;
       this.aborted = true;
+      if (this._identityOverTimer) {
+        clearTimeout(this._identityOverTimer);
+        this._identityOverTimer = null;
+      }
     }
 
     gameOver(winner) {
@@ -4976,7 +4980,23 @@
         if (SGS.log) {
           SGS.log('🎉 对局结束：' + (res ? res.label : '无人') + ' 阵营获胜。', 'turn');
         }
-        this.ui.showGameOver(win, this);
+        // ★ 军争：结算界面延迟 2 秒弹出；期间亮出所有角色身份，让玩家看清全场身份。
+        (this.players || []).forEach((p) => { if (p) p.identityRevealed = true; });
+        try { if (this.ui && typeof this.ui.render === 'function') this.ui.render(this); }
+        catch (e) { /* 渲染失败不影响结算 */ }
+        const self = this;
+        const delay = (SGS.Junzheng && typeof SGS.Junzheng.OVER_DELAY_MS === 'number')
+          ? SGS.Junzheng.OVER_DELAY_MS : 2000;
+        const show = () => {
+          self._identityOverTimer = null;
+          if (self.aborted) return;
+          self.ui.showGameOver(win, self);
+        };
+        if (delay > 0 && typeof setTimeout === 'function') {
+          this._identityOverTimer = setTimeout(show, delay);
+        } else {
+          show();
+        }
         return;
       }
       if (this.teamMode) {

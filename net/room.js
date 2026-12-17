@@ -144,10 +144,15 @@
       if (!screen) return false;
       this.bindStatic();
       this.probeBg();
-      this.kind = opts.kind === 'ddz' ? 'ddz' : '2v2';
+      this.kind = opts.kind === 'ddz' ? 'ddz'
+        : (opts.kind === 'junzheng' ? 'junzheng' : '2v2');
       this.layout(this.kind);
       const startScreen = $('start-screen');
       if (startScreen && startScreen.classList) startScreen.classList.add('hidden');
+      const jzSetup = $('jz-setup');
+      if (jzSetup && jzSetup.classList) jzSetup.classList.add('hidden');
+      const jzPick = $('jz-pick');
+      if (jzPick && jzPick.classList) jzPick.classList.add('hidden');
       if (screen.classList) screen.classList.remove('hidden');
       this.hideAsk();
       const code = $('room-code');
@@ -160,7 +165,7 @@
       if (rand) {
         rand.parentNode && rand.parentNode.classList &&
           rand.parentNode.classList.toggle('hidden',
-            opts.role !== 'host' || this.kind === 'ddz');
+            opts.role !== 'host' || this.kind !== '2v2');
       }
       // 身份分配模式：只有斗地主房主能选
       const assign = $('room-assign');
@@ -171,21 +176,26 @@
       this.setStatus(opts.role === 'host'
         ? (this.kind === 'ddz'
             ? '房间已创建，把房间码发给两位对手；不足 3 人时由 AI 补位'
-            : '房间已创建，把房间码发给队友；不足 4 人时由 AI 补位')
+            : (this.kind === 'junzheng'
+                ? '房间已创建，把房间码发给好友；不足人数时由 AI 补位'
+                : '房间已创建，把房间码发给队友；不足 4 人时由 AI 补位'))
         : '正在连接房主…');
       this.setProfile(opts.nick || '', opts.avatar || '');
       return true;
     },
 
-    /** 房间版式：2v2 四人两列 / 斗地主三席（地主位 + 两个农民位） */
+    /** 房间版式：2v2 四人两列 / 斗地主三席 / 军争 5 或 8 席 */
     layout(kind) {
       const ddz = kind === 'ddz';
+      const jz = kind === 'junzheng';
       const teams = $('room-teams');
-      if (teams && teams.classList) teams.classList.toggle('hidden', ddz);
+      if (teams && teams.classList) teams.classList.toggle('hidden', ddz || jz);
       const seats = $('room-seats');
       if (seats && seats.classList) seats.classList.toggle('hidden', !ddz);
+      const jzBox = $('room-jz');
+      if (jzBox && jzBox.classList) jzBox.classList.toggle('hidden', !jz);
       const title = $('room-kind');
-      if (title) title.textContent = ddz ? '斗地主房间' : '组队房间';
+      if (title) title.textContent = ddz ? '斗地主房间' : (jz ? '军争房间' : '组队房间');
       const assign = $('room-assign');
       if (assign && assign.classList && !ddz) assign.classList.add('hidden');
     },
@@ -299,7 +309,8 @@
       // ★ 换位置：点击空位直接换过去，点击别人的位置发起「交换位置」申请。
       //   两列共用一个委托监听，重绘（innerHTML）不会丢掉绑定。
       //   斗地主的三席容器也走同一套 data-slot 逻辑。
-      ['room-slots-a', 'room-slots-b', 'room-slot-lord', 'room-slots-farmers']
+      ['room-slots-a', 'room-slots-b', 'room-slot-lord', 'room-slots-farmers',
+       'room-jz-slots']
         .forEach((id) => {
           const box = $(id);
           if (!box || !box.addEventListener) return;
@@ -313,6 +324,27 @@
             if (h().onSlotClick) h().onSlotClick(slot);
           });
         });
+      // ★ 军争：房主在房间里切换五人局 / 八人局
+      const jzCounts = $('room-jz-counts');
+      if (jzCounts && jzCounts.addEventListener) {
+        jzCounts.addEventListener('click', (e) => {
+          const t = e && e.target;
+          const btn = t && typeof t.closest === 'function' ? t.closest('.jz-room-count') : null;
+          if (!btn || !btn.dataset || btn.disabled) return;
+          const n = Number(btn.dataset.count) === 8 ? 8 : 5;
+          if (h().onJzCount) h().onJzCount(n);
+        });
+      }
+      // ★ 军争选将：点击「选择此将」按钮（事件委托，卡片每次重绘）
+      const jzCards = $('jz-pick-cards');
+      if (jzCards && jzCards.addEventListener) {
+        jzCards.addEventListener('click', (e) => {
+          const t = e && e.target;
+          const btn = t && typeof t.closest === 'function' ? t.closest('.jz-pick-btn') : null;
+          if (!btn || !btn.dataset || btn.disabled) return;
+          if (this.pickHandlers.onPick) this.pickHandlers.onPick(btn.dataset.id);
+        });
+      }
       // ★ 斗地主身份分配模式（仅房主可点）
       const assign = $('room-assign');
       if (assign && assign.addEventListener) {
@@ -391,13 +423,40 @@
       if (!state) return;
       this._state = state;
       this._myPeerId = myPeerId;
-      const kind = state.kind === 'ddz' ? 'ddz' : '2v2';
+      const kind = state.kind === 'ddz' ? 'ddz'
+        : (state.kind === 'junzheng' ? 'junzheng' : '2v2');
       this.kind = kind;
       this.layout(kind);
       const code = $('room-code');
       if (code) code.textContent = state.room || code.textContent;
       this.setRandomTeams(state.randomTeams);
-      if (kind === 'ddz') {
+      if (kind === 'junzheng') {
+        const count = Number(state.count) === 8 ? 8 : 5;
+        const slotsBox = $('room-jz-slots');
+        if (slotsBox) {
+          if (slotsBox.className !== undefined) {
+            slotsBox.className = 'room-jz-slots count-' + count;
+          }
+          let html = '';
+          for (let i = 0; i < count; i++) html += this.slotHTML(state, i);
+          slotsBox.innerHTML = html;
+        }
+        const countBox = $('room-jz-counts');
+        if (countBox && typeof countBox.querySelectorAll === 'function') {
+          const mineJz = (state.slots || []).find((s) => s && s.peerId === myPeerId);
+          const isHostJz = !!(mineJz && mineJz.host);
+          Array.prototype.forEach.call(countBox.querySelectorAll('.jz-room-count'), (b) => {
+            if (!b || !b.classList || !b.dataset) return;
+            b.classList.toggle('active', Number(b.dataset.count) === count);
+            b.disabled = !!state.started || !isHostJz;
+          });
+        }
+        const jzTip = $('room-jz-tip');
+        if (jzTip) {
+          jzTip.textContent = '军争身份局 · ' + (count === 8 ? '八人' : '五人') +
+            '配置 · 身份随机分配 · 主公 5 选 1 明置，其余 3 选 1 暗选 · 不足由 AI 补位';
+        }
+      } else if (kind === 'ddz') {
         const lord = $('room-slot-lord');
         const farmers = $('room-slots-farmers');
         if (lord) lord.innerHTML = this.slotHTML(state, 0);
@@ -489,7 +548,7 @@
     showPickBackdrop(ui, room, label) {
       const doc = global.document;
       if (!doc) return;
-      ['start-screen', 'room-screen', 'mode-screen'].forEach((id) => {
+      ['start-screen', 'room-screen', 'mode-screen', 'jz-setup', 'jz-pick'].forEach((id) => {
         const e = $(id);
         if (e && e.classList) e.classList.add('hidden');
       });
@@ -524,6 +583,15 @@
       const panel = $('team-pick');
       if (panel && panel.classList) panel.classList.remove('hidden');
       this.renderPick(data);
+    },
+
+    /** ★ 选将界面顶部「你的局内号位」提示（2v2 / 斗地主选将共用） */
+    setPickSeat(text) {
+      const el = $('team-pick-seat');
+      if (!el) return;
+      const txt = String(text || '');
+      el.textContent = txt;
+      if (el.classList) el.classList.toggle('hidden', !txt);
     },
 
     renderPick(data) {
@@ -607,6 +675,15 @@
           ' · 本队已选 ' + picksInTeam + '/' + (data.seats || []).length +
           ' · 队内不可重复' + short;
       }
+      if (data.mySeat != null) {
+        const seatNo = SGS.seatLabel ? SGS.seatLabel(Number(data.mySeat))
+          : data.mySeat;
+        this.setPickSeat('你的局内号位：' + seatNo + '号位 · ' +
+          (data.team === 'A' ? '队伍一' : '队伍二') +
+          (Number(data.mySeat) === 1 ? '（先手）' : ''));
+      } else {
+        this.setPickSeat('');
+      }
       const st = $('team-pick-status');
       if (st) {
         if (mine) st.textContent = '已选择 ' +
@@ -618,12 +695,110 @@
     closePick() {
       const panel = $('team-pick');
       if (panel && panel.classList) panel.classList.add('hidden');
+      const jzPick = $('jz-pick');
+      if (jzPick && jzPick.classList) jzPick.classList.add('hidden');
       if (global.document && global.document.body && global.document.body.classList) {
         global.document.body.classList.remove('room-picking');
       }
       this._pick = null;
       this._ddz = null;
+      this._jz = null;
       this.hideDdzCall();
+    },
+
+    /* ---------------- 军争：联机私人候选选将面板 ---------------- */
+
+    openJzPick(data, handlers) {
+      this.pickHandlers = handlers || {};
+      if (!this.pickHandlers.artFor) this.pickHandlers.artFor = this.handlers.artFor;
+      this._jz = data;
+      this.probeImage('jz-pick-bg-wrap', 'jz-pick-bg',
+        'assets/backgrounds/background3.webp', '_jzPickBg');
+      const room = $('room-screen');
+      if (room && room.classList) room.classList.add('hidden');
+      const setup = $('jz-setup');
+      if (setup && setup.classList) setup.classList.add('hidden');
+      const panel = $('jz-pick');
+      if (panel && panel.classList) panel.classList.remove('hidden');
+      this.renderJzPick(data);
+    },
+
+    /** 军争选将面板：私人候选（主公 5 / 其余 3），未轮到自己 / 已选则按钮置灰 */
+    renderJzPick(data) {
+      data = data || this._jz;
+      if (!data) return;
+      this._jz = data;
+      const J = SGS.Junzheng || {};
+      const setText = (id, txt) => { const e = $(id); if (e) e.textContent = txt; };
+      const roleName = J.roleName ? J.roleName(data.role) : '';
+      const isLord = data.role === 'lord';
+      setText('jz-pick-title', isLord ? '你是主公 · 选择武将' : '选择你的武将');
+      const kicker = $('jz-pick-kicker');
+      if (kicker) {
+        kicker.innerHTML = '<i></i>CHARACTER SELECT &nbsp;/&nbsp; 军争 · 联机选将<i></i>';
+      }
+      setText('jz-pick-sub', isLord
+        ? '主公候选 5 选 1 · 选毕即明置'
+        : '你的候选 3 选 1 · 全体选毕后同时明置');
+      const info = $('jz-pick-info');
+      if (info) {
+        const lordCh = data.lordCharId
+          ? (((SGS.Characters || {})[data.lordCharId] || {}).displayName || data.lordCharId)
+          : '';
+        const jzSeat = data.mySeat != null
+          ? ('你的局内号位：' + (SGS.seatLabel
+              ? SGS.seatLabel(Number(data.mySeat)) : data.mySeat) + '号位')
+          : '';
+        info.textContent = (jzSeat ? jzSeat + '\n' : '') +
+          '你的身份：' + roleName + '（仅你可见）' +
+          (lordCh ? '\n主公已明置武将：' + lordCh
+            : (data.waitingLord ? '\n主公正在选择武将…' : ''));
+        if (info.classList) info.classList.remove('hidden');
+      }
+      const box = $('jz-pick-cards');
+      if (box) {
+        const chars = (data.chars || []).map((id) => (SGS.Characters || {})[id])
+          .filter(Boolean);
+        const disabled = !!data.locked || !!data.picked;
+        const label = data.picked ? '已选择此将'
+          : (data.locked ? (data.waitingLord ? '等待主公' : '等待中')
+            : '选择此将 <em>→</em>');
+        box.innerHTML = chars.map((c) => {
+          let hero = '';
+          if (this.handlers.heroHTML) {
+            try { hero = this.handlers.heroHTML(c); } catch (e) { hero = ''; }
+          }
+          if (!hero) {
+            hero = '<div class="hero-card pick-hero" data-id="' + esc(c.id) + '">' +
+              '<div class="hero-faction" data-faction="' + esc(c.faction || '群') + '">' +
+                esc(c.faction || '群') + '</div>' +
+              '<div class="hero-name">' + esc(c.displayName || c.name || c.id) + '</div>' +
+              '</div>';
+          }
+          return '<div class="pick-slot jz-pick-slot" data-id="' + esc(c.id) + '">' +
+            hero +
+            '<button class="pick-btn jz-pick-btn' + (data.picked === c.id ? ' active' : '') +
+              '" data-id="' + esc(c.id) + '" type="button"' +
+              (disabled ? ' disabled' : '') + '>' + label + '</button>' +
+          '</div>';
+        }).join('');
+        try {
+          const ui = this.handlers.ui;
+          if (ui && typeof ui.bindHoldInfo === 'function' &&
+              typeof box.querySelectorAll === 'function') {
+            const heroes = box.querySelectorAll('.pick-hero');
+            Array.prototype.forEach.call(heroes, (hero) => {
+              if (hero && typeof hero.addEventListener === 'function' &&
+                  !hero.dataset.holdBound) {
+                hero.dataset.holdBound = '1';
+                ui.bindHoldInfo(hero, { group: () => heroes });
+              }
+            });
+          }
+        } catch (e) { /* 极简环境 */ }
+      }
+      setText('jz-pick-status', data.tip || (data.picked
+        ? '已选择，等待其他玩家…' : (data.locked ? '等待主公选择武将…' : '')));
     },
 
     /* ---------------- 斗地主：选将 + 叫地主 ---------------- */
@@ -703,6 +878,19 @@
       if (sub) {
         sub.textContent = '将池 ' + (data.chars || []).length + ' 选 1 · 身份：' +
           roleName + ' · 三人将池不重复';
+      }
+      // ★ 叫地主阶段尚未确定地主（1 号位）；地主定下后号位即随选将帧下发
+      if (data.lordSlot != null && data.mySeat != null) {
+        const seatNo = SGS.seatLabel ? SGS.seatLabel(Number(data.mySeat))
+          : data.mySeat;
+        const roleTxt = data.role === 'landlord' ? '地主'
+          : (data.role === 'farmer' ? '农民' : '');
+        this.setPickSeat('你的局内号位：' + seatNo + '号位' +
+          (roleTxt ? '（' + roleTxt + '）' : ''));
+      } else if (data.locked) {
+        this.setPickSeat('你的局内号位：叫地主结束后确定');
+      } else {
+        this.setPickSeat('');
       }
       const row = $('team-pick-players');
       if (row) {
@@ -873,12 +1061,20 @@
         avatar: opts.avatar || Store.avatar() || ''
       };
       Store.setNick(this.profile.nick);
-      this.slots = new Array(SLOT_N).fill(null);
-      // ★ 房间类型：'2v2'（四人两队）/ 'ddz'（三人斗地主）
-      this.kind = opts.kind === 'ddz' ? 'ddz' : '2v2';
-      this.slotN = this.kind === 'ddz' ? DDZ_SLOT_N : SLOT_N;
+      // ★ 房间类型：'2v2'（四人两队）/ 'ddz'（三人斗地主）/ 'junzheng'（军争 5 或 8 人）
+      this.kind = opts.kind === 'ddz' ? 'ddz'
+        : (opts.kind === 'junzheng' ? 'junzheng' : '2v2');
+      // ★ 军争房间人数：5 / 8（房主可在房间里切换，默认 5）
+      this.jzCount = Number(opts.count) === 8 ? 8 : 5;
+      this.slotN = this.kind === 'ddz' ? DDZ_SLOT_N
+        : (this.kind === 'junzheng' ? this.jzCount : SLOT_N);
+      this.slots = new Array(this.slotN).fill(null);
       // ★ 斗地主身份分配模式：random / seat / call（房主可改，默认随机）
       this.assignMode = 'random';
+      // ★ 军争联机开局计划 / 私人选将
+      this.jzPlan = null;
+      this.jzPicks = {};
+      this.jzState = null;
       this.randomTeams = false;
       this.started = false;
       this.game = null;
@@ -923,6 +1119,8 @@
         onRandomTeams: (v) => { this.randomTeams = !!v; this.broadcastRoom(); },
         // ★ 斗地主：身份分配模式（房主本地切换后广播）
         onAssignMode: (mode) => this.setAssignMode(mode),
+        // ★ 军争：房主切换五人局 / 八人局
+        onJzCount: (n) => this.setJzCount(n),
         // ★ 叫 / 抢地主：房主本地点按钮
         onCallAnswer: (yes) => {
           if (this.callNow) this.answerCall(this.callNow.slot, yes);
@@ -941,6 +1139,34 @@
       if (this.started || this.kind !== 'ddz') return false;
       if (['random', 'seat', 'call'].indexOf(mode) < 0) return false;
       this.assignMode = mode;
+      this.broadcastRoom();
+      return true;
+    }
+
+    /** ★ 军争：房主切换五人 / 八人（开局前；缩小不能挤掉已就座的真人与房主自己） */
+    setJzCount(n) {
+      if (this.started || this.game || this.kind !== 'junzheng') return false;
+      const count = Number(n) === 8 ? 8 : 5;
+      if (count === this.jzCount) return true;
+      if (count < this.jzCount) {
+        for (let i = count; i < this.slots.length; i++) {
+          if (this.slots[i] && !this.slots[i].host) return false;
+        }
+      }
+      const old = this.slots.slice();
+      const next = new Array(count).fill(null);
+      for (let i = 0; i < count && i < old.length; i++) next[i] = old[i];
+      // 房主原位置超出新人数时挪到靠前的空位
+      const hostInfo = old.find((x) => x && x.host);
+      if (hostInfo && hostInfo.slot >= count) {
+        let target = -1;
+        for (let i = 0; i < count; i++) if (!next[i]) { target = i; break; }
+        if (target < 0) target = 0;
+        next[target] = Object.assign({}, hostInfo, { slot: target });
+      }
+      this.slots = next;
+      this.jzCount = count;
+      this.slotN = count;
       this.broadcastRoom();
       return true;
     }
@@ -974,6 +1200,7 @@
       return {
         room: this.room,
         kind: this.kind,
+        count: this.kind === 'junzheng' ? this.jzCount : undefined,
         host: this.sig.peerId,
         randomTeams: !!this.randomTeams,
         assignMode: this.assignMode,
@@ -992,7 +1219,9 @@
       if (!this.started) {
         const n = this.slots.filter(Boolean).length;
         const need = this.slotN;
-        RoomUI.setStatus('房间 ' + this.room + ' · 已加入 ' + n + '/' + need +
+        const jzAdd = this.kind === 'junzheng'
+          ? (this.jzCount === 8 ? '（八人局）' : '（五人局）') : '';
+        RoomUI.setStatus('房间 ' + this.room + jzAdd + ' · 已加入 ' + n + '/' + need +
           (n < need ? ' · 不足 ' + need + ' 人由 AI 补位' : ''), 'ok');
       }
       const state = this.roomState();
@@ -1016,6 +1245,9 @@
      */
     slotOfSeat(seat) {
       const n = Number(seat);
+      if (this.kind === 'junzheng') {
+        return this.jzPlan ? this.jzPlan.seatOfSlot.indexOf(n) : -1;
+      }
       if (this.kind === 'ddz' && typeof this.ddzSeats === 'function') {
         return this.ddzSeats().indexOf(n);
       }
@@ -1024,6 +1256,11 @@
     /** 槽位 → 座位号（`slotOfSeat` 的反向；斗地主走 `ddzSeats()`） */
     seatOfSlot(slot) {
       const i = Number(slot);
+      if (this.kind === 'junzheng') {
+        if (!this.jzPlan) return null;
+        const v = this.jzPlan.seatOfSlot[i];
+        return v == null ? null : v;
+      }
       if (this.kind === 'ddz' && typeof this.ddzSeats === 'function') {
         return this.ddzSeats()[i];
       }
@@ -1050,14 +1287,26 @@
       this.slots[slot.slot] = null;
       // ★ 局中掉线：把该座位交回本地 AI 接管，避免整局卡在一个等不到的动作上
       if (this.game) {
-        const seats = this.kind === 'ddz'
-          ? this.ddzSeats()
-          : (this.assign ? this.assign.seatOfSlot : null);
-        const seat = seats ? seats[slot.slot] : null;
+        const seat = this.seatOfSlot(slot.slot);
         const p = (this.game.players || []).find((x) => String(x.seat) === String(seat));
         if (p && p.isRemote) {
           p.isRemote = false;
           if (SGS.log) SGS.log(p.name + ' 掉线，由 AI 接管。', 'warn');
+        }
+      } else if (this.kind === 'junzheng' && this.jzPlan && this.occupiedJzSlot(slot.slot) === false) {
+        // 军争选将阶段有人离开：未选的空位按 AI 处理，避免卡在等待
+        if (!this.jzPicks[slot.slot]) {
+          const role = this.jzPlan.roleOfSlot[slot.slot];
+          const J = SGS.Junzheng;
+          if (role === 'lord' && this.jzState === 'lord') {
+            this.jzPicks[slot.slot] = J
+              ? (J.aiPick(this.jzPlan.candidatesOfSlot[slot.slot]) || '')
+              : '';
+            this.afterJzLordPicked();
+          } else {
+            this.pushJzPools();
+            this.maybeFinishJzPicks();
+          }
         }
       }
       this.broadcastRoom();
@@ -1136,6 +1385,12 @@
         const req = this._swapReq;
         if (!req) return;
         this.resolveSwap(req.from, req.to, frame.t === 'swap-ok');
+        return;
+      }
+      // ★ 军争：私人候选选将（房主权威校验：只有主公先选，其余选毕即建局）
+      if (frame.t === 'jzpick') {
+        if (!slot) return;
+        this.handleJzPick(slot.slot, frame.charId);
         return;
       }
       if (frame.t === 'act') {
@@ -1271,6 +1526,7 @@
       if (this.started) return false;
       this.started = true;
       if (this.kind === 'ddz') return this.startDdz();
+      if (this.kind === 'junzheng') return this.startJunzheng();
       const teamOfSlot = this.randomTeams
         ? (() => {
             const order = shuffle([0, 1, 2, 3]);
@@ -1669,6 +1925,205 @@
     }
 
 
+    /* ---------------- 军争：开局 / 私人候选 / 选将 ---------------- */
+
+    /**
+     * 军争联机开局：
+     *   · 身份随机分给各座位（一号位必为主公），房间位置随机映射到座位；
+     *   · 候选将池全局不放回（主公 5 选 1，其余 3 选 1）；
+     *   · 主公先选并明置，其余玩家随后暗选，全员选毕（空位 AI 补选）建局。
+     */
+    startJunzheng() {
+      if (this.game || this.jzPlan) return false;
+      const J = SGS.Junzheng;
+      if (!J || typeof J.createTablePlan !== 'function') return false;
+      const count = this.jzCount === 8 ? 8 : 5;
+      this.slotN = count;
+      const nextSlots = new Array(count).fill(null);
+      for (let i = 0; i < count; i++) nextSlots[i] = this.slots[i] || null;
+      this.slots = nextSlots;
+      const plan = J.createTablePlan({ count, rng: Math.random });
+      // 房间位置 → 座位：随机打乱，让主公不确定落在哪个房间位置
+      const baseSeats = [];
+      for (let i = 1; i <= count; i++) baseSeats.push(i);
+      const seatOfSlot = shuffle(baseSeats);
+      const roleOfSlot = seatOfSlot.map((s) => plan.roles[s - 1] || 'rebel');
+      const candidatesOfSlot = seatOfSlot.map((s) =>
+        (plan.candidates[s] || []).slice());
+      const lordSlot = seatOfSlot.indexOf(1);
+      this.jzPlan = {
+        count, seatOfSlot, roleOfSlot, candidatesOfSlot, lordSlot
+      };
+      this.jzPicks = {};
+      this.jzState = 'lord';
+      this.broadcastRoom();
+      // 通知每台客机：进入军争选将（角色 / 座位仅发给本人）
+      this.slots.forEach((slotInfo) => {
+        if (!slotInfo || slotInfo.host) return;
+        const sl = slotInfo.slot;
+        this.relayTo(slotInfo.peerId, {
+          t: 'jzstart', kind: 'junzheng', count,
+          seat: seatOfSlot[sl], role: roleOfSlot[sl]
+        });
+      });
+      RoomUI.showPickBackdrop(this.ui, this.room, '军争选将');
+      // 主公若是空位（AI）直接替他选，进入其余人选将阶段
+      if (!this.slots[lordSlot]) {
+        this.jzPicks[lordSlot] = J.aiPick(candidatesOfSlot[lordSlot]) || '';
+      }
+      this.openMyJzPick();
+      this.onState('room:picking');
+      if (this.jzPicks[lordSlot]) this.afterJzLordPicked();
+      else this.pushJzPools();
+      return true;
+    }
+
+    /** 某位置（slot）的私人选将帧（只含自己的身份与候选，不泄露其他身份） */
+    jzPoolFrame(slot) {
+      const p = this.jzPlan;
+      if (!p) return null;
+      const i = Number(slot);
+      const role = p.roleOfSlot[i] || '';
+      const lordPicked = !!this.jzPicks[p.lordSlot];
+      const picked = this.jzPicks[i] || '';
+      const isLord = role === 'lord';
+      const canPick = !picked && ((this.jzState === 'lord' && isLord) ||
+        this.jzState === 'others');
+      const lordCharId = lordPicked ? (this.jzPicks[p.lordSlot] || '') : '';
+      let tip;
+      if (picked) {
+        const ch = (SGS.Characters || {})[picked];
+        tip = '已选择 ' + ((ch && (ch.displayName || ch.name)) || picked) +
+          '，等待其他玩家…';
+      } else if (this.jzState === 'lord' && !isLord) {
+        tip = '主公正在选择武将…';
+      } else if (this.jzState === 'lord' && isLord) {
+        tip = '你是主公 · 候选 5 选 1 · 选毕即明置';
+      } else if (this.jzState === 'others') {
+        tip = '你的候选 3 选 1 · 选毕后同时明置';
+      } else {
+        tip = '等待其他玩家…';
+      }
+      return {
+        t: 'jzpool', kind: 'junzheng', count: p.count,
+        chars: (p.candidatesOfSlot[i] || []).slice(),
+        role: role,
+        mySeat: p.seatOfSlot[i],
+        mySlot: i,
+        lordSlot: p.lordSlot,
+        picked: picked,
+        locked: !canPick,
+        waitingLord: this.jzState === 'lord' && !isLord,
+        lordCharId: lordCharId,
+        tip: tip
+      };
+    }
+
+    openMyJzPick() {
+      if (!this.jzPlan) return;
+      const slot = this.hostSlot();
+      const data = this.jzPoolFrame(slot);
+      RoomUI.openJzPick(data, { onPick: (id) => this.handleJzPick(slot, id) });
+    }
+
+    refreshJzPickUI() {
+      if (!this.jzPlan || this.game) return;
+      const slot = this.hostSlot();
+      const data = this.jzPoolFrame(slot);
+      RoomUI.renderJzPick(data);
+    }
+
+    pushJzPools() {
+      if (!this.jzPlan) return;
+      this.slots.forEach((slotInfo) => {
+        if (!slotInfo || slotInfo.host) return;
+        this.relayTo(slotInfo.peerId, this.jzPoolFrame(slotInfo.slot));
+      });
+      this.refreshJzPickUI();
+    }
+
+    /** 主公已选定（真人点击或 AI 自动）：进入其余人选将阶段 */
+    afterJzLordPicked() {
+      if (!this.jzPlan) return;
+      this.jzState = 'others';
+      this.pushJzPools();
+      this.maybeFinishJzPicks();
+    }
+
+    /** 军争位置当前是否有真人在座（房主本人算在座） */
+    occupiedJzSlot(slot) {
+      const info = this.slots[Number(slot)];
+      return !!(info && (info.host || this.slotByPeer(info.peerId)));
+    }
+
+    /** 某位置提交选将（只接受在座真人，AI 空位由房主自动补） */
+    handleJzPick(slot, charId) {
+      if (this.game || !this.jzPlan) return false;
+      const p = this.jzPlan;
+      const i = Number(slot);
+      const info = this.slots[i];
+      if (!info || !info.host && !this.slotByPeer(info.peerId)) return false;
+      if (this.jzPicks[i]) return false;
+      const role = p.roleOfSlot[i];
+      if (this.jzState === 'lord') {
+        if (role !== 'lord') return false;
+      } else if (this.jzState === 'others') {
+        if (role === 'lord') return false;
+      } else {
+        return false;
+      }
+      const id = String(charId == null ? '' : charId);
+      const cands = p.candidatesOfSlot[i] || [];
+      if (cands.indexOf(id) < 0) return false;
+      this.jzPicks[i] = id;
+      if (role === 'lord') {
+        this.afterJzLordPicked();
+        return true;
+      }
+      this.pushJzPools();
+      this.maybeFinishJzPicks();
+      return true;
+    }
+
+    maybeFinishJzPicks() {
+      if (this.game || !this.jzPlan) return;
+      const p = this.jzPlan;
+      // 在座真人必须都已选
+      for (let i = 0; i < p.count; i++) {
+        if (this.slots[i] && !this.jzPicks[i]) return;
+      }
+      // 空位 AI 补选：从自己的候选里挑一张还没被其他人选走的
+      for (let i = 0; i < p.count; i++) {
+        if (this.slots[i] || this.jzPicks[i]) continue;
+        const cands = p.candidatesOfSlot[i] || [];
+        const used = Object.keys(this.jzPicks).map((k) => this.jzPicks[k]);
+        const avail = cands.filter((id) => used.indexOf(id) < 0);
+        this.jzPicks[i] = avail[0] || cands[0] || '';
+      }
+      this.jzState = 'done';
+      this.beginGameJz();
+    }
+
+    beginGameJz() {
+      const p = this.jzPlan;
+      if (!p) return;
+      const seatOfSlot = p.seatOfSlot;
+      const hostSlot = this.hostSlot();
+      const roster = [];
+      for (let i = 0; i < p.count; i++) {
+        const s = this.slots[i];
+        roster.push({
+          charId: this.jzPicks[i],
+          seat: seatOfSlot[i],
+          isHuman: i === hostSlot,
+          isRemote: !!(s && !s.host),
+          nickname: s ? s.nick : '电脑',
+          identity: p.roleOfSlot[i]
+        });
+      }
+      this.launchGame(roster, 'junzheng', seatOfSlot);
+    }
+
     seatsOfTeam(team) {
       if (!this.assign) return [];
       const out = [];
@@ -1859,7 +2314,22 @@
       this.pushSnapshot(true);
       this.onState('game:start');
       const self = this;
-      game.run().then(() => self.sendOver()).catch(() => {});
+      game.run().then(() => {
+        // ★ 军争：主客机同一时刻弹结算 —— 主端结算界面延迟 2 秒，over 帧同步延后
+        //   （全员亮身份的中间快照已由 gameOver 里的 render 推送）。
+        if (game.identityMode) {
+          const delay = (SGS.Junzheng && typeof SGS.Junzheng.OVER_DELAY_MS === 'number')
+            ? SGS.Junzheng.OVER_DELAY_MS : 2000;
+          if (delay > 0) {
+            self._overTimer = setTimeout(() => {
+              self._overTimer = null;
+              if (!self._closed && self.game === game) self.sendOver();
+            }, delay);
+            return;
+          }
+        }
+        self.sendOver();
+      }).catch(() => {});
     }
 
     /**
@@ -1870,6 +2340,23 @@
     sendOver() {
       const game = this.game;
       if (!game) return;
+      if (game.identityMode && SGS.Junzheng) {
+        // 先推一份终局快照（客机结算文案需要身份 / identityWinner）
+        try { this.pushSnapshot(true); } catch (e) {}
+        // ★ 军争：按「获胜阵营」与每个客机自己的身份所属阵营比对，各发各的胜负
+        let res = game.identityWinner;
+        if (!res) {
+          try { res = SGS.Junzheng.evaluateWinner(game.players); } catch (e) {}
+        }
+        const camp = res && res.camp;
+        this.recipientSeats().forEach((seat) => {
+          const p = (game.players || []).find((x) => String(x.seat) === String(seat));
+          const myCamp = p ? SGS.Junzheng.campOf(p.identity) : '';
+          const win = !!(camp && myCamp && camp === myCamp);
+          this.send({ t: 'over', to: seat, win: win });
+        });
+        return;
+      }
       const winTeam = game.wipedTeam ? game.wipedTeam() : null;
       this.recipientSeats().forEach((seat) => {
         const p = (game.players || []).find((x) => String(x.seat) === String(seat));
@@ -1926,7 +2413,12 @@
     /* ---------------- 收尾 ---------------- */
 
     leave() {
+      const wasJz = this.kind === 'junzheng';
       this.close();
+      if (wasJz && this.ui && typeof this.ui.backToModeScreen === 'function') {
+        this.ui.backToModeScreen();
+        return;
+      }
       if (global.document && global.document.getElementById) {
         const start = global.document.getElementById('start-screen');
         if (start && start.classList) start.classList.remove('hidden');
@@ -1942,6 +2434,7 @@
       this._closed = true;
       if (this._snapTimer) clearTimeout(this._snapTimer);
       if (this.callTimer) { clearTimeout(this.callTimer); this.callTimer = null; }
+      if (this._overTimer) { clearTimeout(this._overTimer); this._overTimer = null; }
       try { this.sig.close(); } catch (e) {}
       if (this.ui) {
         this.ui.onRender = null;
@@ -1978,8 +2471,10 @@
       this.myTeam = null;
       this.remoteSeat = null;
       this._lastRoom = null;
-      this.kind = opts.kind === 'ddz' ? 'ddz' : '2v2';
+      this.kind = opts.kind === 'ddz' ? 'ddz'
+        : (opts.kind === 'junzheng' ? 'junzheng' : '2v2');
       this._ddz = null;
+      this._jz = null;
       RoomUI.bind({
         ui: this.ui,
         onLeave: () => this.leave(),
@@ -1989,8 +2484,9 @@
         onSlotClick: (slot) => this.send({ t: 'move', slot: slot }),
         // 叫 / 抢地主：把选择上送房主，由房主权威结算
         onCallAnswer: (yes) => this.send({ t: 'ddzans', yes: !!yes }),
-        // 客机不能改身份分配模式（按钮已被房主端锁定）
+        // 客机不能改身份分配模式 / 军争人数（按钮已被房主端锁定）
         onAssignMode: () => {},
+        onJzCount: () => {},
         artFor: (id) => ((this.ui && this.ui.art && this.ui.art.characters) || {})[id] || '',
         heroHTML: (c) => (this.ui && typeof this.ui.pickHeroHTML === 'function')
           ? this.ui.pickHeroHTML(c) : ''
@@ -2045,7 +2541,7 @@
         // ★ 有人想和我换位置：弹确认条，同意后由房主真正交换
         case 'swap-req':
           RoomUI.showAsk((m.nick || '队友') + ' 想和你交换位置（' +
-            (m.from != null ? '对方 ' + (Number(m.from) + 1) + ' 号位' : '') + '），同意吗？',
+            (m.from != null ? '对方 ' + (Number(m.from) + 1) + '号位' : '') + '），同意吗？',
             () => this.send({ t: 'swap-ok', from: m.from }),
             () => this.send({ t: 'swap-no', from: m.from }));
           return true;
@@ -2068,6 +2564,24 @@
           this.remoteSeat = m.seat;
           RoomUI.showPickBackdrop(this.ui, this.room);
           return true;
+        // ★ 军争：进入选将（角色 / 座位仅本人可见）
+        case 'jzstart':
+          this.kind = 'junzheng';
+          if (m.seat != null) this.mySeat = m.seat;
+          RoomUI.showPickBackdrop(this.ui, this.room, '军争选将');
+          return true;
+        // ★ 军争：自己的私人候选（身份 / 候选只发给对应座位）
+        case 'jzpool': {
+          this._jz = m;
+          const roomEl = $('room-screen');
+          if (roomEl && roomEl.classList && !roomEl.classList.contains('hidden')) {
+            RoomUI.showPickBackdrop(this.ui, this.room, '军争选将');
+          }
+          RoomUI.openJzPick(m, {
+            onPick: (id) => this.send({ t: 'jzpick', charId: id })
+          });
+          return true;
+        }
         // ★ 斗地主：开局（身份分配 / 叫地主阶段开始）
         case 'ddzstart':
           this.kind = 'ddz';
@@ -2121,7 +2635,12 @@
     }
 
     leave() {
+      const wasJz = this.kind === 'junzheng';
       this.close();
+      if (wasJz && this.ui && typeof this.ui.backToModeScreen === 'function') {
+        this.ui.backToModeScreen();
+        return;
+      }
       if (global.document && global.document.getElementById) {
         const start = global.document.getElementById('start-screen');
         if (start && start.classList) start.classList.remove('hidden');

@@ -583,6 +583,10 @@
           this.send({ t: 'char', charId: this.myCharId, role: this.role });
         }
         if (this.role !== 'host') return;
+        if (this.localSeat != null) {
+          this.send({ t: 'seat', seat: this.remoteSeat,
+            hostSeat: this.localSeat });
+        }
         if (this.game && typeof this.pushSnapshot === 'function') {
           // 已经开过局：把 init 与权威快照补发一遍
           if (typeof this.sendInit === 'function') this.sendInit();
@@ -596,6 +600,14 @@
     onSignal(type, data) {
       if (type === 'hello' && this.role === 'host') {
         this.onState('peer:joined');
+        // ★ 1v1：座位在会话建立时就已确定，先告诉客机自己的局内号位
+        //   （选将时就知道先后手）；通道未开时 send 会排队，open 后补发。
+        if (this.localSeat != null) {
+          try {
+            this.send({ t: 'seat', seat: this.remoteSeat,
+              hostSeat: this.localSeat });
+          } catch (e) {}
+        }
         if (this._offerPending) {
           this._offerPending = false;
           this.transport.makeOffer().catch(() => {});
@@ -633,6 +645,7 @@
       if (typeof this.onRoomFrame === 'function' && this.onRoomFrame(m)) return;
       switch (m.t) {
         case 'char': this.onChar(m); break;
+        case 'seat': this.onSeat(m); break;
         case 'init': this.onInit(m); break;
         case 'snap': this.onSnap(m); break;
         case 'ask': this.onAsk(m); break;
@@ -651,7 +664,7 @@
       }
     }
     onChar() {} onInit() {} onSnap() {} onAsk() {} onFxFrame() {}
-    onActFrame() {} onOver() {} onAskAbort() {}
+    onActFrame() {} onOver() {} onAskAbort() {} onSeat() {}
 
     /**
      * ★ 客机调整手牌顺序：主机（唯一权威）按 ids 重排该座位的手牌，
@@ -732,6 +745,10 @@
     constructor(opts) {
       super(Object.assign({ role: 'host' }, opts));
       this.remoteUI = new RemoteUI(this);
+      // ★ 1v1 联机同样随机座次：建房时即确定「房主 / 客机」谁是 1 号位（先手），
+      //   并随 seat 帧提前告知客机 —— 选将时双方就已经知道自己的局内号位。
+      this.localSeat = Math.random() < 0.5 ? 1 : 2;
+      this.remoteSeat = 3 - this.localSeat;
     }
     onChar(m) { this.remoteCharId = m.charId; this.maybeBegin(); }
     maybeBegin() {
@@ -764,9 +781,19 @@
       const ui = this.ui;
       const self0 = this;
       const router = new RouterUI(ui, this.remoteUI, this.makeBroadcast());
+      // ★ 1v1 联机：房主与客机用预定的座位建局（不再随机洗座），
+      //   与选将界面告知玩家的号位完全一致。
+      const hostSeat = this.localSeat || 1;
+      const guestSeat = 3 - hostSeat;
       const game = new SGS.Game(ui, this.myCharId, {
         mode: '1v1', remote: true, remoteCharId: this.remoteCharId,
-        uiRouter: router
+        uiRouter: router,
+        roster: [
+          { charId: this.myCharId, seat: hostSeat, isHuman: true,
+            isRemote: false, nickname: '' },
+          { charId: this.remoteCharId, seat: guestSeat, isHuman: false,
+            isRemote: true, nickname: '' }
+        ]
       });
       this.game = game;
       this.remoteSeat = game.aiPlayer.seat;
@@ -839,6 +866,8 @@
       super(Object.assign({ role: 'guest' }, opts));
       this.viewGame = P.makeViewGame(this.ui);
       this._askQueue = [];
+      // ★ 选将阶段由 seat 帧提前告知的局内号位（选将界面展示用）
+      this.pickSeat = null;
       // ★ ask 串行：同一时刻只允许一个「等待玩家操作」的界面，
       //   后续 ask 排队处理；已答过的 id 记住答案，主机重传时直接补发。
       this._askOpen = null;
@@ -848,6 +877,14 @@
       // ★ 视图模式：UI 的所有 render（含 ask 触发的那些）都只做 keyed diff，
       //   不重建 #me-hand —— 这样飞牌替身 / FLIP 不会被半路打断。
       if (this.ui) this.ui._netView = true;
+    }
+    /** ★ 1v1：收到主机下发的座位（选将阶段即可显示「你的局内号位」） */
+    onSeat(m) {
+      if (!m || m.seat == null) return;
+      this.pickSeat = m.seat;
+      if (this.ui && typeof this.ui.showNetSeat === 'function') {
+        try { this.ui.showNetSeat(this.pickSeat); } catch (e) {}
+      }
     }
     onInit(m) {
       if (NetUI && NetUI.hideWait) { try { NetUI.hideWait(); } catch (e) {} }
@@ -1234,11 +1271,12 @@
   Net.randomRoom = randomRoom;
 
   const NetUI = Net.UI = {
-    /** 当前模式（1v1 / 2v2 / ddz）：联机入口按模式分开显示，互不干扰 */
+    /** 当前模式（1v1 / 2v2 / ddz / junzheng）：联机入口按模式分开显示，互不干扰 */
     mode: '1v1',
-    /** 切换联机面板的模式（由选将界面在进入时调用） */
+    /** 切换联机面板的模式（由选将界面 / 军争设置层在进入时调用） */
     setMode(mode) {
-      this.mode = (mode === '2v2' || mode === 'ddz') ? mode : '1v1';
+      this.mode = (mode === '2v2' || mode === 'ddz' || mode === 'junzheng')
+        ? mode : '1v1';
       const doc = global.document;
       if (!doc || !doc.getElementById) return;
       const bar = doc.getElementById('net-bar');
@@ -1246,11 +1284,17 @@
         bar.classList.toggle('mode-1v1', this.mode === '1v1');
         bar.classList.toggle('mode-2v2', this.mode === '2v2');
         bar.classList.toggle('mode-ddz', this.mode === 'ddz');
+        bar.classList.toggle('mode-junzheng', this.mode === 'junzheng');
       }
+      // ★ 军争的设置层是独立的 #jz-setup：把同一条 net-bar 挪进它的挂载点；
+      //   切回其他模式时再挪回 #start-screen（保持同一套 DOM / 事件 / 状态）。
+      this.mountBar();
       const toggle = doc.getElementById('net-toggle');
       if (toggle) {
         const tip = this.mode === '2v2' ? '联机组队 <em>▼</em>'
-          : this.mode === 'ddz' ? '联机斗地主 <em>▼</em>' : '联机单挑 <em>▼</em>';
+          : this.mode === 'ddz' ? '联机斗地主 <em>▼</em>'
+            : this.mode === 'junzheng' ? '联机军争 <em>▼</em>'
+              : '联机单挑 <em>▼</em>';
         toggle.innerHTML = '<span class="net-dot"></span>' + tip;
       }
       const host = doc.getElementById('net-host');
@@ -1271,6 +1315,43 @@
       if (join3) join3.textContent = '加入 斗地主房间';
       const tip3 = doc.getElementById('net-row-tip-ddz');
       if (tip3) tip3.textContent = '三人快局 · 地主 vs 双农';
+      const hostJz = doc.getElementById('net-jz-host');
+      if (hostJz) hostJz.textContent = '创建 军争房间';
+      const joinJz = doc.getElementById('net-jz-join');
+      if (joinJz) joinJz.textContent = '加入 军争房间';
+      const tipJz = doc.getElementById('net-row-tip-junzheng');
+      if (tipJz) tipJz.textContent = '五 / 八人身份局 · 身份随机 · 空位 AI 补位';
+    },
+
+    /** 把 net-bar 挪到当前模式对应的挂载容器（junzheng → #jz-net-mount，其余 → 选将层） */
+    mountBar() {
+      const doc = global.document;
+      if (!doc || typeof doc.getElementById !== 'function') return;
+      const bar = doc.getElementById('net-bar');
+      if (!bar) return;
+      try {
+        if (this.mode === 'junzheng') {
+          const mount = doc.getElementById('jz-net-mount');
+          if (mount && bar.parentNode !== mount &&
+              typeof mount.appendChild === 'function') {
+            mount.appendChild(bar);
+          }
+          return;
+        }
+        const screen = doc.getElementById('start-screen');
+        // ★ .pick-tools 只有类名、没有 id（旧代码误用 getElementById 查不到，
+        //   导致非军争模式把 net-bar 挪到 #start-screen 最前而被挤没）。
+        const tools = doc.getElementById('pick-tools') ||
+          (screen && typeof screen.querySelector === 'function'
+            ? screen.querySelector('.pick-tools') : null);
+        if (tools && tools.parentNode &&
+            typeof tools.parentNode.insertBefore === 'function') {
+          tools.parentNode.insertBefore(bar, tools);
+        } else if (screen && bar.parentNode !== screen &&
+            typeof screen.insertBefore === 'function') {
+          screen.insertBefore(bar, screen.firstChild || null);
+        }
+      } catch (e) { /* 极简 DOM 环境忽略 */ }
     },
     /** 挂进 #start-screen；返回 controller */
     attach(ui) {
@@ -1311,6 +1392,11 @@
             '<button id="net-ddz-host" class="net-btn primary" type="button">创建 斗地主房间</button>' +
             '<button id="net-ddz-join" class="net-btn" type="button">加入 斗地主房间</button>' +
             '<span id="net-row-tip-ddz" class="net-row-tip">三人快局 · 地主 vs 双农</span>' +
+          '</div>' +
+          '<div class="net-row net-actions net-row-junzheng">' +
+            '<button id="net-jz-host" class="net-btn primary" type="button">创建 军争房间</button>' +
+            '<button id="net-jz-join" class="net-btn" type="button">加入 军争房间</button>' +
+            '<span id="net-row-tip-junzheng" class="net-row-tip">五 / 八人身份局 · 身份随机 · 空位 AI 补位</span>' +
           '</div>' +
           '<div class="net-row net-broker-row">' +
             '<label class="net-fld net-fld-broker"><span>中继服务器（留空 = 公共服务器）</span>' +
@@ -1484,6 +1570,12 @@
         });
         sessionRef.current = sess;
         ui._pickNetInfo = { role: role, session: sess, room: c.room };
+        // ★ 联机 1v1 选将：把局内号位显示在选将界面（房主已知；客机等 seat 帧）
+        if (ui && typeof ui.showNetSeat === 'function') {
+          try {
+            ui.showNetSeat(role === 'host' ? sess.localSeat : 0);
+          } catch (e) {}
+        }
         if (role === 'host') state('房间 ' + c.room + ' 已创建，把房间码发给对手', 'ok');
         else state('正在加入房间 ' + c.room + ' …');
         sess.start();
@@ -1505,14 +1597,18 @@
         const sess = Net.createRoom(role, {
           ui: ui, cfg: c, room: c.room,
           nick: store.nick(), avatar: store.avatar(),
-          kind: kind === 'ddz' ? 'ddz' : '2v2',
+          kind: kind === 'ddz' ? 'ddz' : (kind === 'junzheng' ? 'junzheng' : '2v2'),
           onState: (s, x) => {
             if (s === 'room:open') state(role === 'host'
-              ? '房间 ' + c.room + ' 已创建，把房间码发给队友' : '正在连接房主…');
-            else if (s === 'room:join') state('队友已加入', 'ok');
-            else if (s === 'room:leave') state('队友离开房间');
+              ? '房间 ' + c.room + ' 已创建，把房间码发给' +
+                (kind === 'junzheng' ? '好友' : '队友')
+              : '正在连接房主…');
+            else if (s === 'room:join') state(kind === 'junzheng' ? '玩家已加入' : '队友已加入', 'ok');
+            else if (s === 'room:leave') state(kind === 'junzheng' ? '玩家离开房间' : '队友离开房间');
             else if (s === 'room:picking') state(kind === 'ddz'
-              ? '选将中 · 斗地主' : '选将中 · 队伍将池 5 选 1', 'ok');
+              ? '选将中 · 斗地主'
+              : (kind === 'junzheng' ? '选将中 · 军争身份局'
+                : '选将中 · 队伍将池 5 选 1'), 'ok');
             else if (s === 'room:calling') state('叫地主中…', 'ok');
             else if (s === 'game:start') state('对局开始', 'ok');
             else if (s === 'game:init') state('对局已同步', 'ok');
@@ -1522,8 +1618,17 @@
         sessionRef.current = sess;
         ui._pickNetInfo = null;
         sess.start();
+        // ★ 军争：从 #jz-setup 发起联机 → 关闭设置层并让等待中的设置流程以 null 结束
+        if (kind === 'junzheng') {
+          const setup = $('jz-setup');
+          if (setup && setup.classList) setup.classList.add('hidden');
+          if (typeof NetUI.onJzRoomStart === 'function') {
+            try { NetUI.onJzRoomStart(); } catch (e) {}
+          }
+        }
       };
       NetUI.openRoom = openRoom;
+
 
       if (toggle && toggle.addEventListener) {
         toggle.addEventListener('click', () => {
@@ -1539,7 +1644,9 @@
        ['net-room-host', () => openRoom('host', '2v2')],
        ['net-room-join', () => openRoom('guest', '2v2')],
        ['net-ddz-host', () => openRoom('host', 'ddz')],
-       ['net-ddz-join', () => openRoom('guest', 'ddz')]]
+       ['net-ddz-join', () => openRoom('guest', 'ddz')],
+       ['net-jz-host', () => openRoom('host', 'junzheng')],
+       ['net-jz-join', () => openRoom('guest', 'junzheng')]]
         .forEach(([id, fn]) => {
         const b = $(id); if (b && b.addEventListener) b.addEventListener('click', fn);
       });

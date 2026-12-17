@@ -294,6 +294,8 @@
     <div class="start-kicker"><i></i>CHARACTER SELECT &nbsp;/&nbsp; 选择武将<i></i></div>
     <h2 class="start-title">选择你的武将</h2>
     <p class="start-sub">另一位武将由 AI 或联机对手执掌 &nbsp;·&nbsp; 先阵亡的一方落败</p>
+    <!-- ★ 联机 1v1：选将时即显示自己的局内号位（先后手） -->
+    <p id="start-seat-info" class="start-seat-info hidden"></p>
 
     <!-- 势力筛选 + 搜索：位于角色框上方，独立于 #char-picker，
          过滤时只重建下方角色框，输入框不会失焦。 -->
@@ -366,6 +368,18 @@
       <div class="room-seat-head"><span>农民位</span><em>局内 2 / 3 号位 · 手牌互看</em></div>
       <div id="room-slots-farmers" class="room-slots"></div>
     </div>
+
+    <!-- ★ 军争房间：5 或 8 个位置（房主可切换人数），身份开局随机分配 -->
+    <div id="room-jz" class="room-jz hidden">
+      <div class="room-jz-head">
+        <div id="room-jz-counts" class="room-jz-counts">
+          <button class="jz-room-count active" data-count="5" type="button">五人局</button>
+          <button class="jz-room-count" data-count="8" type="button">八人局</button>
+        </div>
+      </div>
+      <div id="room-jz-slots" class="room-jz-slots"></div>
+      <div id="room-jz-tip" class="room-jz-tip"></div>
+    </div>
     <div id="room-tip" class="room-tip">点空位可直接换过去 · 点别人会发出交换申请</div>
     <div class="room-me">
       <div id="room-me-avatar" class="room-me-avatar"></div>
@@ -413,6 +427,8 @@
     <div class="start-kicker" id="team-pick-kicker"><i></i>CHARACTER SELECT &nbsp;/&nbsp; 队伍选将<i></i></div>
     <div class="team-pick-title" id="team-pick-title">选择你的武将</div>
     <div id="team-pick-sub" class="team-pick-sub">队伍将池 5 选 1 · 队内不可重复</div>
+    <!-- ★ 联机 2v2 / 斗地主：选将时即显示自己的局内号位 -->
+    <div id="team-pick-seat" class="tp-seat hidden"></div>
     <!-- ★ 斗地主：三位玩家的头像 / 昵称 / 身份标签（叫地主阶段同时充当进度条） -->
     <div id="team-pick-players" class="tp-players hidden"></div>
     <!-- ★ 系统提示语（叫地主 / 抢地主 / 等待他人选将） -->
@@ -442,6 +458,9 @@
     <div class="start-kicker"><i></i>MODE SETUP &nbsp;/&nbsp; 军争身份局<i></i></div>
     <div class="team-pick-title">军争 · 身份局</div>
     <div class="team-pick-sub">身份局五人 / 八人标准配置 · 其余角色由 AI 执掌</div>
+    <!-- ★ 联机军争：复用与其他模式同一套折叠式联机面板（net-bar，含中继服务器栏），
+         由 NetUI.setMode('junzheng') 把 #net-bar 挪到这里；位于单机选模式（人数 / 身份）上方。 -->
+    <div id="jz-net-mount" class="jz-net-mount"></div>
     <div class="jz-setup-block">
       <div class="jz-setup-label">对局人数</div>
       <div class="jz-opt-row">

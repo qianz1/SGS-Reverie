@@ -398,15 +398,24 @@
   P.makeSnapshot = function (game, viewerSeat, extra) {
     const viewer = (game.players || []).find((p) =>
       String(p.seat) === String(viewerSeat));
-    const players = (game.players || []).map((p) => ({
+    const players = (game.players || []).map((p) => {
+      const mineJz = String(p.seat) === String(viewerSeat);
+      // ★ 军争隐藏身份：只有自己 / 主公 / 已亮身份 / 已阵亡的角色对外可见真实身份，
+      //   其余连同阵营一起裁剪 —— 快照绝不泄露未明置身份与阵营。
+      const jzKnown = !game.identityMode || mineJz ||
+        p.identity === 'lord' || p.identityRevealed || p.dead;
+      return {
       seat: p.seat,
       charId: p.char && p.char.id,
       name: p.name,
       nickname: p.nickname || '',
       // ★ 2v2 阵营：客机靠它渲染「主 / 友 / 敌」身份字（不能靠 isHuman 猜）
-      team: p.team || null,
+      team: jzKnown ? (p.team || null) : null,
       // ★ 斗地主身份：'landlord' / 'farmer'，客机据此渲染「地主 / 农民」
       role: p.role || null,
+      // ★ 军争身份（按视角裁剪）：identity=null + identityRevealed=false 表示未知
+      identity: jzKnown ? (p.identity || null) : null,
+      identityRevealed: !!p.identityRevealed,
       // ★ 性别：客机没有跑 Player 构造函数，靠这条还原【结姻】等「男性角色」
       //   判定所需的状态
       gender: p.gender || (p.char && p.char.gender) || 'male',
@@ -478,11 +487,13 @@
       //   回传的 id 必须能在权威端还原成同一张真牌；而客机拿到 id 也
       //   看不到牌面（牌背），所以不构成信息泄露。
       handIds: (p.hand || []).map((c) => c.id),
-      // ★ 2v2 同阵营手牌互相可见（规则要求），其余情况只发自己的
-      hand: (String(p.seat) === String(viewerSeat) ||
-        (game.teamMode && viewer && p.team && p.team === viewer.team))
+      // ★ 2v2 同阵营手牌互相可见（规则要求），其余情况只发自己的；
+      //   军争身份局一律只发自己的手牌（主忠 / 同阵营也不互看）。
+      hand: (mineJz ||
+        (!game.identityMode && game.teamMode && viewer && p.team && p.team === viewer.team))
         ? (p.hand || []).map(plainCard) : []
-    }));
+      };
+    });
     const wugu = game.ui && game.ui.wuguSession
       ? {
           cards: (game.ui.wuguSession.cards || []).map(plainCard),
@@ -495,6 +506,7 @@
       t: 'snap',
       teamMode: !!game.teamMode,
       ddz: !!game.ddzMode,
+      identityMode: !!game.identityMode,
       viewerSeat: viewerSeat,
       players: players,
       deckRemaining: game.deck ? game.deck.remaining : 0,
@@ -503,6 +515,10 @@
       phase: game.phase, round: game.round, current: game.current,
       actorSeat: game.actor ? game.actor.seat : null,
       over: !!game.over,
+      identityWinner: game.identityWinner ? {
+        camp: game.identityWinner.camp || '',
+        label: game.identityWinner.label || ''
+      } : null,
       wugu: wugu,
       vsAI: false,
       extra: extra || null
@@ -545,6 +561,8 @@
       p.nickname = d.nickname || '';
       p.team = d.team || null;
       p.role = d.role || null;
+      p.identity = d.identity || null;
+      p.identityRevealed = !!d.identityRevealed;
       // ★ 视图玩家是 Object.create(Player.prototype) 造出来的，没跑构造函数，
       //   `gender` 这类「实例字段」不会被赋值 —— 而【结姻】的 usable 要判
       //   「场上有无男性角色」，缺了它就恒为 false，客机的结姻按钮全程置灰。
@@ -605,7 +623,7 @@
       // 对手手牌：牌背占位，但 id 是真的（供选牌回传还原，牌面仍不可见）
       const myTeam = (snap.players || []).find((x) =>
         String(x.seat) === String(meSeat));
-      const teammate = !!(snap.teamMode && myTeam && d.team &&
+      const teammate = !!(snap.teamMode && !snap.identityMode && myTeam && d.team &&
         d.team === myTeam.team);
       if (String(d.seat) !== String(meSeat) && !teammate) {
         const ids = d.handIds || [];
@@ -620,6 +638,9 @@
     viewGame.players = list;
     viewGame.teamMode = !!snap.teamMode;
     viewGame.ddzMode = !!snap.ddz;
+    viewGame.identityMode = !!snap.identityMode;
+    viewGame.junzhengMode = !!snap.identityMode;
+    viewGame.identityWinner = snap.identityWinner || null;
     viewGame.human = list.find((p) => String(p.seat) === String(meSeat)) || list[0];
     viewGame.aiPlayer = list.find((p) => p !== viewGame.human) || list[1] || list[0];
     viewGame.deck = viewGame.deck || {};

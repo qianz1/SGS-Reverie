@@ -21,6 +21,9 @@
     renegade: '内奸'
   };
 
+  /** 军争结算展示延迟（毫秒）：对局结束后先亮出全员身份并停留，再弹结算界面 */
+  const OVER_DELAY_MS = 2000;
+
   /** 身份单字简称（角色框身份徽标用：单字、大字号、按身份配色） */
   const ROLE_SHORT = {
     lord: '主',
@@ -155,6 +158,45 @@
     return { count, humanSeat, roles, candidates, lordSeat: 1, playerRole };
   }
 
+  /**
+   * 联机军争牌桌开局计划：与玩家视角无关，按座位 1..count 给出身份与候选将池。
+   *   · 一号位必为主公（其余身份随机）；
+   *   · 候选全局不放回：主公 5 张（1 名常备主公技武将 + 4 名普通），其余座位各 3 张。
+   * @returns {{count:number, roles:string[], candidates:Object<number,string[]>, lordSeat:number}}
+   */
+  function createTablePlan(opts) {
+    opts = opts || {};
+    const count = (Number(opts.count) === 8) ? 8 : 5;
+    const rng = typeof opts.rng === 'function' ? opts.rng : Math.random;
+    const conf = COUNTS[count];
+    const bag = [];
+    Object.keys(conf).forEach((k) => {
+      for (let i = 0; i < conf[k]; i++) bag.push(k);
+    });
+    const roles = shuffle(bag, rng);
+    // 主公必须坐一号位（先手）
+    const li = roles.indexOf('lord');
+    if (li > 0) {
+      const t = roles[0];
+      roles[0] = roles[li];
+      roles[li] = t;
+    }
+    const all = shuffle(allCharIds(), rng);
+    const lordChars = all.filter((id) => isLordChar(SGS.Characters[id]));
+    const normalChars = all.filter((id) => !isLordChar(SGS.Characters[id]));
+    const lordPool = [];
+    if (lordChars.length) lordPool.push(lordChars[0]);
+    const fillers = normalChars.concat(lordChars.slice(1));
+    for (let i = 0; i < fillers.length && lordPool.length < 5; i++) {
+      lordPool.push(fillers[i]);
+    }
+    const remaining = all.filter((id) => lordPool.indexOf(id) < 0);
+    const candidates = {};
+    candidates[1] = shuffle(lordPool, rng);
+    for (let s = 2; s <= count; s++) candidates[s] = remaining.splice(0, 3);
+    return { count, roles, candidates, lordSeat: 1 };
+  }
+
   /** AI 从自己的候选里选一名（随机但可注入 rng 便于测试） */
   function aiPick(candidateIds, rng) {
     const list = (candidateIds || []).slice();
@@ -194,12 +236,14 @@
   SGS.Junzheng = {
     ROLE_NAMES,
     ROLE_SHORT,
+    OVER_DELAY_MS,
     COUNTS,
     campOf,
     roleName,
     roleShort,
     isLordChar,
     createPlan,
+    createTablePlan,
     aiPick,
     evaluateWinner
   };

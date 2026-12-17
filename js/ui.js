@@ -1467,9 +1467,30 @@
      *   · 点「选择此将」按钮 → 隐藏选将层并回调 onPick(角色 id)。
      * 立绘探测结果晚到时由 probeArt() 调 renderCharPicker() 重绘一次。
      */
+    /**
+     * ★ 联机 1v1 选将：在选将界面显示「你的局内号位」（0 / 空 = 隐藏）。
+     *   座位在会话建立时随机确定并提前告知双方，选将时即可知道先后手。
+     */
+    showNetSeat(seat) {
+      const el = $('start-seat-info');
+      if (!el) return;
+      const n = Number(seat) || 0;
+      if (!n) {
+        if (el.classList) el.classList.add('hidden');
+        el.textContent = '';
+        return;
+      }
+      const label = (SGS.seatLabel ? SGS.seatLabel(n) : n);
+      el.textContent = '联机对局 · 你的局内号位：' + label + '号位' +
+        (n === 1 ? '（先手）' : (n === 2 ? '（后手）' : ''));
+      if (el.classList) el.classList.remove('hidden');
+    }
+
     showStartScreen(onPick, mode) {
       const sc = $('start-screen');
       if (sc && sc.classList) sc.classList.remove('hidden');
+      // ★ 每次进入选将层先清掉上一局残留的联机座位提示（联机 1v1 由 NetUI 重新设置）
+      this.showNetSeat(0);
       // ★ 模式决定联机面板显示哪一套入口（单挑 1v1 / 组队 2v2 / 斗地主 ddz），
       //   以及下方那句说明文案；三种模式的入口互不混用。
       this._pickMode = (mode === '2v2' || mode === 'ddz') ? mode : '1v1';
@@ -7340,27 +7361,36 @@
         });
         const startBtn = $('jz-setup-start');
         const backBtn = $('btn-jz-back');
+        const net = SGS.Net && SGS.Net.UI;
+        // ★ 联机军争：与其他模式共用同一条折叠式联机面板（#net-bar，含中继服务器栏）。
+        //   切到 junzheng 模式后 net-bar 被挪进 #jz-net-mount，由 NetUI 负责全部接线。
+        const closeSetup = (val) => {
+          if (backBtn) backBtn.onclick = null;
+          if (startBtn) startBtn.onclick = null;
+          if (net) net.onJzRoomStart = null;
+          box.classList.add('hidden');
+          resolve(val);
+        };
         if (startBtn) {
-          startBtn.onclick = () => {
-            if (backBtn) backBtn.onclick = null;
-            startBtn.onclick = null;
-            box.classList.add('hidden');
-            resolve({
-              count: state.count,
-              identity: state.identity,
-              playerRole: state.identity
-            });
-          };
+          startBtn.onclick = () => closeSetup({
+            count: state.count,
+            identity: state.identity,
+            playerRole: state.identity
+          });
         }
         // 左上角「返回主界面」：关闭设置层并回到模式选择，不创建对局
         if (backBtn) {
           backBtn.onclick = () => {
-            if (startBtn) startBtn.onclick = null;
-            backBtn.onclick = null;
-            box.classList.add('hidden');
+            closeSetup(null);
             this.backToModeScreen();
-            resolve(null);
           };
+        }
+        if (net) {
+          if (typeof net.setMode === 'function') {
+            try { net.setMode('junzheng'); } catch (e) { /* 面板未挂载 */ }
+          }
+          // 联机军争创建 / 加入成功后（NetUI.openRoom）结束设置流程，避免再开单机局
+          net.onJzRoomStart = () => closeSetup(null);
         }
         paint();
         box.classList.remove('hidden');
@@ -7705,6 +7735,11 @@
       try { if (SGS.Audio && SGS.Audio.pauseBgm) SGS.Audio.pauseBgm(); }
       catch (e) { /* 静默 */ }
       const g = game || this.game;
+      // ★ 军争结算层用半透明遮罩（.jz-result），能看见战斗结束时的战场背景
+      const rs = $('result-screen');
+      if (rs && rs.classList && typeof rs.classList.toggle === 'function') {
+        rs.classList.toggle('jz-result', !!(g && g.identityMode));
+      }
       $('result-text').textContent = win ? '🎉 你赢了！' : '💀 你输了';
       if (g && g.ddzMode) {
         const role = (g.human && g.human.role === 'landlord') ? '地主' : '农民';
