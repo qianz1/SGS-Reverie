@@ -152,7 +152,9 @@
             (game.teamMode && game.isTeammate(player, e.owner)));
           if (allyLe) return '国色';
           const targets = leTargets(game, player)
-            .filter((p) => !game.teamMode || !game.isTeammate(player, p));
+            .filter((p) => (game.ai && typeof game.ai.isEnemy === 'function')
+              ? game.ai.isEnemy(player, p)
+              : (!game.teamMode || !game.isTeammate(player, p)));
           return targets.length ? '国色' : null;
         },
         async run(game, player) {
@@ -295,8 +297,11 @@
             cancelLabel: '取消'
           });
       } else {
-        // AI：优先甩给敌方（1v1 没有第三方时根本进不来）
-        target = valid.find((p) => !game.teamMode || !game.isTeammate(player, p)) ||
+        // AI：优先甩给敌方（1v1 没有第三方时根本进不来）；
+        // 军争内奸场上还有别人时不会把主公当甩锅目标
+        target = valid.find((p) => (game.ai && typeof game.ai.isEnemy === 'function')
+          ? game.ai.isEnemy(player, p)
+          : (!game.teamMode || !game.isTeammate(player, p))) ||
           valid[0];
       }
       if (!target) return null;

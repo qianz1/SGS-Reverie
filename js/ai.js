@@ -87,7 +87,94 @@
       const g = this.game;
       return !!(g && typeof g.isTeammate === 'function' && g.isTeammate(a, b));
     }
-    isEnemy(a, b) { return !this.isTeammate(a, b); }
+
+    /**
+     * ★ 军争（身份局）存活身份计数：反贼 / 主忠（主公 + 忠臣）/ 内奸 / 总存活。
+     *   用于决定 AI 的进攻优先级与内奸是否出手救主公。
+     */
+    identityCounts() {
+      const g = this.game;
+      const c = { lord: 0, loyal: 0, rebel: 0, renegade: 0, zhuzhong: 0, total: 0 };
+      ((g && g.players) || []).forEach((p) => {
+        if (!p || p.dead || (typeof p.isDead === 'function' && p.isDead())) return;
+        c.total++;
+        if (p.identity === 'lord') c.lord++;
+        else if (p.identity === 'loyal') c.loyal++;
+        else if (p.identity === 'rebel') c.rebel++;
+        else if (p.identity === 'renegade') c.renegade++;
+      });
+      c.zhuzhong = c.lord + c.loyal;
+      return c;
+    }
+
+    /** 内奸面对主公：是否场上仅剩自己和主公两人（其余角色全部阵亡） */
+    identityLordOnlyLeft(attacker, lord) {
+      const g = this.game;
+      if (!g || !g.identityMode) return true;
+      const alive = (g.players || []).filter((p) => p && !p.dead &&
+        !(typeof p.isDead === 'function' && p.isDead()));
+      return alive.every((p) => p === attacker || p === lord);
+    }
+
+    /**
+     * 两名角色是否敌对：
+     *   · 2v2 / 斗地主 / 1v1：非同阵营即敌对；
+     *   · 军争：内奸在场上除自己和主公外还有别人时，不把主公当作进攻目标；
+     *     仅剩内奸与主公时才把主公视为敌人。
+     */
+    isEnemy(a, b) {
+      const g = this.game;
+      if (a && b && g && g.identityMode &&
+          a.identity === 'renegade' && b.identity === 'lord') {
+        return this.identityLordOnlyLeft(a, b);
+      }
+      return !this.isTeammate(a, b);
+    }
+
+    /**
+     * ★ 军争 AI 进攻优先级（数字越小越优先；同档再按残血 / 体力上限决出）：
+     *   · 内奸：反贼数 > 主忠数 → 优先反贼，其次忠臣；反贼数 < 主忠数 → 优先忠臣，
+     *     其次反贼；主忠相等 → 反贼 / 忠臣同档。主公仅在只剩自己与主公时可打。
+     *   · 反贼：反贼数 > 主忠数 → 其他所有阵营同档（主公 / 忠臣 / 内奸）；
+     *     反贼数 ≤ 主忠数 → 优先集火主公，其次忠臣，再其次内奸。
+     *   · 主公 / 忠臣：反贼数 < 主忠数 → 其他所有阵营同档（反贼 / 内奸）；
+     *     反贼数 ≥ 主忠数 → 优先反贼，其次内奸。
+     *   非军争模式一律返回 0（保持原来的选目标顺序）。
+     */
+    targetPriority(player, target) {
+      const g = this.game;
+      if (!g || !g.identityMode || !player || !target || player === target) return 0;
+      const c = this.identityCounts();
+      const R = c.rebel, L = c.zhuzhong;
+      const role = player.identity;
+      const tRole = target.identity;
+      if (role === 'renegade') {
+        if (tRole === 'lord') return this.identityLordOnlyLeft(player, target) ? 1 : 99;
+        if (tRole !== 'loyal' && tRole !== 'rebel') return 3;
+        if (R > L) return tRole === 'rebel' ? 1 : 2;
+        if (R < L) return tRole === 'loyal' ? 1 : 2;
+        return 1;
+      }
+      if (role === 'rebel') {
+        if (R > L) {
+          // 反贼占优：主忠 / 内奸都是目标，不再区分先后
+          return (tRole === 'lord' || tRole === 'loyal' || tRole === 'renegade') ? 1 : 3;
+        }
+        // 反贼不占优：集火主公 → 忠臣 → 内奸
+        if (tRole === 'lord') return 1;
+        if (tRole === 'loyal') return 2;
+        return 3;
+      }
+      // 主公 / 忠臣
+      if (R >= L) {
+        if (tRole === 'rebel') return 1;
+        if (tRole === 'renegade') return 2;
+        return 3;
+      }
+      // 反贼数 < 主忠数：反贼 / 内奸同档，都是敌人
+      return (tRole === 'rebel' || tRole === 'renegade') ? 1 : 3;
+    }
+
     /** 同阵营的存活队友 */
     alliesOf(player) {
       const g = this.game;
@@ -100,7 +187,7 @@
       const g = this.game;
       if (!g || !g.players) return [];
       return g.players.filter((p) => p && p !== player && !p.dead &&
-        !p.isDead() && !this.isTeammate(player, p));
+        !p.isDead() && this.isEnemy(player, p));
     }
 
     /**
@@ -239,7 +326,8 @@
     saveBrink(savior, dying) {
       if (!savior || !dying || !this.game || !this.game.teamMode) return null;
       if (dying.hp > 0 || dying.dead || dying === savior) return null;
-      if (!this.isTeammate(savior, dying)) return null;
+      // ★ 军争：内奸在场上除自己与主公外还有别人时，愿意出【桃】救主公
+      if (!this.game.willingToRescue(savior, dying)) return null;
       const real = (savior.hand || []).find((c) => c && c.type === 'tao');
       if (real) return real;
       // ★ 转化的【桃】也是【桃】（【龙魂】♥ 当【桃】）：
@@ -699,8 +787,18 @@
     aoeWorthForTeam(game, player, card) {
       const reason = card.type === 'wanjian' ? '万箭齐发' : '南蛮入侵';
       const need = card.type === 'wanjian' ? 'shan' : 'sha';
-      const mates = this.alliesOf(player)
+      let mates = this.alliesOf(player)
         .filter((m) => !(SGS.Equipment && SGS.Equipment.blocksAOE(m, reason)));
+      // ★ 军争内奸：场上还有别人时把主公当「不能误伤的人」——主公会被打死 /
+      //   没有响应牌时同样不用群体伤害锦囊；仅剩自己和主公时才可放心用。
+      if (game && game.identityMode && player && player.identity === 'renegade') {
+        const lord = (game.players || []).find((p) => p && p.identity === 'lord' &&
+          !p.dead && !(typeof p.isDead === 'function' && p.isDead()));
+        if (lord && !this.identityLordOnlyLeft(player, lord) &&
+            !(SGS.Equipment && SGS.Equipment.blocksAOE(lord, reason))) {
+          mates = mates.concat([lord]);
+        }
+      }
       if (!mates.length) return true;
       return mates.every((m) => {
         if (m.hp <= 1) return false;                    // 队友会被打死 → 不用
@@ -1205,6 +1303,8 @@
       if (!target) {
         // 第一次（或上次的目标已经不合法）：优先血少 / 手牌少的敌人
         const foes = legal.targets.filter((t) => this.isEnemy(player, t));
+        // ★ 军争：没有可进攻的敌人（如内奸在场上有别人时不打主公）→ 不发动
+        if (!foes.length && game && game.identityMode) return null;
         const cands = (foes.length ? foes : legal.targets).slice();
         cands.sort((a, b) => ((a.hp || 0) - (b.hp || 0)) ||
           (((a.hand || []).length) - ((b.hand || []).length)));

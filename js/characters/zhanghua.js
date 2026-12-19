@@ -265,6 +265,9 @@
   /** 敌方阵营（非自己、非队友；1v1 里其他角色都是敌方） */
   function isEnemyOf(game, player, who) {
     if (!who || who === player) return false;
+    if (game && game.ai && typeof game.ai.isEnemy === 'function') {
+      return game.ai.isEnemy(player, who);
+    }
     if (game && game.teamMode && typeof game.isTeammate === 'function' &&
       game.isTeammate(player, who)) return false;
     return true;

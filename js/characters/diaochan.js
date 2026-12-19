@@ -91,7 +91,9 @@
     if (males.length < 2) return null;
     const isAlly = (p) => !!(p && p !== player && typeof game.isTeammate === 'function' &&
       game.isTeammate(player, p));
-    const foes = males.filter((p) => p !== player && !isAlly(p));
+    const foes = males.filter((p) => p !== player &&
+      ((game.ai && typeof game.ai.isEnemy === 'function')
+        ? game.ai.isEnemy(player, p) : !isAlly(p)));
     if (foes.length >= 2) {
       const attacker = foes.slice().sort((a, b) => (b.hp || 0) - (a.hp || 0))[0];
       const defender = foes.filter((p) => p !== attacker)

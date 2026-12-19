@@ -279,6 +279,25 @@
       return !!(this.teamMode && a.team && b.team && a.team === b.team);
     }
 
+    /**
+     * ★ 军争（身份局）：某角色是否愿意在他人濒死时使用【桃】相救。
+     *   · 同阵营（主忠之间 / 反贼之间）照常相救；
+     *   · 内奸与主公不是同阵营，但只要场上除自己和主公外还有其他角色，
+     *     主公濒死时内奸也会出手相救；仅剩内奸与主公二人时不救。
+     */
+    willingToRescue(savior, target) {
+      if (!savior || !target || savior === target) return false;
+      if (this.identityMode &&
+          savior.identity === 'renegade' && target.identity === 'lord') {
+        // 注意：濒死的主公 hp<=0（isDead() 为真但尚未阵亡），不能按 isDead 统计；
+        // 这里只看「除内奸与主公外是否还有未阵亡的其他角色」。
+        const others = (this.players || []).filter((p) =>
+          p && p !== savior && p !== target && !p.dead);
+        return others.length > 0;
+      }
+      return this.isTeammate(savior, target);
+    }
+
     /** 同阵营的其它角色（2v2）；非组队模式返回空数组 */
     teammatesOf(player, aliveOnly) {
       if (!this.teamMode || !player || !player.team) return [];
@@ -465,6 +484,8 @@
             p, this.isTeammate(user, p)).length > 0);
           if (!pool.length) return null;
         }
+        const aiFoe = (p) => (this.ai && typeof this.ai.isEnemy === 'function')
+          ? this.ai.isEnemy(user, p) : !this.isTeammate(user, p);
         const clearMate = (isSteal && this.teamMode)
           ? pool.find((p) => this.isTeammate(user, p) &&
             (p.delayed || []).length > 0 && !canModify(p))
@@ -474,18 +495,24 @@
           target = clearMate;
           pool = [clearMate];
         } else if (this.teamMode) {
-          const foes = pool.filter((p) => !this.isTeammate(user, p));
+          const foes = pool.filter(aiFoe);
           if (foes.length) pool = foes;
           else if (this.ai && typeof this.ai.harmfulTrick === 'function' &&
                    (this.ai.harmfulTrick(card) ||
                     (SGS.Cards && SGS.Cards.isSha(card.type)))) {
             // ★ 2v2：有害单体锦囊 / **【杀】**（含转化杀）没有任何敌方合法
             //   目标时宁可不用，也绝不回头打队友。
-            //   旧版这里只认锦囊，于是「手里只有队友在攻击范围内」时会杀队友。
+            //   ★ 军争：内奸在其他人存活时不把主公当攻击目标（aiFoe 已排除），
+            //     只剩内奸与主公时才会选主公。
             return null;
           }
         }
+        // ★ 军争 AI 进攻优先级：先按身份局势分档（targetPriority 越小越优先），
+        //   同档再按残血优先；非军争模式所有目标同档（0），顺序与旧版一致。
+        const tierOf = (p) => (this.ai && typeof this.ai.targetPriority === 'function')
+          ? this.ai.targetPriority(user, p) : 0;
         pool = pool.slice().sort((a, b) =>
+          (tierOf(a) - tierOf(b)) ||
           (a.hp || 0) - (b.hp || 0) || (b.maxHp || 0) - (a.maxHp || 0));
         target = target || pool[0] || targets[0];
         await SGS.sleep(60);
@@ -546,8 +573,16 @@
           //   （让他们内耗），其次任何不是自己的角色，最后才轮到自己。
           let first = targets[0];
           if (this.teamMode) {
-            const foe = targets.find((p) => !this.isTeammate(user, p));
-            if (foe) first = foe;
+            const foes = targets.filter((p) =>
+              (this.ai && typeof this.ai.isEnemy === 'function')
+                ? this.ai.isEnemy(user, p) : !this.isTeammate(user, p));
+            if (foes.length) {
+              const tierOf = (p) => (this.ai && typeof this.ai.targetPriority === 'function')
+                ? this.ai.targetPriority(user, p) : 0;
+              foes.sort((a, b) => (tierOf(a) - tierOf(b)) ||
+                (a.hp || 0) - (b.hp || 0));
+              first = foes[0];
+            }
           }
           const seconds = this.listTargets(first, { type: 'sha' }, 'sha');
           let second;
@@ -594,8 +629,15 @@
             // ★ 2v2：只连敌人，绝不自连 / 连队友（属性伤害会溅到自己人）；
             //   ★ 已处于连环状态的敌人不再重复指定 —— 再连一次没有任何收益，
             //     只会浪费一张【铁索连环】和一次多目标名额。
-            const foes = targets.filter(
-              (p) => !this.isTeammate(user, p) && !p.chained);
+            //   ★ 军争：内奸在其他人存活时同样不连主公（ai.isEnemy 口径）。
+            const foes = targets.filter((p) =>
+              ((this.ai && typeof this.ai.isEnemy === 'function')
+                ? this.ai.isEnemy(user, p) : !this.isTeammate(user, p)) &&
+              !p.chained);
+            if (this.ai && typeof this.ai.targetPriority === 'function') {
+              foes.sort((a, b) => (this.ai.targetPriority(user, a) -
+                this.ai.targetPriority(user, b)) || (a.hp || 0) - (b.hp || 0));
+            }
             picks = foes.slice(0, max);
           } else {
             // ★ 1v1：敌方已经连环时同样不再浪费这张牌（返回 [] 让牌不消耗）
@@ -3233,7 +3275,8 @@
           const main = await this.selectTarget(attacker, asCard, targets);
           if (!main) return false;
           const pool = targets.filter((p) => p !== main &&
-            !(this.teamMode && this.isTeammate(attacker, p)));
+            !(this.teamMode && ((this.ai && typeof this.ai.isEnemy === 'function')
+              ? !this.ai.isEnemy(attacker, p) : this.isTeammate(attacker, p))));
           picks = [main].concat(pool.slice(0, 2));   // AI 尽量连上所有敌人
         }
         if (!picks || !picks.length) return false;
@@ -4642,7 +4685,8 @@
         for (const p of order) {
           if (target.hp > 0 || this.over) return;
           if (!p || p.dead || p.isDead()) continue;
-          if (!this.isTeammate(p, target)) continue;      // 敌人不救
+          // 敌人不救；★ 军争内奸在除自己与主公外还有别人时会救主公
+          if (!this.willingToRescue(p, target)) continue;
           // ★ 候选 = 真【桃】+ 转化当【桃】的牌（【龙魂】♥ 当【桃】）。
           //   「转化的桃就是桃」：救援时一律按【桃】结算，回 1 点体力。
           const pool = this.conversionCardPool(p);

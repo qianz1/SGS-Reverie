@@ -182,8 +182,10 @@
       });
     } else {
       target = pool.find((p) => p !== player &&
-        !(game.teamMode && typeof game.isTeammate === 'function' &&
-          game.isTeammate(player, p))) || null;
+        ((game.ai && typeof game.ai.isEnemy === 'function')
+          ? game.ai.isEnemy(player, p)
+          : !(game.teamMode && typeof game.isTeammate === 'function' &&
+            game.isTeammate(player, p)))) || null;
     }
     if (!target) return true;
 

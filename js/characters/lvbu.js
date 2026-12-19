@@ -253,7 +253,10 @@
       // ★ 站位口径：以**选择方**（被拿走牌的角色）的阵营判断谁是「敌方」——
       //   吕布的队友就是选择方的敌方，优先让他们挨这一张【决斗】。
       let pool = cands;
-      if (typeof game.isTeammate === 'function') {
+      if (game && game.ai && typeof game.ai.isEnemy === 'function') {
+        const foes = cands.filter((p) => game.ai.isEnemy(target, p));
+        if (foes.length) pool = foes;
+      } else if (typeof game.isTeammate === 'function') {
         const foes = cands.filter((p) => !game.isTeammate(target, p));
         if (foes.length) pool = foes;
       }

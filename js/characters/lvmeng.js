@@ -63,6 +63,9 @@
   /** 对决：AI / 判定用；teamMode 下走 game.isTeammate，单机恒为敌方 */
   function isEnemy(game, me, who) {
     if (!who || who === me) return false;
+    if (game && game.ai && typeof game.ai.isEnemy === 'function') {
+      return game.ai.isEnemy(me, who);
+    }
     if (game && game.teamMode && typeof game.isTeammate === 'function' &&
         game.isTeammate(me, who)) return false;
     return true;

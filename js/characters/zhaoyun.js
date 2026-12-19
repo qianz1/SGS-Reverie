@@ -114,6 +114,9 @@
     // ★ 1v1 没有阵营概念：除自己以外全是敌人；2v2 只拆对面，不动队友
     const enemy = (p) => {
       if (!p || p === player) return false;
+      if (game && game.ai && typeof game.ai.isEnemy === 'function') {
+        return game.ai.isEnemy(player, p);
+      }
       if (game && game.teamMode && typeof game.isTeammate === 'function') {
         return !game.isTeammate(player, p);
       }
