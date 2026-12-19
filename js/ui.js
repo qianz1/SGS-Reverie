@@ -7427,6 +7427,24 @@
           infoEl.textContent = opts.info || '';
           if (infoEl.classList) infoEl.classList.toggle('hidden', !opts.info);
         }
+        // ★ 主公已明置武将：在提示下方用同款角色框展示（单机选将）
+        const lordBox = $('jz-lord-pick');
+        const lordCard = $('jz-lord-pick-card');
+        const lordChar = opts.lordCharId
+          ? ((SGS.Characters || {})[opts.lordCharId] || null) : null;
+        if (lordBox) {
+          if (lordChar) {
+            if (lordCard) {
+              let hero = '';
+              try { hero = this.pickHeroHTML(lordChar) || ''; } catch (e) { hero = ''; }
+              lordCard.innerHTML = hero;
+            }
+            if (lordBox.classList) lordBox.classList.remove('hidden');
+          } else {
+            if (lordCard) lordCard.innerHTML = '';
+            if (lordBox.classList) lordBox.classList.add('hidden');
+          }
+        }
         const boxCards = $('jz-pick-cards');
         if (!boxCards) { resolve(list[0].id); return; }
         boxCards.innerHTML = list.map((c) =>

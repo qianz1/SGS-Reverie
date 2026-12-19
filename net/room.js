@@ -740,20 +740,43 @@
       setText('jz-pick-sub', isLord
         ? '主公候选 5 选 1 · 选毕即明置'
         : '你的候选 3 选 1 · 全体选毕后同时明置');
+      const lordChar = data.lordCharId
+        ? ((SGS.Characters || {})[data.lordCharId] || null) : null;
       const info = $('jz-pick-info');
       if (info) {
-        const lordCh = data.lordCharId
-          ? (((SGS.Characters || {})[data.lordCharId] || {}).displayName || data.lordCharId)
-          : '';
         const jzSeat = data.mySeat != null
           ? ('你的局内号位：' + (SGS.seatLabel
               ? SGS.seatLabel(Number(data.mySeat)) : data.mySeat) + '号位')
           : '';
         info.textContent = (jzSeat ? jzSeat + '\n' : '') +
           '你的身份：' + roleName + '（仅你可见）' +
-          (lordCh ? '\n主公已明置武将：' + lordCh
-            : (data.waitingLord ? '\n主公正在选择武将…' : ''));
+          (data.waitingLord ? '\n主公正在选择武将…' : '');
         if (info.classList) info.classList.remove('hidden');
+      }
+      // ★ 主公已选将：在提示下方用同款角色框展示主公明置的武将
+      const lordBox = $('jz-lord-pick');
+      const lordCard = $('jz-lord-pick-card');
+      if (lordBox) {
+        if (lordChar) {
+          if (lordCard) {
+            let hero = '';
+            if (this.handlers.heroHTML) {
+              try { hero = this.handlers.heroHTML(lordChar); } catch (e) { hero = ''; }
+            }
+            if (!hero) {
+              hero = '<div class="hero-card pick-hero" data-id="' + esc(lordChar.id) + '">' +
+                '<div class="hero-faction" data-faction="' + esc(lordChar.faction || '群') + '">' +
+                  esc(lordChar.faction || '群') + '</div>' +
+                '<div class="hero-name">' + esc(lordChar.displayName || lordChar.name || lordChar.id) + '</div>' +
+                '</div>';
+            }
+            lordCard.innerHTML = hero;
+          }
+          if (lordBox.classList) lordBox.classList.remove('hidden');
+        } else {
+          if (lordCard) lordCard.innerHTML = '';
+          if (lordBox.classList) lordBox.classList.add('hidden');
+        }
       }
       const box = $('jz-pick-cards');
       if (box) {

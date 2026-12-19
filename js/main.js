@@ -142,14 +142,13 @@
       // ② 其余玩家（含玩家本人）各从 3 张候选暗选
       if (humanSeat !== 1) {
         const cards = jzCards(plan.candidates[humanSeat]);
-        const lordChar = SGS.Characters[picks[1]];
         const picked = await ui.waitJunzhengPick(cards, {
           role: plan.roles[humanSeat - 1],
           title: '选择你的武将',
           sub: '你的候选 3 选 1 · 全员选毕后同时明置',
-          info: '主公已明置武将：' + roleName(picks[1]) +
-            (lordChar ? '（' + (lordChar.faction || '群') + '）' : '') +
-            '\n你的身份：' +
+          // 主公已明置的武将以角色框展示（lordCharId），提示区只写自己的身份
+          lordCharId: picks[1],
+          info: '你的身份：' +
             (SGS.Junzheng.roleName(plan.roles[humanSeat - 1]) || '') +
             '（仅你可见）',
           kicker: '<i></i>CHARACTER SELECT &nbsp;/&nbsp; 军争 · 选将<i></i>'
