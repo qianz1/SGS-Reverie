@@ -204,8 +204,10 @@
     //   把这一次结算用足（第一轮不会）。
     if (SGS.Zones && typeof SGS.Zones.stealPool === 'function' &&
         !SGS.isDecider(user)) {
-      const ally = !!(game.teamMode && typeof game.isTeammate === 'function' &&
-        game.isTeammate(user, target));
+      // ★ 军争：AI 不透视身份 —— 是否按「队友只拆判定区」收窄走 AI 的推断
+      const ally = SGS.aiAlly ? SGS.aiAlly(game, user, target)
+        : !!(game.teamMode && typeof game.isTeammate === 'function' &&
+          game.isTeammate(user, target));
       const pool = SGS.Zones.stealPool(target, ally, allowDelayed);
       if (!pool.length) return null;
       return SGS.Zones.take(target, pool[Math.floor(Math.random() * pool.length)].id);
@@ -953,6 +955,15 @@
           ? '，借刀目标是 ' + target.name + '，【杀】目标是 ' + (chosen[1] || {}).name
           : '，目标是 ' + chosen.map((p) => p.name).join('、');
     log(user.name + ' 使用【' + card.name + '】' + targetText + '。', 'trick');
+    // ★ 军争行为线索：对哪些角色用了敌对单体锦囊 / 延时锦囊（供 AI 推断隐藏身份）
+    if (typeof game.noteIdentityTell === 'function' &&
+        ['guohe', 'shunshou', 'juedou', 'huogong', 'chubuyi',
+          'jiedaosharen', 'lebusishu', 'bingliangcunduan', 'shandian']
+          .indexOf(card.type) >= 0) {
+      (chosen || []).forEach((tt) => {
+        if (tt && tt !== user) game.noteIdentityTell(user, tt, 'attack', 1);
+      });
+    }
     if (isDelayed) {
       log('【' + card.name + '】置入 ' + target.name + ' 的判定区，待其判定阶段结算。', 'sys');
     }

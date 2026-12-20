@@ -64,6 +64,8 @@
   function isAlly(game, player, who) {
     if (!who) return false;
     if (who === player) return true;
+    // ★ 军争：按 AI 推断（不透视暗置身份）；其他模式仍按真实阵营
+    if (typeof SGS.aiAlly === 'function') return !!SGS.aiAlly(game, player, who);
     return !!(game && game.teamMode && typeof game.isTeammate === 'function' &&
       game.isTeammate(player, who));
   }
@@ -299,8 +301,10 @@
     if (!huangtianCards(player).length) return false;
     if (!SGS.isDecider(player)) {
       // AI：只在张角是队友（2v2）时才把牌交给他
-      const allied = !!(game.teamMode && typeof game.isTeammate === 'function' &&
-        game.isTeammate(player, lord));
+      const allied = !!(typeof SGS.aiAlly === 'function'
+        ? SGS.aiAlly(game, player, lord)
+        : (game.teamMode && typeof game.isTeammate === 'function' &&
+          game.isTeammate(player, lord)));
       if (!allied) return false;
     }
     return true;

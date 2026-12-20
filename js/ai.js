@@ -80,39 +80,269 @@
       });
     }
 
-    /* ---------------- 2v2 阵营判断 ---------------- */
+    /* ---------------- 军争：不完全信息（信念推断） ----------------
+     * ★ AI 与真人玩家掌握同样的信息：自己的身份、公开的主公、阵亡亮出的身份、
+     *   以及场上公开可见的定向行为（谁对谁用了杀 / 敌对锦囊、谁出桃救了谁）。
+     *   暗置身份在阵亡前对 AI 一律不可见 —— 所有阵营判断 / 选目标 / 求桃 /
+     *   无懈 / 技能选人全部走下面的后验概率推断，而不是直接读 p.identity。
+     *   2v2 / 斗地主 / 1v1 的阵容本来就是公开的，仍按真实 team 判断。
+     */
 
-    /** 两名角色是否同阵营（非组队模式恒 false；同一人视为同阵营） */
-    isTeammate(a, b) {
+    /** 公开可知的身份：自己 / 主公 / 已亮明（阵亡必亮） */
+    knownRole(observer, p) {
+      if (!observer || !p) return null;
       const g = this.game;
-      return !!(g && typeof g.isTeammate === 'function' && g.isTeammate(a, b));
+      if (!g || !g.identityMode) return p.identity || null;
+      if (p === observer) return observer.identity || null;
+      if (p.identity === 'lord' || p.isLord) return 'lord';
+      if (p.identityRevealed) return p.identity || null;
+      // ★ 只认真正阵亡的 p.dead：hp<=0 的濒死状态还没有亮身份（isDead() 把
+      //   濒死也算 true，拿它当「已阵亡」会在求桃阶段泄露身份）
+      if (p.dead) return p.identity || null;
+      return null;
+    }
+
+    /** 本局标准身份配置（5 人 / 8 人）；缺配置时按人数通用拆分（不读真实身份） */
+    jzConfig() {
+      const g = this.game;
+      if (!g || !g.players) return { lord: 1, loyal: 0, rebel: 0, renegade: 0 };
+      const conf = SGS.Junzheng && SGS.Junzheng.COUNTS &&
+        SGS.Junzheng.COUNTS[g.players.length];
+      if (conf) return conf;
+      const n = Math.max(1, g.players.length);
+      const rest = Math.max(0, n - 1);
+      const renegade = rest >= 4 ? 1 : 0;
+      const loyal = Math.max(0, Math.floor((rest - renegade) / 3));
+      const rebel = Math.max(0, rest - renegade - loyal);
+      return { lord: 1, loyal: loyal, rebel: rebel, renegade: renegade };
     }
 
     /**
-     * ★ 军争（身份局）存活身份计数：反贼 / 主忠（主公 + 忠臣）/ 内奸 / 总存活。
-     *   用于决定 AI 的进攻优先级与内奸是否出手救主公。
+     * ★ 对观察者 observer 的「身份后验」：对符合标准人数配置、且满足公开已知
+     *   身份（自己 / 主公 / 已亮出）的所有角色分配方案做精确枚举，按公开行为
+     *   线索打分（softmax）后归一化。
+     *   返回 { probs:[每位角色→{lord,loyal,rebel,renegade} 概率],
+     *          counts:{ lord,loyal,rebel,renegade,zhuzhong,total 期望存活数},
+     *          assignments }
+     * 结果按「存活 / 亮明状态 + 线索版本」缓存；玩家真实隐藏身份不参与计算。
      */
-    identityCounts() {
+    beliefOf(observer) {
+      const g = this.game;
+      if (!observer || !g || !g.identityMode || !Array.isArray(g.players)) return null;
+      const ps = g.players;
+      const intel = g._jzIntel || { events: [], version: 0 };
+      const sig = ps.map((p) => {
+        if (!p) return '-';
+        if (p.dead) return 'D' + (p.identity || '');
+        if (p.identity === 'lord' || p.isLord) return 'L';
+        if (p.identityRevealed) return 'R' + (p.identity || '');
+        return '?';
+      }).join(',') + '|' + (observer.identity || '') + '|' + (intel.version || 0);
+      const cache = g._jzBeliefCache || (g._jzBeliefCache = {});
+      const ckey = String(observer.seat != null ? observer.seat : ps.indexOf(observer));
+      const hit = cache[ckey];
+      if (hit && hit.sig === sig) return hit.data;
+
+      const conf = this.jzConfig();
+      const remain = {
+        loyal: conf.loyal || 0, rebel: conf.rebel || 0, renegade: conf.renegade || 0
+      };
+      const known = {};
+      const unknown = [];
+      ps.forEach((p, i) => {
+        const r = this.knownRole(observer, p);
+        if (r) {
+          known[i] = r;
+          if (remain[r] != null) remain[r]--;
+        } else {
+          unknown.push(i);
+        }
+      });
+      const bad = remain.loyal < 0 || remain.rebel < 0 || remain.renegade < 0 ||
+        (remain.loyal + remain.rebel + remain.renegade) !== unknown.length;
+      let assignments = [];
+      const probs = ps.map(() => ({ lord: 0, loyal: 0, rebel: 0, renegade: 0 }));
+      if (bad) {
+        // 异常数据（非标准人数自测）：只按公开可知 + 未知按反贼兜底，不读暗置身份
+        const roles = ps.map((p, i) => known[i] || 'rebel');
+        assignments = [roles];
+        roles.forEach((r, i) => { probs[i][r] = 1; });
+      } else {
+        const cur = {};
+        const rec = (idx) => {
+          if (idx === unknown.length) {
+            assignments.push(ps.map((_, i) => known[i] || cur[i]));
+            return;
+          }
+          const seat = unknown[idx];
+          ['loyal', 'rebel', 'renegade'].forEach((r) => {
+            if (remain[r] <= 0) return;
+            remain[r]--;
+            cur[seat] = r;
+            rec(idx + 1);
+            remain[r]++;
+          });
+          delete cur[seat];
+        };
+        rec(0);
+        const events = intel.events || [];
+        const aliveCount = ps.filter((p) => p && !p.dead).length;
+        const idxOf = new Map();
+        ps.forEach((p, i) => { if (p) idxOf.set(p, i); });
+        const camp = (r) => (SGS.Junzheng && typeof SGS.Junzheng.campOf === 'function')
+          ? SGS.Junzheng.campOf(r) : (r === 'lord' || r === 'loyal' ? 'lord' : r);
+        const scores = assignments.map((roles) => {
+          let sc = 0;
+          for (const ev of events) {
+            if (!ev) continue;
+            const ia = idxOf.get(ev.a), ib = idxOf.get(ev.b);
+            if (ia == null || ib == null) continue;
+            const ra = roles[ia], rb = roles[ib];
+            if (!ra || !rb) continue;
+            const w = Number(ev.w) > 0 ? Number(ev.w) : 1;
+            if (ev.kind === 'ally') {
+              if (ra === 'renegade') {
+                // 内奸非终局救主公是平衡策略，不算同阵营；救其他人极反常
+                if (rb === 'lord') sc += (aliveCount > 2 ? 0.15 : -1.5) * w;
+                else sc -= 1.2 * w;
+              } else if (camp(ra) === camp(rb)) sc += 1.6 * w;
+              else sc -= 1.2 * w;
+            } else {
+              // attack：同阵营不会主动攻击；敌对行为与「不同阵营」一致
+              if (camp(ra) === camp(rb)) sc -= 2.4 * w;
+              else if (ra === 'renegade' && rb === 'lord') {
+                sc += (aliveCount <= 2 ? 1.2 : -1.6) * w;
+              } else sc += 0.5 * w;
+            }
+          }
+          return sc;
+        });
+        let maxSc = -Infinity;
+        scores.forEach((s) => { if (s > maxSc) maxSc = s; });
+        const weights = scores.map((s) => Math.exp(s - maxSc));
+        let total = 0;
+        weights.forEach((w) => { total += w; });
+        if (!(total > 0)) { weights.fill(1); total = weights.length; }
+        assignments.forEach((roles, ai) => {
+          const w = weights[ai] / total;
+          for (let i = 0; i < roles.length; i++) probs[i][roles[i]] += w;
+        });
+      }
+      ps.forEach((p, i) => {
+        if (!known[i]) return;
+        ['lord', 'loyal', 'rebel', 'renegade'].forEach((r) => {
+          probs[i][r] = known[i] === r ? 1 : 0;
+        });
+      });
+      const counts = {
+        lord: 0, loyal: 0, rebel: 0, renegade: 0, zhuzhong: 0, total: 0
+      };
+      ps.forEach((p, i) => {
+        if (!p || p.dead) return;
+        counts.total++;
+        counts.lord += probs[i].lord;
+        counts.loyal += probs[i].loyal;
+        counts.rebel += probs[i].rebel;
+        counts.renegade += probs[i].renegade;
+      });
+      counts.zhuzhong = counts.lord + counts.loyal;
+      const data = { probs: probs, counts: counts, assignments: assignments };
+      cache[ckey] = { sig: sig, data: data };
+      return data;
+    }
+
+    /** 观察者眼里目标各身份的后验概率 */
+    beliefProbs(observer, target) {
+      const g = this.game;
+      if (!g || !g.identityMode || !observer || !target) return null;
+      const b = this.beliefOf(observer);
+      if (!b) return null;
+      const i = g.players.indexOf(target);
+      return i >= 0 ? b.probs[i] : null;
+    }
+
+    /** 两名角色是否同阵营（2v2 等按真实 team；军争按观察者信念） */
+    isTeammate(a, b) {
+      const g = this.game;
+      if (!a || !b) return false;
+      if (a === b) return true;
+      if (!g || !g.identityMode) {
+        return !!(g && typeof g.isTeammate === 'function' && g.isTeammate(a, b));
+      }
+      const ra = a.identity;
+      if (!ra) return false;
+      if (ra === 'renegade') return false;          // 内奸没有队友
+      const kb = this.knownRole(a, b);
+      const camp = (r) => (SGS.Junzheng && typeof SGS.Junzheng.campOf === 'function')
+        ? SGS.Junzheng.campOf(r) : r;
+      if (kb) return camp(ra) === camp(kb);
+      const p = this.beliefProbs(a, b);
+      if (!p) return false;
+      if (ra === 'rebel') return (p.rebel || 0) > 0.55;
+      return ((p.lord || 0) + (p.loyal || 0)) > 0.55;
+    }
+
+    /**
+     * 从 observer 视角判断两名其他角色是否像同阵营（借刀杀人挑内耗目标等）。
+     * 军争按 observer 的联合后验（独立边际近似）；其他模式按真实 team。
+     */
+    believesAllies(observer, a, b) {
+      const g = this.game;
+      if (!a || !b) return false;
+      if (a === b) return true;
+      if (!g || !g.identityMode) {
+        return !!(g && typeof g.isTeammate === 'function' && g.isTeammate(a, b));
+      }
+      const bels = this.beliefOf(observer);
+      if (!bels) return false;
+      const ia = g.players.indexOf(a), ib = g.players.indexOf(b);
+      if (ia < 0 || ib < 0) return false;
+      const pa = bels.probs[ia], pb = bels.probs[ib];
+      const c = (r) => (r === 'lord' || r === 'loyal') ? 'lord' : r;
+      let same = 0;
+      ['lord', 'loyal', 'rebel', 'renegade'].forEach((r1) => {
+        const p1 = pa[r1] || 0;
+        if (!p1) return;
+        ['lord', 'loyal', 'rebel', 'renegade'].forEach((r2) => {
+          const p2 = pb[r2] || 0;
+          if (p2 && c(r1) === c(r2)) same += p1 * p2;
+        });
+      });
+      return same > 0.55;
+    }
+
+    /**
+     * ★ 军争（身份局）存活身份期望计数：按观察者的后验概率求和。
+     *   用于决定 AI 的进攻优先级与内奸是否出手救主公（不再透视暗置身份）。
+     */
+    identityCounts(observer) {
       const g = this.game;
       const c = { lord: 0, loyal: 0, rebel: 0, renegade: 0, zhuzhong: 0, total: 0 };
-      ((g && g.players) || []).forEach((p) => {
-        if (!p || p.dead || (typeof p.isDead === 'function' && p.isDead())) return;
+      if (!g || !g.identityMode || !g.players) return c;
+      const b = observer ? this.beliefOf(observer) : null;
+      if (b) {
+        c.lord = b.counts.lord; c.loyal = b.counts.loyal;
+        c.rebel = b.counts.rebel; c.renegade = b.counts.renegade;
+        c.zhuzhong = c.lord + c.loyal; c.total = b.counts.total;
+        return c;
+      }
+      // 无观察者：只统计公开身份（主公 / 已亮出）
+      g.players.forEach((p) => {
+        if (!p || p.dead) return;
         c.total++;
-        if (p.identity === 'lord') c.lord++;
-        else if (p.identity === 'loyal') c.loyal++;
-        else if (p.identity === 'rebel') c.rebel++;
-        else if (p.identity === 'renegade') c.renegade++;
+        const r = (p.identity === 'lord' || p.isLord) ? 'lord'
+          : (p.identityRevealed ? p.identity : null);
+        if (r && c[r] != null) c[r]++;
       });
       c.zhuzhong = c.lord + c.loyal;
       return c;
     }
 
-    /** 内奸面对主公：是否场上仅剩自己和主公两人（其余角色全部阵亡） */
+    /** 内奸面对主公：是否场上仅剩自己和主公两人（其余角色全部阵亡；公开信息） */
     identityLordOnlyLeft(attacker, lord) {
       const g = this.game;
       if (!g || !g.identityMode) return true;
-      const alive = (g.players || []).filter((p) => p && !p.dead &&
-        !(typeof p.isDead === 'function' && p.isDead()));
+      const alive = (g.players || []).filter((p) => p && !p.dead);
       return alive.every((p) => p === attacker || p === lord);
     }
 
@@ -120,13 +350,16 @@
      * 两名角色是否敌对：
      *   · 2v2 / 斗地主 / 1v1：非同阵营即敌对；
      *   · 军争：内奸在场上除自己和主公外还有别人时，不把主公当作进攻目标；
-     *     仅剩内奸与主公时才把主公视为敌人。
+     *     仅剩内奸与主公时才把主公视为敌人；对其他隐藏身份按观察者信念判定。
      */
     isEnemy(a, b) {
       const g = this.game;
-      if (a && b && g && g.identityMode &&
-          a.identity === 'renegade' && b.identity === 'lord') {
-        return this.identityLordOnlyLeft(a, b);
+      if (!a || !b) return false;
+      if (a === b) return false;
+      if (!g || !g.identityMode) return !this.isTeammate(a, b);
+      if (a.identity === 'renegade') {
+        if (b.identity === 'lord' || b.isLord) return this.identityLordOnlyLeft(a, b);
+        return true;
       }
       return !this.isTeammate(a, b);
     }
@@ -139,40 +372,57 @@
      *     反贼数 ≤ 主忠数 → 优先集火主公，其次忠臣，再其次内奸。
      *   · 主公 / 忠臣：反贼数 < 主忠数 → 其他所有阵营同档（反贼 / 内奸）；
      *     反贼数 ≥ 主忠数 → 优先反贼，其次内奸。
+     *   ★ 军争下 R/L 与目标身份均取 AI 的后验（含行为线索），按期望优先级加权；
+     *     目标身份未知时返回各可能身份优先级的概率加权平均。
      *   非军争模式一律返回 0（保持原来的选目标顺序）。
      */
     targetPriority(player, target) {
       const g = this.game;
       if (!g || !g.identityMode || !player || !target || player === target) return 0;
-      const c = this.identityCounts();
-      const R = c.rebel, L = c.zhuzhong;
       const role = player.identity;
-      const tRole = target.identity;
-      if (role === 'renegade') {
-        if (tRole === 'lord') return this.identityLordOnlyLeft(player, target) ? 1 : 99;
-        if (tRole !== 'loyal' && tRole !== 'rebel') return 3;
-        if (R > L) return tRole === 'rebel' ? 1 : 2;
-        if (R < L) return tRole === 'loyal' ? 1 : 2;
-        return 1;
+      if (!role) return 0;
+      const b = this.beliefOf(player);
+      const counts = b ? b.counts : this.identityCounts(player);
+      const R = counts.rebel || 0, L = (counts.lord || 0) + (counts.loyal || 0);
+      const ti = g.players.indexOf(target);
+      let tp = (b && ti >= 0) ? b.probs[ti] : null;
+      if (!tp) {
+        tp = { lord: 0, loyal: 0, rebel: 0, renegade: 0 };
+        if (target.identity) tp[target.identity] = 1;
       }
-      if (role === 'rebel') {
-        if (R > L) {
-          // 反贼占优：主忠 / 内奸都是目标，不再区分先后
-          return (tRole === 'lord' || tRole === 'loyal' || tRole === 'renegade') ? 1 : 3;
+      const onlyLeft = this.identityLordOnlyLeft(player, target);
+      const prioOf = (tRole) => {
+        if (role === 'renegade') {
+          if (tRole === 'lord') return onlyLeft ? 1 : 99;
+          if (tRole !== 'loyal' && tRole !== 'rebel') return 3;
+          if (R > L) return tRole === 'rebel' ? 1 : 2;
+          if (R < L) return tRole === 'loyal' ? 1 : 2;
+          return 1;
         }
-        // 反贼不占优：集火主公 → 忠臣 → 内奸
-        if (tRole === 'lord') return 1;
-        if (tRole === 'loyal') return 2;
-        return 3;
-      }
-      // 主公 / 忠臣
-      if (R >= L) {
-        if (tRole === 'rebel') return 1;
-        if (tRole === 'renegade') return 2;
-        return 3;
-      }
-      // 反贼数 < 主忠数：反贼 / 内奸同档，都是敌人
-      return (tRole === 'rebel' || tRole === 'renegade') ? 1 : 3;
+        if (role === 'rebel') {
+          if (R > L) {
+            return (tRole === 'lord' || tRole === 'loyal' || tRole === 'renegade') ? 1 : 3;
+          }
+          if (tRole === 'lord') return 1;
+          if (tRole === 'loyal') return 2;
+          return 3;
+        }
+        // 主公 / 忠臣
+        if (R >= L) {
+          if (tRole === 'rebel') return 1;
+          if (tRole === 'renegade') return 2;
+          return 3;
+        }
+        return (tRole === 'rebel' || tRole === 'renegade') ? 1 : 3;
+      };
+      let sum = 0, psum = 0;
+      ['lord', 'loyal', 'rebel', 'renegade'].forEach((r) => {
+        const pr = tp[r] || 0;
+        if (pr <= 0) return;
+        sum += pr * prioOf(r);
+        psum += pr;
+      });
+      return psum > 0 ? sum / psum : 0;
     }
 
     /** 同阵营的存活队友 */
@@ -320,14 +570,44 @@
     }
 
     /**
-     * ★ 濒死求桃：只有队友才救（敌人不会浪费【桃】）。
-     *   返回实体【桃】；没有 / 不是队友 → null。
+     * ★ 军争：按「这名 AI 自己掌握的信息」判断是否愿意救濒死者：
+     *   · 内奸：只可能救主公（且公开信息里除自己与主公外还有别人存活）；
+     *   · 反贼：只有推断对方是反贼（同阵营后验 > 0.55）时才救；
+     *   · 主公 / 忠臣：只有推断对方属于主忠阵营时才救。
+     *   不再直接读被救者的暗置 identity —— 与玩家一样靠公开身份 + 行为线索。
+     */
+    shouldRescue(savior, dying) {
+      const g = this.game;
+      if (!savior || !dying || savior === dying) return false;
+      if (!g || !g.identityMode) {
+        return !!(g && typeof g.isTeammate === 'function' && g.isTeammate(savior, dying));
+      }
+      const role = savior.identity;
+      if (role === 'renegade') {
+        if (this.knownRole(savior, dying) === 'lord') {
+          // ★ 只统计真正未阵亡（p.dead）的其他角色：此时 dying 正在濒死，
+          //   hp<=0 但还没阵亡（isDead() 会把濒死算成 true，不能拿来数）
+          const others = (g.players || []).filter((p) => p && p !== savior && p !== dying &&
+            !p.dead);
+          return others.length > 0;
+        }
+        return false;
+      }
+      const p = this.beliefProbs(savior, dying);
+      if (!p) return false;
+      if (role === 'rebel') return (p.rebel || 0) > 0.55;
+      return ((p.lord || 0) + (p.loyal || 0)) > 0.55;
+    }
+
+    /**
+     * ★ 濒死求桃：只有队友（军争为「推断为队友」）才救。
+     *   返回实体【桃】；没有 / 不愿救 → null。
      */
     saveBrink(savior, dying) {
       if (!savior || !dying || !this.game || !this.game.teamMode) return null;
       if (dying.hp > 0 || dying.dead || dying === savior) return null;
-      // ★ 军争：内奸在场上除自己与主公外还有别人时，愿意出【桃】救主公
-      if (!this.game.willingToRescue(savior, dying)) return null;
+      // ★ 军争：按 AI 掌握的公开信息 + 行为线索推断，不透视暗置身份
+      if (!this.shouldRescue(savior, dying)) return null;
       const real = (savior.hand || []).find((c) => c && c.type === 'tao');
       if (real) return real;
       // ★ 转化的【桃】也是【桃】（【龙魂】♥ 当【桃】）：
@@ -1447,6 +1727,23 @@
       return null;
     }
   }
+
+  /**
+   * ★ 角色技能 AI 口径的统一「是否视为友方」：
+   *   军争走各 AI 对隐藏身份的推断（AI.isTeammate，与玩家一样不透视暗置身份）；
+   *   2v2 / 斗地主 / 1v1 仍按公开的真实阵营。
+   */
+  SGS.aiAlly = function (game, player, other) {
+    if (!game || !player || !other) return false;
+    if (player === other) return true;
+    if (game.ai && typeof game.ai.isTeammate === 'function') {
+      return !!game.ai.isTeammate(player, other);
+    }
+    if (!game.identityMode && typeof game.isTeammate === 'function') {
+      return !!game.isTeammate(player, other);
+    }
+    return false;
+  };
 
   SGS.AI = AI;
 })(typeof window !== 'undefined' ? window : globalThis);

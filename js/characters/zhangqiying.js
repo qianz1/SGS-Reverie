@@ -230,7 +230,7 @@
       const next = (typeof game.turnOrderFrom === 'function')
         ? game.turnOrderFrom(player, false)[0] : null;
       const allyNext = !next || next === player ||
-        !!(game.isTeammate && game.isTeammate(player, next));
+        SGS.aiAlly(game, player, next);
       const goodOnTop = phase === '准备阶段' || allyNext;
       const keep = Math.min(2, sorted.length);   // 前两张决定下一次摸牌
       if (goodOnTop) {
@@ -349,7 +349,9 @@
       if (!ctx || typeof ctx.isEffective !== 'function') return null;
       if (!judged) return null;
       const ally = judged === player ||
-        !!(game && game.isTeammate && game.isTeammate(player, judged));
+        (typeof SGS.aiAlly === 'function'
+          ? SGS.aiAlly(game, player, judged)
+          : !!(game && game.isTeammate && game.isTeammate(player, judged)));
       const good = JUDGE_GOOD.indexOf(String(ctx.reason || '')) >= 0;
       // ★ 只是 AI 的「值不值得花标记」判断，**不是**询问条件 ——
       //   真人只要「一张判定牌生效前」就必问，敌友 / 利害一概不管。
@@ -433,9 +435,9 @@
           yes: '发动【玉清】', no: '不发动'
         });
         if (!yes) return 0;
-      } else if (game && game.teamMode && typeof game.isTeammate === 'function' &&
-                 game.isTeammate(player, target)) {
-        return 0;     // AI 不会为一点伤害浪费标记在队友身上
+      } else if (game && game.teamMode && typeof SGS.aiAlly === 'function' &&
+                 SGS.aiAlly(game, player, target)) {
+        return 0;     // AI 不会为一点伤害浪费标记在队友身上（军争按推断）
       }
       if (!takeMark(player, '玉清')) return 0;
       if (typeof game.announceSkill === 'function') game.announceSkill(player, '真仪');

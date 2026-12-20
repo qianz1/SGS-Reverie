@@ -191,7 +191,7 @@
           //   ★ 弃牌类型均不同时本技能「视为未发动」，所以这里只要还有
           //     没被封锁的自己 / 队友，AI 就再发动一次（先自己，再队友）。
           const ok = (p) => p && !p.isDead() && !banned[seatKey(p, game)] &&
-            (p === player || !!(game.isTeammate && game.isTeammate(player, p)));
+            SGS.aiAlly(game, player, p);
           return (game.players || []).some(ok) ? '三陈' : null;
         },
         async run(game, player) {
@@ -215,7 +215,7 @@
             target = await game.selectTarget(player, probe, cands);
           } else {
             const mate = cands.find((p) => p !== player &&
-              game.isTeammate && game.isTeammate(player, p)) || null;
+              SGS.aiAlly(game, player, p)) || null;
             target = cands.indexOf(player) >= 0 ? player : mate;
             await SGS.sleep(60);
           }
@@ -241,7 +241,7 @@
           //   就让 AI 优先弃三张类型均不同的牌（凑出「三陈视为未发动」）。
           const preferDistinct = !player.zhaotaoAwakened &&
             !SGS.isDecider(target) &&
-            !!(game.isTeammate && game.isTeammate(player, target));
+            SGS.aiAlly(game, player, target);
           const cards = await chooseDiscards(game, target, 3,
             '【三陈】：请点选 3 张牌弃置（手牌或装备区的牌），然后确认。',
             { preferDistinct: preferDistinct });

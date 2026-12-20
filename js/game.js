@@ -232,13 +232,17 @@
      * ★ 军争（身份局）身份结算：
      *   · identity：'lord' / 'loyal' / 'rebel' / 'renegade'（由开局 roster 下发）；
      *   · 阵营 team：主忠 = 'lord'，反贼 = 'rebel'，内奸 = 'renegade'（各自独立）；
-     *     既有 isTeammate / teammatesOf / AI 队友判断 / 求桃只救队友等逻辑
-     *     全部自动复用 —— 主公与忠臣互相视为队友，反贼之间互相视为队友，
-     *     内奸没有队友；
+     *     既有 isTeammate / teammatesOf 等规则层判断复用真实阵营 —— 主公与忠臣
+     *     同阵营，反贼之间同阵营，内奸独立；★ AI 的阵营判断另走不完全信息
+     *     信念推断（AI.isTeammate / isEnemy / targetPriority / shouldRescue），
+     *     不直接读取暗置身份，与真人玩家掌握的信息一致；
      *   · 主公（一号位）体力上限 +1 并回满；isLord = true（主公技开关）；
      *   · 仅主公身份公开，其余身份在阵亡时亮出。
      */
     applyJunzhengRoles() {
+      // ★ 新一局清空「公开行为线索」与 AI 身份信念缓存
+      this._jzIntel = { events: [], version: 0 };
+      this._jzBeliefCache = {};
       const list = this.players || [];
       list.forEach((p) => {
         if (!p) return;
@@ -281,21 +285,49 @@
 
     /**
      * ★ 军争（身份局）：某角色是否愿意在他人濒死时使用【桃】相救。
-     *   · 同阵营（主忠之间 / 反贼之间）照常相救；
-     *   · 内奸与主公不是同阵营，但只要场上除自己和主公外还有其他角色，
-     *     主公濒死时内奸也会出手相救；仅剩内奸与主公二人时不救。
+     *   · 军争：AI 不再透视暗置身份 —— 走 ai.shouldRescue() 按公开信息 +
+     *     行为线索推断（与玩家一样的不完全信息）；内奸救主公 / 各阵营救
+     *     推断出的队友的既有策略都在那里。
+     *   · 2v2 / 斗地主：同阵营照常相救。
      */
     willingToRescue(savior, target) {
       if (!savior || !target || savior === target) return false;
-      if (this.identityMode &&
-          savior.identity === 'renegade' && target.identity === 'lord') {
-        // 注意：濒死的主公 hp<=0（isDead() 为真但尚未阵亡），不能按 isDead 统计；
-        // 这里只看「除内奸与主公外是否还有未阵亡的其他角色」。
-        const others = (this.players || []).filter((p) =>
-          p && p !== savior && p !== target && !p.dead);
-        return others.length > 0;
+      if (this.identityMode) {
+        if (this.ai && typeof this.ai.shouldRescue === 'function') {
+          return !!this.ai.shouldRescue(savior, target);
+        }
+        // 无 AI 实例的极简环境：只按公开身份判断，不读暗置身份
+        const known = (p) => (p === savior || p.identity === 'lord' || p.isLord ||
+          p.identityRevealed || p.dead) ? p.identity : null;
+        const kt = known(target);
+        if (savior.identity === 'renegade') {
+          if (kt === 'lord') {
+            return (this.players || []).some((p) => p && p !== savior &&
+              p !== target && !p.dead && !p.isDead());
+          }
+          return false;
+        }
+        if (!kt) return false;
+        return SGS.Junzheng && SGS.Junzheng.campOf(savior.identity) ===
+          SGS.Junzheng.campOf(kt);
       }
       return this.isTeammate(savior, target);
+    }
+
+    /**
+     * ★ 军争「公开可见的行为线索」：供 AI 推断隐藏身份（不完全信息博弈）。
+     *   AI 不再直接读其他角色的 identity —— 只能看到公开发生的行为：
+     *     · attack：对某角色使用【杀】/【决斗】/【过河拆桥】等敌对牌；
+     *     · ally：使用【桃】/救援技能救回某角色。
+     *   线索按事件列表存于 this._jzIntel，AI.beliefOf() 据此做后验推断。
+     */
+    noteIdentityTell(actor, target, kind, weight) {
+      if (!this.identityMode || !actor || !target || actor === target) return;
+      const w = (weight == null) ? 1 : Number(weight);
+      if (!(w > 0)) return;
+      const intel = this._jzIntel || (this._jzIntel = { events: [], version: 0 });
+      intel.events.push({ kind: kind || 'attack', a: actor, b: target, w: w });
+      intel.version++;
     }
 
     /** 同阵营的其它角色（2v2）；非组队模式返回空数组 */
@@ -476,18 +508,21 @@
         const canModify = (p) => !!(SGS.Judge &&
           typeof SGS.Judge.canModifyJudge === 'function') &&
           SGS.Judge.canModifyJudge(p);
+        // ★ 军争：AI 不透视身份 —— 「队友」一律按 AI 的推断（非军争沿用真实 team）
+        const allyOf = (p) => (this.ai && typeof this.ai.isTeammate === 'function')
+          ? this.ai.isTeammate(user, p) : this.isTeammate(user, p);
         // ★ 拆顺类先按「可拆的牌」收窄候选（SGS.Zones.stealPool，与 AI / UI 同源）：
         //   敌人只拆手牌 / 装备区（不替他拆判定区里的乐 / 兵 / 闪电），
         //   队友只拆判定区（帮他解控）。筛完一个都没有 → 宁可不使用这张牌。
         if (isSteal && SGS.Zones && typeof SGS.Zones.stealPool === 'function') {
           pool = pool.filter((p) => SGS.Zones.stealPool(
-            p, this.isTeammate(user, p)).length > 0);
+            p, allyOf(p)).length > 0);
           if (!pool.length) return null;
         }
         const aiFoe = (p) => (this.ai && typeof this.ai.isEnemy === 'function')
           ? this.ai.isEnemy(user, p) : !this.isTeammate(user, p);
         const clearMate = (isSteal && this.teamMode)
-          ? pool.find((p) => this.isTeammate(user, p) &&
+          ? pool.find((p) => allyOf(p) &&
             (p.delayed || []).length > 0 && !canModify(p))
           : null;
         if (clearMate) {
@@ -587,7 +622,11 @@
           const seconds = this.listTargets(first, { type: 'sha' }, 'sha');
           let second;
           if (this.teamMode) {
-            second = seconds.find((p) => p !== user && this.isTeammate(first, p)) ||
+            // ★ 军争：AI 不知道 first 的真实阵营 —— 用自己视角「像同阵营」推断
+            const sameAsFirst = (p) => (this.identityMode && this.ai &&
+              typeof this.ai.believesAllies === 'function')
+              ? this.ai.believesAllies(user, first, p) : this.isTeammate(first, p);
+            second = seconds.find((p) => p !== user && sameAsFirst(p)) ||
               seconds.find((p) => p !== user) || seconds.find((p) => p === user);
           } else {
             second = seconds.find((p) => p === user) || seconds[0];
@@ -2884,8 +2923,10 @@
         //   手牌 / 装备区（不替他拆判定区的负面牌）。真人照样三个区域都能选。
         if (opts.steal && !SGS.isDecider(user) &&
             SGS.Zones && typeof SGS.Zones.stealPool === 'function') {
-          const ally = !!(this.teamMode && typeof this.isTeammate === 'function' &&
-            this.isTeammate(user, target));
+          // ★ 军争：AI 按自己对目标阵营的推断（不透视暗置身份）
+          const ally = SGS.aiAlly ? SGS.aiAlly(this, user, target)
+            : !!(this.teamMode && typeof this.isTeammate === 'function' &&
+              this.isTeammate(user, target));
           pool = SGS.Zones.stealPool(target, ally);
         }
         if (opts.horseOnly) {
@@ -3323,6 +3364,11 @@
         }
       }
       if (!opts.consumed) {
+        // ★ 军争行为线索：对哪些角色出了【杀】（AI 据此推断隐藏身份；
+        //   借刀杀人的强制出杀 / 方天追加结算均为 consumed，不重复记）
+        [target].concat(extraTargets || []).forEach((tt) => {
+          if (tt && tt !== attacker) this.noteIdentityTell(attacker, tt, 'attack', 1);
+        });
         await this.presentCard(real, cardOwner, {
           asName: converted ? convertedName : null,
           // 借来的牌从持有者（响应者）处起飞：人类从手牌区、AI 从角色框
@@ -4667,8 +4713,11 @@
     /**
      * ★ 濒死求桃：濒死角色自救失败后，从当前回合角色起按逆时针依次询问
      *   其他角色是否对其使用【桃】；每张回复 1 点，脱离濒死即停止。
-     *   · 只问同阵营角色（2v2 队友）与「愿意救」的一方 —— 敌人不会救，
-     *     1v1 也没有队友，因此单挑流程与以前完全一致（不弹无意义的窗）。
+     *   · 非军争：只问同阵营角色（2v2 队友）与「愿意救」的一方 —— 敌人不会救，
+     *     1v1 也没有队友，单挑流程与以前完全一致（不弹无意义的窗）。
+     *   · ★ 军争：身份互相不知，不能按真实阵营提前跳过 —— 只要有【桃】/ 转化桃 /
+     *     救援技能，所有人都走到询问：真人弹面板自己决定，AI 走 ai.saveBrink
+     *     按公开信息 + 行为线索推断决定（并记下出桃救援的行为线索）。
      *   · 真人走 ui.waitPick（点一张【桃】→【使用桃】/【不救】），
      *     AI 走 ai.saveBrink。
      */
@@ -4686,7 +4735,10 @@
           if (target.hp > 0 || this.over) return;
           if (!p || p.dead || p.isDead()) continue;
           // 敌人不救；★ 军争内奸在除自己与主公外还有别人时会救主公
-          if (!this.willingToRescue(p, target)) continue;
+          // ★ 军争身份互相不知：不再按真实阵营提前跳过 —— 有桃 / 转化 / 技能
+          //   的每个人都走到询问（真人弹面板自己决定，AI 走 saveBrink 按推断决定），
+          //   否则「直接不问敌方」等于向双方泄露了隐藏身份。
+          if (!this.identityMode && !this.willingToRescue(p, target)) continue;
           // ★ 候选 = 真【桃】+ 转化当【桃】的牌（【龙魂】♥ 当【桃】）。
           //   「转化的桃就是桃」：救援时一律按【桃】结算，回 1 点体力。
           const pool = this.conversionCardPool(p);
@@ -4702,6 +4754,8 @@
           if (skillRescue) {
             const done = await p.hook('rescueOthers', this, target);
             if (done) {
+              // ★ 军争行为线索：技能救援 = 倾向同阵营
+              this.noteIdentityTell(p, target, 'ally', 2);
               this.ui.render(this);
               await SGS.sleep(320);
               acted = true;
@@ -4745,6 +4799,8 @@
           });
           await this.discardConsumed(p, used.card);
           await this.healPlayer(target, 1);
+          // ★ 军争行为线索：出【桃】救回濒死者 = 倾向同阵营（AI 据此推断身份）
+          this.noteIdentityTell(p, target, 'ally', 2);
           // ★【真仪·后土】（张琪瑛）：这样用掉的那张「牌当【桃】」消耗标记
           if (typeof p.hook === 'function') {
             await p.hook('onRescueTao', this, target, used);

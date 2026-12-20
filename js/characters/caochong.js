@@ -292,9 +292,11 @@
       //   的 isHuman 全是 false，于是条件恒不成立 —— 曹冲会翻面 + 弃装备
       //   去救敌方角色，等于帮对手续命。
       if (!SGS.isDecider(player)) {
-        const sameTeam = !!(game && game.teamMode &&
-          typeof game.isTeammate === 'function' &&
-          game.isTeammate(player, dying));
+        // ★ 军争：按 AI 对隐藏身份的推断（不透视暗置身份）；其他模式仍按阵营
+        const sameTeam = (typeof SGS.aiAlly === 'function')
+          ? SGS.aiAlly(game, player, dying)
+          : !!(game && game.teamMode &&
+            typeof game.isTeammate === 'function' && game.isTeammate(player, dying));
         if (!sameTeam) return false;
       }
 

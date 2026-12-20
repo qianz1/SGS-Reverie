@@ -89,8 +89,9 @@
   function aiPair(game, player) {
     const males = aliveMales(game);
     if (males.length < 2) return null;
-    const isAlly = (p) => !!(p && p !== player && typeof game.isTeammate === 'function' &&
-      game.isTeammate(player, p));
+    // ★ 军争：按 AI 推断的友方（不透视暗置身份）
+    const isAlly = (p) => !!(p && p !== player && typeof SGS.aiAlly === 'function' &&
+      SGS.aiAlly(game, player, p));
     const foes = males.filter((p) => p !== player &&
       ((game.ai && typeof game.ai.isEnemy === 'function')
         ? game.ai.isEnemy(player, p) : !isAlly(p)));

@@ -136,7 +136,9 @@
       //   一张能拿的都没有就干脆不发动【利驭】。真人不受此限制。
       if (!SGS.isDecider(player) && SGS.Zones &&
           typeof SGS.Zones.stealPool === 'function') {
-        const ally = !!(game.isTeammate && game.isTeammate(player, target));
+        const ally = typeof SGS.aiAlly === 'function'
+          ? SGS.aiAlly(game, player, target)
+          : !!(game.isTeammate && game.isTeammate(player, target));
         if (!SGS.Zones.stealPool(target, ally).length) {
           if (SGS.log) {
             SGS.log(target.name + ' 没有可获得的牌（判定区的牌不拿），' +
@@ -257,7 +259,8 @@
         const foes = cands.filter((p) => game.ai.isEnemy(target, p));
         if (foes.length) pool = foes;
       } else if (typeof game.isTeammate === 'function') {
-        const foes = cands.filter((p) => !game.isTeammate(target, p));
+        const foes = cands.filter((p) => !(typeof SGS.aiAlly === 'function'
+          ? SGS.aiAlly(game, target, p) : game.isTeammate(target, p)));
         if (foes.length) pool = foes;
       }
       pool = pool.slice().sort((a, b) => (a.hp || 0) - (b.hp || 0));

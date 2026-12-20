@@ -149,7 +149,9 @@
           // 队友（含自己）判定区的乐 → 先拆掉；否则往敌人头上贴乐
           const le = fieldLeCards(game);
           const allyLe = le.some((e) => e.owner === player ||
-            (game.teamMode && game.isTeammate(player, e.owner)));
+            (typeof SGS.aiAlly === 'function'
+              ? SGS.aiAlly(game, player, e.owner)
+              : (game.teamMode && game.isTeammate(player, e.owner))));
           if (allyLe) return '国色';
           const targets = leTargets(game, player)
             .filter((p) => (game.ai && typeof game.ai.isEnemy === 'function')
@@ -166,7 +168,9 @@
           }
           // AI：队友（含自己）判定区的乐优先拆掉，否则往敌人头上贴
           const allyLe = le.filter((e) => e.owner === player ||
-            (game.teamMode && game.isTeammate(player, e.owner)));
+            (typeof SGS.aiAlly === 'function'
+              ? SGS.aiAlly(game, player, e.owner)
+              : (game.teamMode && game.isTeammate(player, e.owner))));
           let choice = null;
           if (!SGS.isDecider(player)) {
             choice = (allyLe.length && le.length) ? 'remove'

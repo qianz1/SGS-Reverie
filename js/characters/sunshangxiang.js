@@ -206,9 +206,9 @@
               !SGS.canUseSkillAction(player, '结姻', scene, game)) return null;
           // ★ 只给队友用：结姻会「高者摸牌、低者回血」，指向敌人等于帮他回血。
           //   1v1（没有队友概念）干脆不用。
-          if (!game.teamMode || typeof game.isTeammate !== 'function') return null;
+          if (!game.teamMode) return null;
           const mates = aliveMales(game, player)
-            .filter((p) => game.isTeammate(player, p));
+            .filter((p) => SGS.aiAlly(game, player, p));
           if (!mates.length) return null;
           const own = (SGS.Equipment && typeof SGS.Equipment.allCards === 'function')
             ? SGS.Equipment.allCards(player).filter(Boolean) : [];
@@ -245,9 +245,11 @@
             //   挑血最少的那个；血量相同则优先能「白得一件装备」的那位。
             //   2v2 用队友；1v1 没有队友就用自己这侧的收益判。
             let pool = males;
-            if (game.teamMode && typeof game.isTeammate === 'function') {
-              const mates = males.filter((p) => game.isTeammate(player, p));
+            if (game.teamMode) {
+              // ★ 军争：按 AI 推断的队友；推断不出队友时不乱给敌人回血
+              const mates = males.filter((p) => SGS.aiAlly(game, player, p));
               if (mates.length) pool = mates;
+              else if (game.identityMode) pool = [];
             }
             const own = (SGS.Equipment && typeof SGS.Equipment.allCards === 'function')
               ? SGS.Equipment.allCards(player).filter(Boolean) : [];
