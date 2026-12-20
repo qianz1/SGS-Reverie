@@ -159,6 +159,8 @@
     'markJudgeOverride', 'markTrickStatus',
     'clearTableCard', 'flyCard', 'flyCards', 'animateDraw',
     'showTargetLine', 'showTargetLines', 'showHitFX', 'shakeHero',
+    // ★ 即将被结算锦囊效果的角色红框（与询问无懈同时机；当前回合角色端上排除）
+    'paintSettleTarget',
     'openWugu', 'setWuguTurn', 'markWuguTaken', 'closeWuguPanel',
     // ★【称象】的公开亮牌：效果是「亮出牌堆顶的牌」，两端都要看到同一批牌
     'showRevealPublic', 'markRevealTaken', 'closeRevealPanel',

@@ -74,6 +74,17 @@
    */
   const halted = (game) => !!(game && game.aborted);
 
+  /**
+   * ★ 标记 / 收起「即将被结算锦囊效果的角色」红框（与询问【无懈可击】
+   *   同一个时机）。直接走 ui.paintSettleTarget：单机是本地界面，联机房主
+   *   经路由层广播给客机；当前回合角色由 UI 侧排除。测试假界面静默跳过。
+   */
+  const markSettle = (game, player) => {
+    if (!game || !game.ui ||
+        typeof game.ui.paintSettleTarget !== 'function') return;
+    try { game.ui.paintSettleTarget(player || null); } catch (e) { /* 忽略 */ }
+  };
+
   /** 十六种锦囊（同时作为 isTrick 的判定来源），目标细节统一读 cards.js */
   const SPECS = {
     wuzhong:  true,
@@ -224,9 +235,12 @@
    */
   async function resolveAOE(game, user, targets, need, reason, wxCtx, realCard) {
     const needName = SGS.Cards.nameOf(need);
+    try {
     for (const t of targets) {
       if (halted(game)) return;        // 旧局已中止：不再逐个目标结算
       if (t.isDead() || game.isEffectNegated(wxCtx, t)) continue;
+      // ★ 即将结算该目标的锦囊效果 → 红框（与询问无懈同一时机；回合角色除外）
+      markSettle(game, t);
       // ★ 群体锦囊按使用者起逆时针逐个询问无懈；被无懈的角色完全跳过
       if (wxCtx && await game.askWuXie(wxCtx, t, user)) continue;
       // ★【藤甲】锁定技：【南蛮入侵】/【万箭齐发】对该角色无效，
@@ -279,6 +293,10 @@
         if (game.over) return;
       }
     }
+    } finally {
+      // 本张群体锦囊的逐个目标结算结束（含中止 / 阵亡返回）→ 收起红框
+      markSettle(game, null);
+    }
   }
 
   /** 桃园结义：对每名目标（含使用者）各回复 1 点体力 */
@@ -288,9 +306,12 @@
    *   体力上限用 Math.min 钳制，绝不会溢出。
    */
   async function resolveTaoyuan(game, targets, user, wxCtx) {
+    try {
     for (const t of targets) {
       if (halted(game)) return;
       if (t.isDead() || game.isEffectNegated(wxCtx, t)) continue;
+      // ★ 即将结算该目标的回复效果 → 红框（与询问无懈同一时机；使用者自己为回合角色，不亮）
+      markSettle(game, t);
       if (wxCtx && await game.askWuXie(wxCtx, t, user)) continue;
       if (t.hp >= t.maxHp) {
         log(t.name + ' 体力已满，无需回复。', 'sys');
@@ -306,6 +327,9 @@
       log(t.name + ' 回复 1 点体力，至 ' + t.hp + '/' + t.maxHp + '。', 'heal');
       game.ui.render(game);
       await SGS.sleep(180);
+    }
+    } finally {
+      markSettle(game, null);
     }
   }
 
@@ -730,6 +754,7 @@
     game.ui.render(game);
     await SGS.sleep(200);
 
+    try {
     for (let i = 0; i < order.length && pool.length; i++) {
       if (halted(game)) return;
       const t = order[i];
@@ -738,6 +763,8 @@
       // ★ 在 askWuXie 之前刷新面板下方的当前结算者，保证无懈询问弹出时
       //   「轮到 xx 选牌」已经可见（全局 #hint 此时被面板遮挡）。
       showWuguTurn(t, i);
+      // ★ 即将结算该目标的五谷选牌 → 红框（与询问无懈同一时机；使用者自己为回合角色，不亮）
+      markSettle(game, t);
       if (wxCtx && await game.askWuXie(wxCtx, t, user)) continue;
       let picked = null;
       if (SGS.isDecider(t) && game.ui && typeof game.ui.waitWugu === 'function') {
@@ -766,6 +793,9 @@
       log(t.name + ' 获得【' + picked.name + '】。', 'sys');
       await SGS.sleep(160);
     }
+    } finally {
+      markSettle(game, null);
+    }
     if (game.ui && typeof game.ui.closeWuguPanel === 'function') {
       game.ui.closeWuguPanel();
     }
@@ -787,11 +817,14 @@
    * 状态存在 player.chained 上，跨回合保持；角色框中央的锁链由 ui.render 绘制。
    */
   async function resolveTiesuo(game, user, targets, card, wxCtx) {
+    try {
     for (const t of targets) {
       if (halted(game)) return;
       if (!t || t.isDead()) continue;
       // ★ 铁索连环对每名目标分别询问无懈；重铸不是使用，不进这个函数
       if (game.isEffectNegated(wxCtx, t)) continue;
+      // ★ 即将结算该目标的连环 / 重置 → 红框（与询问无懈同一时机；回合角色除外）
+      markSettle(game, t);
       if (wxCtx && await game.askWuXie(wxCtx, t, user)) continue;
       const chained = typeof t.toggleChain === 'function'
         ? t.toggleChain() : (t.chained = !t.chained);
@@ -801,6 +834,9 @@
       }
       game.ui.render(game);
       await SGS.sleep(220);
+    }
+    } finally {
+      markSettle(game, null);
     }
   }
 
@@ -961,7 +997,11 @@
 
     // ★【无懈可击】在目标锦囊的使用动画（飞入展示区 + 黄线）全部结束后、
     //   效果真正生效之前才询问：展示区里先有目标锦囊，之后才飞入无懈。
+    // ★ 单体锦囊：目标即将被结算效果 → 红框（与询问无懈同一时机；回合角色除外）
+    let singleMarked = false;
     if (!SGS.Cards.isDelayed(card.type) && singleMode) {
+      markSettle(game, target);
+      singleMarked = true;
       singleBlocked = await game.askWuXie(wxCtx, target, user);
     }
 
@@ -973,7 +1013,10 @@
       'jiedaosharen', 'guohe', 'shunshou'];
     const rounds = 1 + extraRounds;
     for (let round = 0; round < rounds; round++) {
-      if (halted(game)) return false;
+      if (halted(game)) {
+        if (singleMarked) markSettle(game, null);
+        return false;
+      }
       // ★ 阵亡角色不再结算任何效果：第二轮（【和衷】多结算）开始时 ——
       //   · 使用者已阵亡 → 整轮不再结算；
       //   · 单体锦囊的目标已阵亡 → 本轮跳过。
@@ -1115,6 +1158,8 @@
         await SGS.sleep(220);
       }
     }
+    // ★ 单体锦囊效果结算完 → 收起红框
+    if (singleMarked) markSettle(game, null);
 
     // ★ 牌面的 ✓生效 / ✗失效 在无懈链问完时就已经写好（见 askWuXie）；
     //   这里只兜底「群体锦囊每个目标都被抵消」——一次结算都没落地，

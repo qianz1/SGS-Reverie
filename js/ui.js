@@ -345,6 +345,8 @@
       this._arriving = {};
       // ★ 2v2 联机读秒：当前正在被询问（且不是回合角色）的人，用于红色描边
       this._askOwner = null;
+      // ★ 即将被结算锦囊效果的角色（与询问无懈同一时机亮红框，当前回合角色除外）
+      this._settleTarget = null;
       this._askTimer = null;
       // ★ 其他角色框下方的倒计时胶囊（替代「N 号位」）
       this._seatTimer = null;
@@ -922,6 +924,8 @@
 
     bindGame(game) {
       this.game = game;
+      // ★ 即将结算锦囊目标的红框：新一局开赛从空开始
+      this._settleTarget = null;
       // ★ 新一局开始：解除「重开过渡期」的静默，旧局的残留流程从此被
       //   render 的 game 身份校验挡掉（见 restartGame）。
       this._paused = false;
@@ -970,6 +974,7 @@
       // ② 读秒与红色读秒框先收（必须在 resolve 之前，避免超时回调再走一遍）
       this.clearAskTimer();
       this.clearSeatTimer();
+      this._settleTarget = null;
       try { this.paintAskOwner(null); } catch (e) { /* 无角色框 */ }
       // ③ 释放等待中的询问
       const pd = this.pending;
@@ -1907,16 +1912,31 @@
       }
     }
 
-    /** 把 .answering（红框）对齐到 _askOwner；每个角色的 .acting 仍归 render 管 */
+    /**
+     * ★「即将被结算锦囊效果」的角色红框（与读秒红框共用 .answering 样式）：
+     *   在某名角色被结算一张锦囊牌效果时（与询问【无懈可击】同一个时机）点亮，
+     *   轮到下一名目标时切换，结算完 / 中止时传 null 收起。
+     *   · 与 _askOwner 各自独立：联机正在问无懈读秒时两者可以同时成立；
+     *   · 当前回合角色除外（沿用其绿色 .acting 描边，见 syncAskOwnerClass）；
+     *   · 是表现层方法：联机房主经 FX 广播到客机，两端同时亮同一名角色。
+     */
+    paintSettleTarget(player) {
+      this._settleTarget = player || null;
+      this.syncAskOwnerClass();
+    }
+
+    /** 把 .answering（红框）对齐到 _askOwner / _settleTarget；.acting 仍归 render 管 */
     syncAskOwnerClass() {
       if (typeof document === 'undefined' ||
           typeof document.getElementById !== 'function') return;
       const g = this.game;
       const who = this._askOwner;
+      const settle = this._settleTarget;
       ((g && g.players) || []).forEach((p) => {
         const el = this.heroEl(p);
         if (el && el.classList) {
-          el.classList.toggle('answering', !!who && p === who && g.actor !== p);
+          const on = (!!who && p === who) || (!!settle && p === settle);
+          el.classList.toggle('answering', on && (!g || g.actor !== p));
         }
       });
       // ★ 胶囊还在走时，保证它那格号位仍是隐藏的（角色框万一被重建也兜住）
