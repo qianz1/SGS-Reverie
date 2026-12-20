@@ -2257,6 +2257,54 @@
     }
 
     /**
+     * ★ 量取「一张标准手牌的屏幕尺寸」（飞牌起点尺寸用）。
+     *   优先量 #me-hand 里真实的牌；玩家此刻没有手牌（手牌区为空 / 已阵亡）
+     *   时**不能**退回按 #me-hand 的高度推导 —— 空手牌容器只剩 padding，
+     *   会算出 48×34 的迷你牌，表现就是 AI 弃牌 / 装装备时飞牌「莫名缩小」。
+     *   改为在 #me-hand 里临时插一张隐藏探针 .card 量取 CSS 真实尺寸，
+     *   与 layoutHand() 的探针同一套做法。
+     * @returns {{width:number,height:number}|null}
+     */
+    measureHandCard() {
+      const R = (el) => el && typeof el.getBoundingClientRect === 'function'
+        ? el.getBoundingClientRect() : null;
+      let sample = null;
+      try {
+        if (typeof document.querySelector === 'function') {
+          sample = R(document.querySelector('#me-hand .card'));
+        }
+      } catch (e) { sample = null; }
+      if (sample && sample.width > 10) {
+        return { width: sample.width, height: sample.height };
+      }
+      const handEl = $('me-hand');
+      if (handEl && typeof document.createElement === 'function' &&
+          typeof handEl.appendChild === 'function') {
+        let probe = null;
+        try {
+          probe = document.createElement('div');
+          probe.className = 'card';
+          probe.style.cssText =
+            'position:absolute;left:-9999px;top:0;visibility:hidden;pointer-events:none;flex:none;';
+          handEl.appendChild(probe);
+          const pr = R(probe);
+          if (pr && pr.width > 10) return { width: pr.width, height: pr.height };
+        } catch (e) { /* 无布局环境 / 桩 DOM：走调用方兜底 */ } finally {
+          try {
+            if (probe) {
+              if (typeof probe.remove === 'function') probe.remove();
+              else if (probe.parentNode &&
+                       typeof probe.parentNode.removeChild === 'function') {
+                probe.parentNode.removeChild(probe);
+              }
+            }
+          } catch (e) { /* 忽略 */ }
+        }
+      }
+      return null;
+    }
+
+    /**
      * ★ 手牌「按屏幕自适应」叠放：
      *   不再用「超过 8 张」这种写死阈值，而是实测手牌区可用宽度与卡牌自然
      *   宽度 —— 只要这一手牌横排放不下（总宽 > 可用宽度），就进入叠放：
@@ -4203,16 +4251,19 @@
       if (opts.faceDown || opts.from === 'hero' || opts.from === 'equip' ||
           opts.from === 'table' || dest === 'equip' ||
           dest === 'hand' || dest === 'ai-hero') {
-        let sample = null;
-        try {
-          if (typeof document.querySelector === 'function') {
-            sample = R(document.querySelector('#me-hand .card'));
-          }
-        } catch (e) { sample = null; }
+        // ★ 用 measureHandCard()：玩家没手牌时也能量到真实手牌尺寸（插探针），
+        //   不再按空的 #me-hand 高度算出 48×34 的小牌。
+        const sample = (typeof this.measureHandCard === 'function')
+          ? this.measureHandCard() : null;
         if (sample && sample.width > 10) { w = sample.width; h = sample.height; }
         else {
           const handR = R($('me-hand')) || dRect;
-          h = Math.max(48, Math.min(handR.height * 0.8, 110));
+          // 兜底：空 #me-hand 高度会塌成 padding，改看父级 .hand-area（高度固定）
+          const areaEl = $('me-hand');
+          const areaR = R(areaEl && areaEl.parentNode) || null;
+          const refH = Math.max(handR ? handR.height : 0,
+            areaR ? areaR.height * 0.8 : 0);
+          h = Math.max(48, Math.min(refH > 0 ? refH : 110, 110));
           w = h * 5 / 7;
         }
         src = {
@@ -4594,11 +4645,8 @@
       // ★ 量不到真牌矩形时（手牌区刚被清空 / 节点还没布局）按「接在末尾」
       //   估算落点，绝不 return —— 那会变成「客机得牌一张飞牌都没有」。
       const handRect = R(handEl) || { left: 0, top: 0, width: 0, height: 0 };
-      let sample = null;
-      try {
-        sample = typeof document.querySelector === 'function'
-          ? R(document.querySelector('#me-hand .card')) : null;
-      } catch (e) { sample = null; }
+      const sample = (typeof this.measureHandCard === 'function')
+        ? this.measureHandCard() : null;
       const fallbackW = (sample && sample.width) || (sr && sr.width) || 60;
       const fallbackH = (sample && sample.height) || (sr && sr.height) || 84;
       const flies = [];
@@ -4735,13 +4783,10 @@
       const dest = R(destEl) || R(app);
       if (!src || !src.width || !dest || !dest.width) return Promise.resolve();
 
-      // 卡牌尺寸：优先量取手牌区里真实的卡，否则按 7:5 从目标区高度推导
-      let w, h, sample = null;
-      try {
-        if (typeof document.querySelector === 'function' && player && player.isHuman) {
-          sample = R(document.querySelector('#me-hand .card'));
-        }
-      } catch (e) { sample = null; }
+      // 卡牌尺寸：优先量取手牌区里真实的卡（空手牌时插探针），否则按 7:5 从目标区高度推导
+      let w, h;
+      const sample = (player && player.isHuman &&
+        typeof this.measureHandCard === 'function') ? this.measureHandCard() : null;
       if (sample && sample.width > 10) {
         w = sample.width; h = sample.height;
       } else {
@@ -6075,14 +6120,34 @@
     }
 
     /**
+     * ★ 目标牌区选牌面板是否属于「发动者本人」的界面：
+     *   只有发动者（本机决策者）需要看到手牌牌背 / 装备 / 判定区选牌面板；
+     *   AI 或别的角色发动【过河拆桥】/【顺手牵羊】/【反馈】等操作时，
+     *   本机不显示该面板（后台自动选牌结算，也不向旁观者泄露目标牌况）。
+     */
+    trickPanelForActor(pd) {
+      if (!pd || pd.mode !== 'trick') return false;
+      if (pd.showPanel !== undefined) return !!pd.showPanel;
+      const user = pd.player;
+      if (!user) return false;
+      return typeof SGS.isDecider === 'function'
+        ? !!SGS.isDecider(user) : !!user.isHuman;
+    }
+
+    /**
      * 渲染面板：标题 + 手牌牌背 + 装备区明牌 + 判定区明牌。
      * 「有牌」按任意区域算（zones.js）：手牌是暗信息 → 牌背；装备区与
      * 判定区的牌所有角色都能看到 → 直接用原卡牌贴图（不用牌背）。
      * 三个区域的牌都是**可选中**的，共用 sel / picked 上浮动画。
+     * ★ 仅发动者显示；其他角色操作时面板保持隐藏。
      */
     renderTargetPanel() {
       const pd = this.pending;
       if (!pd || pd.mode !== 'trick') return;
+      if (!this.trickPanelForActor(pd)) {
+        this.closeTargetPanel();
+        return;
+      }
       const panel = $('target-panel');
       // ★ 手牌牌背引用 assets/cards/back.webp；探测成功才插 <img> 并加 has-art，
       //   失败（含 DOM 级 error）移除 has-art，CSS 金色牌背 + ✦ 纹章立即恢复。
@@ -7539,10 +7604,15 @@
           (e.zoneKey === 'horsePlus' || e.zoneKey === 'horseMinus'));
       }
       if (!pool.length) return Promise.resolve(multi ? [] : null);
+      // ★ 只有发动者本人（决策者）才显示选牌界面；AI / 其他角色操作时不显示
+      const showPanel = (typeof SGS.isDecider === 'function')
+        ? !!SGS.isDecider(user) : !!(user && user.isHuman);
       return new Promise((resolve) => {
         this.pending = {
           mode: 'trick', player: user, target, trickCard, game, resolve,
-          selected: multi ? [] : null, justPicked: null, auto: !SGS.isDecider(user),
+          showPanel: showPanel,
+          selected: multi ? [] : null, justPicked: null,
+          auto: !SGS.isDecider(user),
           excludeDelayed: excludeDelayed, need: need, multi: multi,
           handOnly: !!opts.handOnly, onlySuit: opts.onlySuit || null,
           horseOnly: !!opts.horseOnly,
@@ -7551,12 +7621,19 @@
           allowCancel: !!opts.allowCancel,
           customHint: opts.hint || null
         };
+        // ★ 非发动者（如 AI / 其他角色发动）不再一律提示「对方正在使用…」：
+        //   只有目标正好是本机玩家自己时才提示，目标为其他人时保持静默。
+        //   本机玩家 = isHuman 且非远端（联机客机自己的角色 isRemote=false）。
+        const targetIsLocalPlayer = !!(target && target.isHuman && !target.isRemote);
         this.setHint(SGS.isDecider(user)
           ? (opts.hint || ('【' + trickCard.name + '】：在上方目标牌区（手牌 / 装备 / 判定区）选一张牌。'))
-          : '对方正在使用【' + trickCard.name + '】…');
+          : (targetIsLocalPlayer
+            ? '对方正在使用【' + trickCard.name + '】…'
+            : ''));
         this.refreshActions();
         this.render(game);
-        this.renderTargetPanel();
+        if (showPanel) this.renderTargetPanel();
+        else this.closeTargetPanel();
 
         if (!SGS.isDecider(user)) {
           SGS.sleep(650).then(() => {
@@ -7589,7 +7666,7 @@
             }
             cur.selected = multi ? picks.map((e) => e.id) : picks[0].id;
             cur.justPicked = cur.selected;
-            this.renderTargetPanel();
+            if (cur.showPanel) this.renderTargetPanel();
             SGS.sleep(280).then(() => {
               const ok = multi
                 ? (Array.isArray(cur.selected) && cur.selected.length >= cur.need)

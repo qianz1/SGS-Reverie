@@ -753,6 +753,9 @@
       }
       await game.presentCard(picked, user, {
         dest: t.isHuman ? 'hand' : 'ai-hero',
+        // ★ 起点与正常摸牌一致：从中央展示区起飞，而不是从五谷丰登的使用者
+        //   （或获得者）手牌区 / 角色框出发。
+        from: 'table',
         toPlayer: t,                     // ★ 获得者：只有 t 与使用者看正面
         // ★ 五谷丰登的牌是当众亮在面板上的 → 全场公开，
         //   飞牌对所有人显示正面（不受「提供者/获得者」限制）。
