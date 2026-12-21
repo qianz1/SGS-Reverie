@@ -16,7 +16,7 @@
  *       每局一次（usedSkillActions['涅槃']），出牌阶段随时可点，濒死时
  *       在 waitBrink 的技能位可点（Game.brink() 识别 skillAction 回传）。
  *     · 结算顺序：弃置三个区域（手牌 / 装备 / 判定）的所有牌 → 复原武将牌
- *       （当前只清连环状态）→ 摸三张 → 体力回复至 3 → 三选一获得派生技能。
+ *       （当前只清连环状态）→ 摸四张 → 体力回复至体力上限 → 三选一获得派生技能。
  *   派生技能（fragments，由 Player.acquireSkill() 合并进该玩家自己的 skill）：
  *     · 火计：红牌当【火攻】+ huogongRule（看目标手牌、弃同色手牌）；
  *     · 看破：黑牌当【无懈可击】+ wuXieUnrespondable；
@@ -105,7 +105,7 @@
     titles: '连环 · 涅槃',
     // 选将卡上把所有派生技能以 ☆ 列出；局内 heroInfoHTML 会过滤掉未获得的 ☆ 条目
     desc: '连环：你可以将一张♣牌当【铁索连环】使用或重铸；你使用【铁索连环】可以多指定一名角色为目标。｜' +
-          '涅槃（限定技）：出牌阶段或当你处于濒死状态时，你可以弃置区域里的所有牌，复原武将牌，摸三张牌，将体力回复至3点，然后获得“八阵”“火计”“看破”中的一个。｜' +
+          '涅槃（限定技）：出牌阶段或当你处于濒死状态时，你可以弃置区域里的所有牌，复原武将牌，摸四张牌，将体力回复至上限，然后获得“八阵”“火计”“看破”中的一个。｜' +
           fragments['八阵'].desc + '｜' + fragments['火计'].desc + '｜' + fragments['看破'].desc,
     active: true,
 
@@ -192,15 +192,18 @@
           }
           if (game.ui && typeof game.ui.render === 'function') game.ui.render(game);
 
-          // ③ 摸三张牌
+          // ③ 摸四张牌
           const got = (typeof game.drawCards === 'function')
-            ? await game.drawCards(player, 3) : [];
+            ? await game.drawCards(player, 4) : [];
           parts.push('摸 ' + got.length + ' 张牌');
 
-          // ④ 体力回复至 3 点（统一走 healPlayer，保证加血音效不漏）
-          if (player.hp < 3) {
-            if (typeof game.healPlayer === 'function') await game.healPlayer(player, 3 - player.hp);
-            else player.hp = 3;
+          // ④ 体力回复至上限（统一走 healPlayer，保证加血音效不漏）
+          if (player.hp < player.maxHp) {
+            if (typeof game.healPlayer === 'function') {
+              await game.healPlayer(player, player.maxHp - player.hp);
+            } else {
+              player.hp = player.maxHp;
+            }
           }
           parts.push('体力回复至 ' + player.hp + '/' + player.maxHp);
 
