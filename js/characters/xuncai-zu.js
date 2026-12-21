@@ -197,6 +197,10 @@
       log('【烈誓】：' + target.name + ' 剩余两项都无法执行，无事发生。', 'sys');
       return true;
     }
+    // ★ 军争线索池 · 技能（负面）：烈誓令目标从剩余负面选项中选一项 = 敌对线索
+    if (typeof game.noteIdentityTell === 'function') {
+      game.noteIdentityTell(player, target, 'hurt', 1);
+    }
     let second = null;
     if (SGS.isDecider(target)) {
       second = await game.askChoice(target, {
@@ -398,6 +402,10 @@
     }
     if (!target || target.dead) return;
     await giveCardFromDiscard(game, card, target);
+    // ★ 军争线索池 · 技能（正面）：蹈节令同族角色获得此牌 = 对目标有利
+    if (typeof game.noteIdentityTell === 'function') {
+      game.noteIdentityTell(player, target, 'help', 1);
+    }
   }
 
   /* ── 「使用牌后」：点盏 / 蹈节 ───────────────────────────── */

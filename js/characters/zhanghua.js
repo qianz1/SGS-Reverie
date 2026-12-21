@@ -448,6 +448,10 @@
     if (typeof game.announceSkill === 'function') game.announceSkill(player, '剑合');
     player.jianheUsed = player.jianheUsed || {};
     player.jianheUsed[target.seat] = true;
+    // ★ 军争线索池 · 技能（负面）：剑合令目标重铸手牌或吃雷电伤害 = 敌对线索
+    if (typeof game.noteIdentityTell === 'function') {
+      game.noteIdentityTell(player, target, 'hurt', 1);
+    }
     const need = info.cards.length;
     log(player.name + ' 发动【剑合】，重铸 ' + need + ' 张' +
       (info.name ? '【' + info.name + '】' : info.categoryLabel) +

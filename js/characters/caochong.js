@@ -340,6 +340,10 @@
         SGS.log(player.name + ' 发动【仁心】：翻面并弃置【' + card.name +
           '】，令 ' + dying.name + ' 回复体力至 1 点。', 'sys');
       }
+      // ★ 军争线索池 · 技能（正面）：舍装备救濒死者 = 强救援线索（同【桃】权重 2）
+      if (typeof game.noteIdentityTell === 'function') {
+        game.noteIdentityTell(player, dying, 'help', 2);
+      }
       if (game.ui && typeof game.ui.render === 'function') game.ui.render(game);
       return true;
     }

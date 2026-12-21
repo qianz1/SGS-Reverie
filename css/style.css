@@ -783,6 +783,11 @@ body input, body textarea, body [contenteditable="true"] {
 /* 对手卡在顶部 → 信息浮在框下方居中；自己卡在右下 → 浮在框上方靠右 */
 .foe .hero-info { top: calc(100% + 8px); left: 50%; transform: translate(-50%, 6px); }
 .self .hero-info { bottom: calc(100% + 8px); right: 0; transform: translateY(6px); }
+/* ★ 悬停 / 长按展开角色介绍时，把该角色框提到同层其它角色框（含 .target-picked
+   z-index:7）之上，介绍浮层才能完整显示在角色框上层、不被相邻角色框盖住；
+   选目标期间不弹介绍，也不提层级（避免影响金色高亮与已选序号）。 */
+#app:not(.selecting-target) .hero-card:hover,
+.hero-card.info-open { z-index: 9; }
 .hero-card:hover .hero-info,
 .hero-card.info-open .hero-info { opacity: 1; visibility: visible; }
 /* ★ 目标选择期间：点角色框只用来选目标，连 hover 也不弹介绍，
@@ -1184,7 +1189,9 @@ body input, body textarea, body [contenteditable="true"] {
   border: 1px solid rgba(217,178,106,.35);
   border-radius: 6px;
   overflow: hidden;
-  z-index: 4;
+  /* ★ 牌局记录显示在角色框（z-index:5 / 悬停 9 / 已选目标 7）上层，
+     仍低于目标牌区面板(15)、技能横幅等弹层 */
+  z-index: 11;
 }
 .log-title {
   flex: 0 0 auto;

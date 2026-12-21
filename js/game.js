@@ -315,18 +315,25 @@
     }
 
     /**
-     * ★ 军争「公开可见的行为线索」：供 AI 推断隐藏身份（不完全信息博弈）。
-     *   AI 不再直接读其他角色的 identity —— 只能看到公开发生的行为：
-     *     · attack：对某角色使用【杀】/【决斗】/【过河拆桥】等敌对牌；
-     *     · ally：使用【桃】/救援技能救回某角色。
-     *   线索按事件列表存于 this._jzIntel，AI.beliefOf() 据此做后验推断。
+     * ★ 军争「公开可见的行为线索池」：供 AI 推断隐藏身份（不完全信息博弈）。
+     *   AI 不再直接读其他角色的 identity —— 只能看到公开发生的行为。
+     *   线索按「对目标的效果」分两类（事件里 kind 归一为 attack / ally）：
+     *     · 负面（'hurt' / 'attack'）：【杀】、决斗 / 火攻 / 出其不意 / 借刀 /
+     *       乐 / 兵等负面锦囊、拆/顺手牌或装备区的牌、对目标不利的技能
+     *       （如翦灭 / 雷击 / 剑合 / 威仪扣血 / 反馈 / 攻心 / 利驭拿牌…）；
+     *     · 正面（'help' / 'ally'）：【桃】/ 技能救援、桃园结义 / 五谷丰登、
+     *       拆/顺判定区的牌（替目标解控）、对目标有利的技能
+     *       （如结姻 / 仁德 / 仁心 / 三陈 / 黄天 / 救援 / 威仪回血 / 蹈节…）。
+     *   线索事件存于 this._jzIntel，AI.beliefOf() 据此做后验推断。
      */
     noteIdentityTell(actor, target, kind, weight) {
       if (!this.identityMode || !actor || !target || actor === target) return;
       const w = (weight == null) ? 1 : Number(weight);
       if (!(w > 0)) return;
+      // help/ally = 正面；hurt/attack（及其它）= 负面；存储保持旧字段兼容
+      const norm = (kind === 'help' || kind === 'ally') ? 'ally' : 'attack';
       const intel = this._jzIntel || (this._jzIntel = { events: [], version: 0 });
-      intel.events.push({ kind: kind || 'attack', a: actor, b: target, w: w });
+      intel.events.push({ kind: norm, a: actor, b: target, w: w });
       intel.version++;
     }
 

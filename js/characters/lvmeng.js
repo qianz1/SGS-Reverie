@@ -189,6 +189,10 @@
     if (typeof game.announceSkill === 'function') game.announceSkill(player, '攻心');
     player.gongxinUsed = true;
     log(player.name + ' 发动【攻心】，观看 ' + target.name + ' 的手牌。', 'sys');
+    // ★ 军争线索池 · 技能（负面）：攻心对目标手牌施压 = 敌对线索
+    if (typeof game.noteIdentityTell === 'function') {
+      game.noteIdentityTell(player, target, 'hurt', 1);
+    }
     if (game.ui && typeof game.ui.render === 'function') game.ui.render(game);
     await SGS.sleep(200);
 

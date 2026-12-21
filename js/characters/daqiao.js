@@ -256,6 +256,10 @@
               await game.noteDiscards(target.owner, [card]);
             }
             log(target.owner.name + ' 判定区的【乐不思蜀】被弃置。', 'sys');
+            // ★ 军争线索池 · 技能（正面）：拆场上判定区的【乐不思蜀】= 替目标解控
+            if (typeof game.noteIdentityTell === 'function') {
+              game.noteIdentityTell(player, target.owner, 'help', 1);
+            }
           }
 
           // ★ 若如此做，你摸一张牌（两个选项都摸）

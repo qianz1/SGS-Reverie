@@ -202,6 +202,12 @@
       if (entry.zone === 'equip' && typeof game.onEquipmentLost === 'function') {
         await game.onEquipmentLost(target, card);
       }
+      // ★ 军争线索池 · 技能：利驭拿判定区的牌 = 替目标解控（正面 help）；
+      //   拿手牌 / 装备区 = 对目标不利（负面 hurt）
+      if (typeof game.noteIdentityTell === 'function') {
+        game.noteIdentityTell(player, target,
+          entry.zone === 'delayed' ? 'help' : 'hurt', 1);
+      }
 
       // ★ 不是装备牌 → 该角色摸一张牌
       if (card.category !== 'equip') {

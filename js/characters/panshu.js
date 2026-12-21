@@ -444,24 +444,30 @@
     if (!ge && !le) return;
 
     let mode = null;
-    if (ge && le) {
-      // 相等：两项都满足 → 任选一项（用户口径）
-      if (!SGS.isDecider(owner)) {
-        mode = isAlly(game, owner, target) ? 'heal' : 'lose';
+    if (!SGS.isDecider(owner)) {
+      // ★ AI 口径：对自己 / 队友只用来回血，对敌方只用来扣血；
+      //   两项都达不成（例如队友体力比你高只能扣血、敌方体力比你低只能回血、
+      //   或目标已满血回不了）就干脆不发动，不浪费「每名角色限一次」。
+      if (isAlly(game, owner, target)) {
+        mode = (le && target.hp < target.maxHp) ? 'heal' : null;
       } else {
-        const pick = await game.askChoice(owner, {
-          name: '威仪',
-          desc: '【威仪】：' + target.name + ' 的体力值与你相等（' +
-            owner.hp + '），请选择一项。',
-          choices: [
-            { label: '令其失去 1 点体力', value: 'lose' },
-            { label: '令其回复 1 点体力', value: 'heal' },
-            { label: '不发动', value: 'no' }
-          ]
-        });
-        if (!pick || pick === 'no') return;
-        mode = pick;
+        mode = ge ? 'lose' : null;
       }
+      if (!mode) return;
+    } else if (ge && le) {
+      // 相等：两项都满足 → 任选一项（用户口径）
+      const pick = await game.askChoice(owner, {
+        name: '威仪',
+        desc: '【威仪】：' + target.name + ' 的体力值与你相等（' +
+          owner.hp + '），请选择一项。',
+        choices: [
+          { label: '令其失去 1 点体力', value: 'lose' },
+          { label: '令其回复 1 点体力', value: 'heal' },
+          { label: '不发动', value: 'no' }
+        ]
+      });
+      if (!pick || pick === 'no') return;
+      mode = pick;
     } else {
       mode = ge ? 'lose' : 'heal';
       const yes = await game.askOptional(owner, {
@@ -493,6 +499,10 @@
       if (typeof game.healPlayer === 'function') await game.healPlayer(target, 1);
       else target.hp = Math.min(target.maxHp, target.hp + 1);
       if (game.ui && typeof game.ui.render === 'function') game.ui.render(game);
+    }
+    // ★ 军争线索池：威仪对目标回血 = 正面效果（help），令其失去体力 = 负面效果（hurt）
+    if (typeof game.noteIdentityTell === 'function') {
+      game.noteIdentityTell(owner, target, mode === 'lose' ? 'hurt' : 'help', 1);
     }
   }
 

@@ -186,6 +186,11 @@
           if (typeof game.announceSkill === 'function') {
             game.announceSkill(player, '翦灭');
           }
+          // ★ 军争线索池 · 技能（负面）：翦灭令目标弃牌 / 被迫决斗 = 敌对线索
+          //   （派生的【决斗】在 Tricks 线索池里按 skillName 跳过，不重复记）
+          if (typeof game.noteIdentityTell === 'function') {
+            game.noteIdentityTell(player, target, 'hurt', 1);
+          }
 
           // 「同时选择」：两人各自独立选，等双方都选完才公布并结算
           const desc = (who) => '【翦灭】：' + who + ' 与你同时选择一种颜色。';

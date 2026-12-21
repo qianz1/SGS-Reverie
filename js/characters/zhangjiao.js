@@ -143,6 +143,10 @@
         '【雷击】：判定为♠，请选择一名角色，对其造成 2 点雷电伤害。');
       if (target) {
         log(player.name + ' 对 ' + target.name + ' 造成 2 点雷电伤害（【雷击】）。', 'thunder');
+        // ★ 军争线索池 · 技能（负面）：雷击对目标造成伤害 = 敌对线索
+        if (typeof game.noteIdentityTell === 'function') {
+          game.noteIdentityTell(player, target, 'hurt', 1);
+        }
         await game.damage(target, player, 2, 'thunder');
       } else {
         log('【雷击】：' + player.name + ' 放弃造成伤害。', 'sys');
@@ -163,6 +167,10 @@
         '【雷击】：判定为♣，可以对一名角色造成 1 点雷电伤害（可取消）。');
       if (target) {
         log(player.name + ' 对 ' + target.name + ' 造成 1 点雷电伤害（【雷击】）。', 'thunder');
+        // ★ 军争线索池 · 技能（负面）：雷击对目标造成伤害 = 敌对线索
+        if (typeof game.noteIdentityTell === 'function') {
+          game.noteIdentityTell(player, target, 'hurt', 1);
+        }
         await game.damage(target, player, 1, 'thunder');
       }
       return;
@@ -351,6 +359,10 @@
       }
     });
     if (typeof game.noteHandGained === 'function') game.noteHandGained(lord);
+    // ★ 军争线索池 · 技能（正面）：黄天把牌交给张角 = 对张角有利
+    if (typeof game.noteIdentityTell === 'function') {
+      game.noteIdentityTell(player, lord, 'help', 1);
+    }
     if (game.ui && typeof game.ui.render === 'function') game.ui.render(game);
     return true;
   }

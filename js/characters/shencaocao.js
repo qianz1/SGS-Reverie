@@ -94,6 +94,11 @@
       if (entry.zone === 'equip' && typeof game.onEquipmentLost === 'function') {
         await game.onEquipmentLost(target, entry.card);
       }
+      // ★ 军争线索池 · 技能（负面）：归心对每名其他角色各拿一张牌（无差别，
+      //   作用面覆盖全场 → 只算弱信号 0.5）
+      if (typeof game.noteIdentityTell === 'function') {
+        game.noteIdentityTell(player, target, 'hurt', 0.5);
+      }
       if (game.ui && typeof game.ui.render === 'function') game.ui.render(game);
     }
     // ★「然后你翻面」：一张都没拿到也照翻（其他人都空手的极端情况）

@@ -225,6 +225,10 @@
           if (typeof game.announceSkill === 'function') {
             game.announceSkill(player, '三陈');
           }
+          // ★ 军争线索池 · 技能（正面）：三陈令目标摸牌并整理手牌 = 对目标有利
+          if (typeof game.noteIdentityTell === 'function') {
+            game.noteIdentityTell(player, target, 'help', 1);
+          }
 
           player.sanchenCount = (player.sanchenCount || 0) + 1;
           if (SGS.log) {

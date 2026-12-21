@@ -442,6 +442,10 @@
       if (!takeMark(player, '玉清')) return 0;
       if (typeof game.announceSkill === 'function') game.announceSkill(player, '真仪');
       log(player.name + ' 弃置「玉清」标记，令对 ' + target.name + ' 的伤害 +1。', 'sys');
+      // ★ 军争线索池 · 技能（负面）：玉清加伤目标 = 敌对线索
+      if (typeof game.noteIdentityTell === 'function') {
+        game.noteIdentityTell(player, target, 'hurt', 1);
+      }
       render(game);
       return 1;
     },

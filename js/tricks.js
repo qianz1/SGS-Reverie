@@ -85,6 +85,51 @@
     try { game.ui.paintSettleTarget(player || null); } catch (e) { /* 忽略 */ }
   };
 
+  /* ==========================================================
+     ★ 军争线索池 · 锦囊牌（公开行为 → AI 推断隐藏身份）
+     ----------------------------------------------------------
+     按锦囊对「目标」的效果分正负两类记录（权重：明确单体 1；群体 / 全场
+     作用面太广，只算弱信号 0.3）：
+       · 负面 hurt：决斗 / 火攻 / 出其不意 / 借刀杀人 / 乐不思蜀 /
+         兵粮寸断（单体 1）；万箭齐发 / 南蛮入侵（群体 0.3）
+       · 正面 help：桃园结义 / 五谷丰登（全场 0.3）
+       · ★ 过河拆桥 / 顺手牵羊（条件线索）：不在表里 —— 结算取到牌后按区域定：
+         拆 / 顺的是【判定区】的牌（乐 / 兵 / 闪电）→ 替目标解控 = 正面 help；
+         拆 / 顺【手牌 / 装备区】的牌 → 负面 hurt；没取到牌不记。
+       · 不分类（不进线索池）：无中生有（仅自己）、铁索连环（横置可正可负）、
+         闪电（仅自己）、无懈可击（响应牌）。
+     ========================================================== */
+  const TRICK_TELL_HURT = {
+    juedou: 1, huogong: 1, chubuyi: 1, jiedaosharen: 1,
+    lebusishu: 1, bingliangcunduan: 1,
+    wanjian: 0.3, nanman: 0.3
+  };
+  const TRICK_TELL_HELP = {
+    taoyuan: 0.3, wugufengdeng: 0.3
+  };
+  /** 拆 / 顺：结算时按取到的牌所在区域决定正负（判定区 → help） */
+  const TRICK_TELL_ZONE = ['guohe', 'shunshou'];
+  /** 由技能派生、但由技能自己记线索的决斗（牌面不重复按锦囊记） */
+  const TRICK_TELL_SKILL_SKIP = ['翦灭', '离间'];
+
+  function noteTrickClues(game, user, card, chosen, opts) {
+    if (!game || typeof game.noteIdentityTell !== 'function') return;
+    const type = card && card.type;
+    if (!type || TRICK_TELL_ZONE.indexOf(type) >= 0) return;
+    if (opts && TRICK_TELL_SKILL_SKIP.indexOf(opts.skillName) >= 0) return;
+    const targets = (chosen || []).filter((t) => t && t !== user);
+    if (!targets.length) return;
+    const hurtW = TRICK_TELL_HURT[type];
+    if (hurtW) {
+      targets.forEach((t) => game.noteIdentityTell(user, t, 'hurt', hurtW));
+      return;
+    }
+    const helpW = TRICK_TELL_HELP[type];
+    if (helpW) {
+      targets.forEach((t) => game.noteIdentityTell(user, t, 'help', helpW));
+    }
+  }
+
   /** 十六种锦囊（同时作为 isTrick 的判定来源），目标细节统一读 cards.js */
   const SPECS = {
     wuzhong:  true,
@@ -955,15 +1000,8 @@
           ? '，借刀目标是 ' + target.name + '，【杀】目标是 ' + (chosen[1] || {}).name
           : '，目标是 ' + chosen.map((p) => p.name).join('、');
     log(user.name + ' 使用【' + card.name + '】' + targetText + '。', 'trick');
-    // ★ 军争行为线索：对哪些角色用了敌对单体锦囊 / 延时锦囊（供 AI 推断隐藏身份）
-    if (typeof game.noteIdentityTell === 'function' &&
-        ['guohe', 'shunshou', 'juedou', 'huogong', 'chubuyi',
-          'jiedaosharen', 'lebusishu', 'bingliangcunduan', 'shandian']
-          .indexOf(card.type) >= 0) {
-      (chosen || []).forEach((tt) => {
-        if (tt && tt !== user) game.noteIdentityTell(user, tt, 'attack', 1);
-      });
-    }
+    // ★ 军争线索池 · 锦囊牌：按对目标的负面 / 正面效果记录（拆 / 顺在取牌后按区域记）
+    noteTrickClues(game, user, card, chosen, opts);
     if (isDelayed) {
       log('【' + card.name + '】置入 ' + target.name + ' 的判定区，待其判定阶段结算。', 'sys');
     }
@@ -1087,6 +1125,12 @@
           //    宁可拆一张判定区，也不要让这一轮结算白费。
           const entry = await pickTargetCard(game, user, target, card,
             { allowDelayed: round > 0 });
+          // ★ 军争线索池（拆 / 顺细分）：拆/顺判定区的牌 = 替目标解控（正面 help）；
+          //   拆/顺手牌或装备区 = 负面 hurt；没有取到牌（结算落空）不记。
+          if (entry && typeof game.noteIdentityTell === 'function') {
+            game.noteIdentityTell(user, target,
+              entry.zone === 'delayed' ? 'help' : 'hurt', 1);
+          }
           if (entry && card.type === 'guohe') {
             await game.presentCard(entry.card, target, {
               from: 'hero', dest: 'showcase', note: '过河拆桥弃置'
@@ -1210,6 +1254,12 @@
     needsTarget: needsTarget,
     targetsFor: targetsFor,
     canUse: canUse,
-    use: use
+    use: use,
+    cluePool: {
+      hurt: TRICK_TELL_HURT,
+      help: TRICK_TELL_HELP,
+      zone: TRICK_TELL_ZONE,
+      skillSkip: TRICK_TELL_SKILL_SKIP
+    }
   };
 })(typeof window !== 'undefined' ? window : globalThis);

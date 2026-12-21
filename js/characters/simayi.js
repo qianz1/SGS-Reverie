@@ -150,6 +150,10 @@
       });
       if (!target) return false;
       await game.gainCardFrom(player, target, { name: '反馈' });
+      // ★ 军争线索池 · 技能（负面）：反馈拿走目标一张牌 = 敌对线索
+      if (typeof game.noteIdentityTell === 'function') {
+        game.noteIdentityTell(player, target, 'hurt', 1);
+      }
       return true;
     }
 
@@ -166,6 +170,10 @@
       return false;
     }
     await game.gainCardFrom(player, source, { name: '反馈' });
+    // ★ 军争线索池 · 技能（负面）：反馈拿走伤害来源一张牌 = 敌对线索
+    if (typeof game.noteIdentityTell === 'function') {
+      game.noteIdentityTell(player, source, 'hurt', 1);
+    }
     return true;
   }
 

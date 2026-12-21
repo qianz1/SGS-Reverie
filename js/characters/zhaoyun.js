@@ -50,7 +50,7 @@
   }
 
   /** 把亮出的牌交给一名角色（本地真人插入手牌；其他角色飞向角色框） */
-  async function giveCard(game, receiver, card) {
+  async function giveCard(game, giver, receiver, card) {
     await game.presentCard(card, receiver, {
       from: 'table',
       dest: receiver.isHuman ? 'hand' : 'ai-hero',
@@ -63,6 +63,10 @@
     });
     if (SGS.log) {
       SGS.log('【涯角】将【' + card.name + '】交给 ' + receiver.name + '。', 'sys');
+    }
+    // ★ 军争线索池 · 技能（正面）：涯角把牌交给目标 = 对目标有利
+    if (typeof game.noteIdentityTell === 'function') {
+      game.noteIdentityTell(giver, receiver, 'help', 1);
     }
     if (game.ui && typeof game.ui.render === 'function') game.ui.render(game);
   }
@@ -100,6 +104,12 @@
     if (SGS.log) {
       SGS.log('【涯角】弃置了 ' + victim.name + ' 的' +
         (SGS.Zones.zoneText(entry) || '一张牌') + '【' + card.name + '】。', 'sys');
+    }
+    // ★ 军争线索池 · 技能：涯角弃置判定区的牌 = 替目标解控（正面 help）；
+    //   弃置手牌 / 装备区 = 对目标不利（负面 hurt）
+    if (typeof game.noteIdentityTell === 'function') {
+      game.noteIdentityTell(user, victim,
+        entry.zone === 'delayed' ? 'help' : 'hurt', 1);
     }
     if (entry.zone === 'equip' && typeof game.onEquipmentLost === 'function') {
       await game.onEquipmentLost(victim, card);
@@ -201,7 +211,7 @@
           receiver = player;    // AI：自己收下
         }
         if (receiver) {
-          await giveCard(game, receiver, shown);
+          await giveCard(game, player, receiver, shown);
           return;
         }
       }

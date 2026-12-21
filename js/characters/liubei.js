@@ -207,6 +207,10 @@
     log(player.name + ' 发动【仁德】，将 ' + cards.length + ' 张手牌交给 ' +
       target.name + '。', 'sys');
     await giveHandCards(game, player, target, cards);
+    // ★ 军争线索池 · 技能（正面）：仁德把牌交给目标 = 对目标有利
+    if (typeof game.noteIdentityTell === 'function') {
+      game.noteIdentityTell(player, target, 'help', 1);
+    }
     if (game.ui && typeof game.ui.render === 'function') game.ui.render(game);
 
     // ★ 本阶段累计给出的牌数首次达到 2 张 → 视为使用一张基本牌（本阶段一次）

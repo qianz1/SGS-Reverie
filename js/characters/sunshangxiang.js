@@ -343,6 +343,10 @@
           } else {
             const high = player.hp > target.hp ? player : target;
             const low = high === player ? target : player;
+            // ★ 军争线索池 · 技能（正面）：结姻让目标摸牌 / 回血 = 对目标有利
+            if (typeof game.noteIdentityTell === 'function') {
+              game.noteIdentityTell(player, target, 'help', 1);
+            }
             await game.drawCards(high, 1);
             await game.healPlayer(low, 1);
             if (SGS.log) {
