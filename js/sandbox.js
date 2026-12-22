@@ -12,6 +12,8 @@
  *       组队   1/4 号位 = 队伍一，2/3 号位 = 队伍二（1 号位先手、4 号位多摸一张）；
  *       斗地主 1 号位 = 地主（体力上限 +1 + 【飞扬】【跋扈】），2/3 号位 = 农民（【共苦】）。
  *     所以「设置身份」= 把「你」放到想打的那个号位上（其余号位即对手 / 队友）。
+ *     军争（身份局）另有 5 / 8 人两档：1 号位固定主公，其余号位可自由指定
+ *     忠臣 / 反贼 / 内奸（默认按标准配置铺开）；身份随 roster 的 identity 下发。
  *   · 建局走 `new SGS.Game(ui, charId, { mode, roster })` —— 2v2 联机用的那条
  *     roster（座位 / 武将 / 真人）通道，单机没有网络依赖，行为与联机主机一致。
  *   · 同一局里武将不可重复（2v2 / 斗地主的将池本来就要求互不相同）。
@@ -29,10 +31,30 @@
 (function (global) {
   const SGS = global.SGS || (global.SGS = {});
 
-  const MODE_LABEL = { '1v1': '单挑', '2v2': '组队', ddz: '斗地主' };
+  const MODE_LABEL = { '1v1': '单挑', '2v2': '组队', ddz: '斗地主', junzheng: '军争' };
   /** 底部提示语默认文案（消息淡出后回落到这句） */
   const HINT_DEFAULT = '点角色行切换编辑号位 · 同一武将不可重复 · 「你」只能有一个号位';
+  const HINT_DEFAULT_JZ = '点角色行切换编辑号位 · 点忠臣/反贼/内奸改身份 · 1 号位固定主公 · 同一武将不可重复';
   const FACTIONS = ['全', '神', '魏', '蜀', '吴', '群', '晋'];
+
+  /* ---------------- 军争（身份局）身份口径 ---------------- */
+  const JZ_ROLE_NAME = { lord: '主公', loyal: '忠臣', rebel: '反贼', renegade: '内奸' };
+  /** 标准身份分配（与 SGS.Junzheng.COUNTS 同分布）：数组下标 = 号位 - 1 */
+  const JZ_DEFAULT_ROLES = {
+    5: ['lord', 'loyal', 'rebel', 'rebel', 'renegade'],
+    8: ['lord', 'loyal', 'loyal', 'rebel', 'rebel', 'rebel', 'rebel', 'renegade']
+  };
+  function jzCount(v) { return Number(v) === 8 ? 8 : 5; }
+  function campOfRole(role) {
+    if (SGS.Junzheng && typeof SGS.Junzheng.campOf === 'function') {
+      return SGS.Junzheng.campOf(role);
+    }
+    if (role === 'lord' || role === 'loyal') return 'lord';
+    return role || '';
+  }
+  function hintDefault() {
+    return (state && state.mode === 'junzheng') ? HINT_DEFAULT_JZ : HINT_DEFAULT;
+  }
 
   function $(id) {
     if (typeof document === 'undefined' || !document.getElementById) return null;
@@ -48,7 +70,22 @@
    * 号位表：号位 → 阵营 / 身份 / 是否先手。与规则层同源，面板里不再另设一套。
    * @param {string} mode '1v1' | '2v2' | 'ddz'
    */
-  function seatsOf(mode) {
+  function seatsOf(mode, count) {
+    if (mode === 'junzheng') {
+      const n = jzCount(count);
+      const defs = JZ_DEFAULT_ROLES[n];
+      const out = [];
+      for (let i = 1; i <= n; i++) {
+        const identity = defs[i - 1] || 'rebel';
+        out.push({
+          seat: i, place: i + ' 号位',
+          role: JZ_ROLE_NAME[identity], identity: identity,
+          side: campOfRole(identity),
+          first: i === 1
+        });
+      }
+      return out;
+    }
     if (mode === '2v2') {
       return [
         { seat: 1, place: '1 号位', role: '队伍一', side: 'A', first: true },
@@ -88,9 +125,9 @@
   /** 每个模式记住上一次的配置（面板反复开合不必每次重选） */
   let state = null;
 
-  function defaultRows(mode) {
+  function defaultRows(mode, count) {
     const chars = allChars();
-    return seatsOf(mode).map((s, i) => Object.assign({}, s, {
+    return seatsOf(mode, count).map((s, i) => Object.assign({}, s, {
       charId: chars[i] ? chars[i].id : '',
       isHuman: i === 0
     }));
@@ -104,7 +141,8 @@
       return null;
     }
     if (!state || state.mode !== m) {
-      state = { mode: m, rows: defaultRows(m), editing: 0, faction: '全', query: '', msg: '' };
+      state = { mode: m, rows: defaultRows(m, 5), editing: 0, faction: '全', query: '', msg: '' };
+      if (m === 'junzheng') state.count = 5;
     }
     // 每次打开都回到「全 + 空搜索」，不带着上次的关键词进面板
     state.faction = '全';
@@ -154,6 +192,66 @@
     return true;
   }
 
+  /**
+   * ★ 军争：切换五人局 / 八人局。
+   *   已有号位保留武将 / 真人 / 自定义身份；新增号位从默认身份表补齐并
+   *   从未使用的武将里续选；缩容时若「你」被裁掉，真人回到 1 号位。
+   */
+  function setCount(count) {
+    if (!state || state.mode !== 'junzheng') return false;
+    const n = jzCount(count);
+    if (state.rows.length === n) { state.count = n; return true; }
+    const oldBySeat = {};
+    state.rows.forEach((r) => { oldBySeat[r.seat] = r; });
+    const used = [];
+    const rows = seatsOf('junzheng', n).map((s) => {
+      const old = oldBySeat[s.seat];
+      if (!old) return Object.assign({}, s, { charId: '', isHuman: false });
+      const identity = JZ_ROLE_NAME[old.identity] ? old.identity : s.identity;
+      if (old.charId) used.push(old.charId);
+      return Object.assign({}, s, {
+        charId: old.charId, isHuman: !!old.isHuman,
+        identity: identity, role: JZ_ROLE_NAME[identity], side: campOfRole(identity)
+      });
+    });
+    const pool = allChars().map((c) => c.id).filter((id) => used.indexOf(id) < 0);
+    let k = 0;
+    rows.forEach((r) => {
+      if (!r.charId && k < pool.length) {
+        r.charId = pool[k++];
+        used.push(r.charId);
+      }
+    });
+    if (!rows.some((r) => r.isHuman)) rows[0].isHuman = true;
+    state.rows = rows;
+    state.count = n;
+    if (state.editing >= rows.length) state.editing = 0;
+    return true;
+  }
+
+  /**
+   * ★ 军争：设置某号位的身份。1 号位固定主公（不可改），其余号位只能在
+   *   忠臣 / 反贼 / 内奸之间切换（主公只能在 1 号位）。
+   */
+  function setIdentity(seat, role) {
+    if (!state || state.mode !== 'junzheng') {
+      return { ok: false, reason: '仅军争演武可设置身份' };
+    }
+    const row = rowOf(seat);
+    if (!row) return { ok: false, reason: '没有这个号位' };
+    if (!JZ_ROLE_NAME[role]) return { ok: false, reason: '未知身份' };
+    if (Number(row.seat) === 1) {
+      return role === 'lord'
+        ? { ok: true }
+        : { ok: false, reason: '1 号位固定为主公' };
+    }
+    if (role === 'lord') return { ok: false, reason: '主公只能在 1 号位' };
+    row.identity = role;
+    row.role = JZ_ROLE_NAME[role];
+    row.side = campOfRole(role);
+    return { ok: true };
+  }
+
   /** 随机 AI 武将（保留真人的选择，AI 之间不重复） */
   function randomizeAi(rng) {
     if (!state) return;
@@ -175,13 +273,23 @@
   function rosterOf(st) {
     const s = st || state;
     if (!s) return [];
-    return s.rows.map((r) => ({ charId: r.charId, seat: r.seat, isHuman: !!r.isHuman }));
+    return s.rows.map((r) => {
+      const out = { charId: r.charId, seat: r.seat, isHuman: !!r.isHuman };
+      if (s.mode === 'junzheng') out.identity = r.identity;
+      return out;
+    });
   }
 
   /** 配置是否可开局（武将齐全 + 恰好一个真人） */
   function canStart(st) {
     const s = st || state;
     if (!s || !s.rows || !s.rows.length) return false;
+    if (s.mode === 'junzheng') {
+      if (s.rows.length !== 5 && s.rows.length !== 8) return false;
+      if (s.rows.some((r) => !JZ_ROLE_NAME[r.identity])) return false;
+      const lords = s.rows.filter((r) => r.identity === 'lord');
+      if (lords.length !== 1 || Number(lords[0].seat) !== 1) return false;
+    }
     if (s.rows.some((r) => !charOf(r.charId))) return false;
     return s.rows.filter((r) => r.isHuman).length === 1;
   }
@@ -200,7 +308,7 @@
     const roster = rosterOf(s);
     const human = roster.find((r) => r.isHuman) || roster[0];
     close(ui);
-    ['start-screen', 'mode-screen'].forEach((id) => {
+    ['start-screen', 'mode-screen', 'jz-setup', 'jz-pick'].forEach((id) => {
       const el = $(id);
       if (el && el.classList) el.classList.add('hidden');
     });
@@ -236,6 +344,9 @@
 
   /** 各模式的「身份 / 阵营」说明：号位决定阵营，面板不另设开关 */
   function modeRuleText(mode) {
+    if (mode === 'junzheng') {
+      return '1 号位固定为主公（体力上限 +1，主公技生效）· 其余号位可指定忠臣 / 反贼 / 内奸 · 身份暗置，阵亡时亮出';
+    }
     if (mode === '2v2') {
       return '1 / 4 号位同属队伍一，2 / 3 号位同属队伍二 · 1 号位先手，4 号位起手多摸一张';
     }
@@ -270,15 +381,47 @@
     '</div>';
   }
 
+  /** 军争：五人局 / 八人局切换条（仅军争演武显示） */
+  function countBarHTML() {
+    if (!state || state.mode !== 'junzheng') return '';
+    return '<div class="sb-counts">' +
+      [5, 8].map((n) =>
+        '<button class="sb-count' + (state.rows.length === n ? ' active' : '') +
+        '" data-count="' + n + '" type="button">' + (n === 5 ? '五人局' : '八人局') + '</button>'
+      ).join('') +
+    '</div>';
+  }
+
+  /** 军争：号位身份选择（1 号位固定主公；其余可切忠臣 / 反贼 / 内奸） */
+  function jzIdentHTML(r) {
+    if (Number(r.seat) === 1) {
+      return '<div class="sb-idents" data-seat="1">' +
+        '<span class="sb-ident-label">身份</span>' +
+        '<span class="sb-ident on sb-ident-lord sb-ident-fixed"' +
+          ' title="主公固定 1 号位">主公</span>' +
+      '</div>';
+    }
+    const cur = r.identity || 'rebel';
+    return '<div class="sb-idents" data-seat="' + r.seat + '">' +
+      '<span class="sb-ident-label">身份</span>' +
+      ['loyal', 'rebel', 'renegade'].map((k) =>
+        '<button class="sb-ident sb-ident-' + k + (cur === k ? ' on' : '') +
+        '" data-seat="' + r.seat + '" data-role="' + k + '" type="button"' +
+        ' title="设为' + esc(JZ_ROLE_NAME[k]) + '">' + esc(JZ_ROLE_NAME[k]) + '</button>'
+      ).join('') +
+    '</div>';
+  }
+
   function rowsHTML(ui) {
-    return '<div class="sb-rows">' + state.rows.map((r, i) => {
+    const jz = state.mode === 'junzheng';
+    return '<div class="sb-rows">' + countBarHTML() + state.rows.map((r, i) => {
       const c = charOf(r.charId);
       const skills = skillLineOf(c);
       return '<div class="sb-row' + (i === state.editing ? ' active' : '') +
           (r.isHuman ? ' mine' : '') + '" data-seat="' + r.seat + '">' +
         '<div class="sb-row-top">' +
           '<span class="sb-place">' + esc(r.place) + '</span>' +
-          (r.role
+          (!jz && r.role
             ? '<span class="sb-role sb-side-' + esc(r.side || '') + '">' + esc(r.role) + '</span>'
             : '') +
           (r.first ? '<span class="sb-first">先手</span>' : '') +
@@ -286,6 +429,7 @@
             '" type="button" title="点一下把「你」换到这个号位">' +
             (r.isHuman ? '你' : 'AI') + '</button>' +
         '</div>' +
+        (jz ? jzIdentHTML(r) : '') +
         '<div class="sb-row-main">' +
           cardHTML(ui, c, 'sb-mini') +
           '<span class="sb-name">' + esc(nameOf(c) || '未选择') +
@@ -402,7 +546,7 @@
 
   function footHTML() {
     return '<footer class="sb-foot">' +
-      '<span id="sb-hint" class="sb-hint">' + esc(state.msg || HINT_DEFAULT) + '</span>' +
+      '<span id="sb-hint" class="sb-hint">' + esc(state.msg || hintDefault()) + '</span>' +
       '<div class="sb-foot-btns">' +
         '<button id="sb-random" class="btn tiny" type="button">随机 AI 武将</button>' +
         '<button id="sb-cancel" class="btn" type="button">取消</button>' +
@@ -434,7 +578,7 @@
         // ★ 只把提示行改回默认文案：整层重绘会把搜索框整个换掉，
         //   万一用户这时正在输入（中文输入法），光标 / 候选词都会被打断。
         const hint = $('sb-hint');
-        if (hint) hint.textContent = HINT_DEFAULT;
+        if (hint) hint.textContent = hintDefault();
       }, 2200);
     }
   }
@@ -468,6 +612,21 @@
     // 势力筛选：直接复用选将界面的 .pf-btn（顺序 / 样式同源）
     const fb = t.closest('.pf-btn');
     if (fb) { state.faction = fb.dataset.faction || '全'; renderGrid(ui); return; }
+    // ★ 军争：人数切换 / 号位身份选择
+    const cbtn = t.closest('.sb-count');
+    if (cbtn) {
+      setCount(Number(cbtn.dataset && cbtn.dataset.count));
+      state.msg = '';
+      render(ui);
+      return;
+    }
+    const ibtn = t.closest('.sb-ident');
+    if (ibtn && ibtn.dataset && ibtn.dataset.role) {
+      const res = setIdentity(ibtn.dataset.seat, ibtn.dataset.role);
+      state.msg = res.ok ? '' : res.reason;
+      render(ui);
+      return;
+    }
     const who = t.closest('.sb-who');
     if (who) { setHuman(who.dataset.seat); state.msg = ''; render(ui); return; }
     const row = t.closest('.sb-row');
@@ -508,6 +667,12 @@
       btn._sbBound = true;
       btn.addEventListener('click', () => open(ui));
     }
+    // ★ 军争设置页右上角的「演武」按钮：打开时固定按军争面板渲染
+    const jzBtn = $('btn-jz-sandbox');
+    if (jzBtn && typeof jzBtn.addEventListener === 'function' && !jzBtn._sbBound) {
+      jzBtn._sbBound = true;
+      jzBtn.addEventListener('click', () => open(ui, 'junzheng'));
+    }
     const panel = $('sandbox-panel');
     if (panel && typeof panel.addEventListener === 'function' && !panel._sbBound) {
       panel._sbBound = true;
@@ -537,6 +702,9 @@
     canStart: canStart,
     setChar: setChar,
     setHuman: setHuman,
+    setCount: setCount,
+    setIdentity: setIdentity,
+    JZ_ROLE_NAME: JZ_ROLE_NAME,
     randomizeAi: randomizeAi,
     open: open,
     close: close,

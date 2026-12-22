@@ -102,10 +102,25 @@
       return null;
     }
 
-    /** 本局标准身份配置（5 人 / 8 人）；缺配置时按人数通用拆分（不读真实身份） */
+    /**
+     * 本局身份配置（各身份人数，公开信息 —— 只告诉「有几个」，不泄露「谁是」）：
+     *   · 标准 5 / 8 人局 = SGS.Junzheng.COUNTS；
+     *   · ★ 军争演武可自定义身份分布 → 按本局实际身份统计，保证 AI 的信念推断
+     *     与演武摆出的配置一致（标准局结果与 COUNTS 完全相同）。
+     */
     jzConfig() {
       const g = this.game;
       if (!g || !g.players) return { lord: 1, loyal: 0, rebel: 0, renegade: 0 };
+      const out = { lord: 0, loyal: 0, rebel: 0, renegade: 0 };
+      let allKnown = g.players.length > 0;
+      g.players.forEach((p) => {
+        if (!p || !Object.prototype.hasOwnProperty.call(out, p.identity)) {
+          allKnown = false;
+          return;
+        }
+        out[p.identity]++;
+      });
+      if (allKnown) return out;
       const conf = SGS.Junzheng && SGS.Junzheng.COUNTS &&
         SGS.Junzheng.COUNTS[g.players.length];
       if (conf) return conf;

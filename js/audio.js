@@ -188,7 +188,11 @@
     '救援': 'JiuYuan',
     '雷击': 'LeiJi',
     '鬼道': 'GuiDao',
-    '黄天': 'HuangTian'
+    '黄天': 'HuangTian',
+    // ★ 魔仕·李儒（绝策 / 灭计 / 焚城 各 1 段起，素材后补自动生效）
+    '绝策': 'JueCe',
+    '灭计': 'MieJi',
+    '焚城': 'FenCheng'
   };
 
   let bgm = null;

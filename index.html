@@ -326,7 +326,7 @@
 </div>
 
 <!-- ★ 演武面板：自定每个号位的「武将 / 身份（阵营）/ 控制方（你 · AI）」，内置开局。
-     内容由 js/sandbox.js 按当前模式（单挑 / 组队 / 斗地主）生成，整层不透明。 -->
+     内容由 js/sandbox.js 按当前模式（单挑 / 组队 / 斗地主 / 军争）生成，整层不透明。 -->
 <div id="sandbox-panel" class="sandbox-panel hidden" role="dialog" aria-modal="true"
      aria-label="演武 · 自定义对局"></div>
 
@@ -454,6 +454,11 @@
   <button id="btn-jz-back" class="pick-back" type="button">
     <span class="pick-back-ico" aria-hidden="true">←</span> 返回主界面
   </button>
+  <!-- ★ 军争演武（右上角）：自定 5 / 8 人局每个号位的武将、身份与操控方，直接开局 -->
+  <button id="btn-jz-sandbox" class="pick-sandbox" type="button"
+          title="自定每个号位的武将、身份与操控方，立即开局">
+    <span class="pick-sandbox-ico" aria-hidden="true">⚔</span> 演武
+  </button>
   <div class="team-pick-panel">
     <div class="start-kicker"><i></i>MODE SETUP &nbsp;/&nbsp; 军争身份局<i></i></div>
     <div class="team-pick-title">军争 · 身份局</div>
@@ -569,6 +574,8 @@
 <script src="js/characters/caocao.js"></script>
 <script src="js/characters/sunquan.js"></script>
 <script src="js/characters/zhangjiao.js"></script>
+<!-- ★ 魔仕·李儒（群 3 男：绝策 / 灭计 / 焚城）：最新加入，按「新人往后排」放在角色脚本最后。 -->
+<script src="js/characters/liru.js"></script>
 <script src="js/player.js"></script>
 <!-- ★ 斗地主模式技能（飞扬 / 跋扈 / 共苦）：不属于任何武将，跟身份绑定。 -->
 <script src="js/ddz.js"></script>

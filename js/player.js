@@ -512,6 +512,8 @@
       this.botuUsed = 0;
       // ★【国色】（大乔）：出牌阶段限一次（两个选项共用一次机会）
       this.guoseUsed = false;
+      // ★【灭计】（李儒）：出牌阶段限一次
+      this.miejiUsed = false;
       // ★【锦织】（潘淑）：本轮发动次数 = 下次发动要弃的牌数（轮次开始清零）
       this.jinzhiCount = 0;
       this.zhaXiangActive = false;   // 【诈降】本阶段红杀强化是否生效
@@ -829,6 +831,8 @@
       this.kurouUsed = false;
       // ★【国色】（大乔）：出牌阶段限一次
       this.guoseUsed = false;
+      // ★【灭计】（李儒）：出牌阶段限一次
+      this.miejiUsed = false;
       // ★【晏如】（费祎）：两个分支的限次
       this.yanruOddUsed = false;
       this.yanruEvenUsed = false;

@@ -4301,6 +4301,63 @@ body.room-picking #app .hero-card { box-shadow: 0 0 0 1px rgba(217,178,106,.18) 
   padding-right: 2px;
   overscroll-behavior: contain;
 }
+/* ★ 军争演武：五人局 / 八人局切换 + 号位身份选择（主红 / 忠黄 / 反绿 / 内蓝） */
+.sb-counts {
+  flex: 0 0 auto;
+  display: flex; gap: 6px;
+  margin-bottom: clamp(2px, .4vh, 4px);
+}
+.sb-count {
+  flex: 1 1 0;
+  font-family: inherit; font-size: clamp(10px, 1.3vh, 12px);
+  padding: clamp(3px, .55vh, 5px) 6px;
+  color: #d9c9a8; background: rgba(10,14,22,.72);
+  border: 1px solid rgba(214,178,110,.32); border-radius: 7px;
+  cursor: pointer;
+  transition: border-color .16s, color .16s, background .16s;
+}
+.sb-count:hover { border-color: rgba(240,205,130,.75); color: #ffe6ad; }
+.sb-count.active {
+  color: #1a1208; font-weight: 700;
+  background: linear-gradient(180deg, #f6d68c, #d9b05c);
+  border-color: #f0cf82;
+}
+.sb-idents {
+  display: flex; align-items: center; gap: 4px;
+  margin-top: clamp(2px, .4vh, 4px);
+  flex-wrap: wrap;
+}
+.sb-ident-label {
+  font-size: clamp(8px, 1.05vh, 10px);
+  letter-spacing: .08em; color: rgba(200,190,168,.55);
+}
+.sb-ident {
+  font-family: inherit; font-size: clamp(9px, 1.2vh, 11px);
+  line-height: 1.55; padding: 0 6px; border-radius: 999px;
+  color: #cdbfa4; background: rgba(8,10,16,.75);
+  border: 1px solid rgba(214,178,110,.26);
+  cursor: pointer;
+  transition: border-color .16s, color .16s, background .16s, box-shadow .16s;
+}
+.sb-ident:hover { border-color: rgba(240,205,130,.8); color: #ffe6ad; }
+.sb-ident-fixed { cursor: default; }
+.sb-ident.on.sb-ident-lord {
+  color: #fff0f0; border-color: #d9534f; background: rgba(120,26,26,.72);
+  box-shadow: 0 0 0 1px rgba(217,83,79,.35) inset;
+}
+.sb-ident.on.sb-ident-loyal {
+  color: #2a2410; font-weight: 700; border-color: #f0cf82;
+  background: linear-gradient(180deg, #f7dd9c, #dcb45f);
+}
+.sb-ident.on.sb-ident-rebel {
+  color: #eaffe9; border-color: #58a55c; background: rgba(24,82,40,.75);
+  box-shadow: 0 0 0 1px rgba(88,165,92,.35) inset;
+}
+.sb-ident.on.sb-ident-renegade {
+  color: #eaf2ff; border-color: #4f83c9; background: rgba(26,54,102,.75);
+  box-shadow: 0 0 0 1px rgba(79,131,201,.35) inset;
+}
+
 .sb-row {
   flex: 0 0 auto;
   padding: clamp(5px, 1vh, 9px) clamp(8px, 1.1vw, 12px);
