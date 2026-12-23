@@ -376,8 +376,8 @@
     'jijiangDrawUsed', 'hujiaDrawUsed',
     // ★【黄天】（张角主公技）：其他群势力角色出牌阶段限一次
     'huangtianUsed',
-    // ★【灭计】（李儒）：出牌阶段限一次
-    'miejiUsed'
+    // ★【灭计】（李儒）/【奇策】（荀攸）：出牌阶段限一次
+    'miejiUsed', 'qiceUsed'
   ];
 
   /** 打包上述状态（只发布尔，不发牌面信息） */
@@ -439,6 +439,11 @@
       turnState: turnStateData(p),
       // ★ 涅槃等局中获得的技能 / 已用掉的一次性技能：客机按钮与技能栏要同步
       skills: (p.acquiredSkills || []).slice(),
+      // ★【百出】（荀攸）本轮临时获得的技能（如【奇策】）
+      roundSkills: (p.roundSkills || []).slice(),
+      // ★【百出】（荀攸）：整局的花色+类型组合记录 / 已记录的普通锦囊牌名
+      baichuCombos: Object.assign({}, p.baichuCombos || {}),
+      baichuRecords: (p.baichuRecords || []).slice(),
       // ★ 荀采【蹈节】永久失去的锁定技 / 【烈誓】废除判定区：客机角色信息同步
       lostSkills: (p.lostSkills || []).slice(),
       delayedBanned: !!p.delayedBanned,
@@ -589,7 +594,10 @@
       p.modeSkills = (d.modeSkills || []).slice();
       // 重建本玩家的技能视图：char.skill 不共享，避免污染另一个座位
       p.acquiredSkills = [];
+      p.roundSkills = [];
       p._skillView = null;
+      p.baichuCombos = Object.assign({}, d.baichuCombos || {});
+      p.baichuRecords = (d.baichuRecords || []).slice();
       // ★【蹈节】永久失去的锁定技 / 【烈誓】废除判定区
       p.lostSkills = (d.lostSkills || []).slice();
       p.delayedBanned = !!d.delayedBanned;
@@ -607,6 +615,9 @@
       p.usedSkillActions = Object.assign({}, d.usedSkillActions || {});
       (d.skills || []).forEach((n) => {
         if (typeof p.acquireSkill === 'function') p.acquireSkill(n);
+      });
+      (d.roundSkills || []).forEach((n) => {
+        if (typeof p.acquireRoundSkill === 'function') p.acquireRoundSkill(n);
       });
       p.marks = Object.assign({}, d.marks || {});
       p.xianfuSeat = (d.xianfuSeat != null) ? d.xianfuSeat : null;

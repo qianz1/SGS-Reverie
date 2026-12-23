@@ -32,6 +32,8 @@
       this.ui = opts.uiRouter || ui;           // 决策入口（联机时被路由）
       this.mode = opts.mode || null;
       this.deck = new SGS.Deck();
+      // ★「移出游戏直到回合结束」（徐盛【破军】）：不属于任何区域 / 牌堆的牌暂存于此
+      this._removedCards = [];
       // ★【博图】（吕蒙）：「本回合置入弃牌堆的牌包含四种花色」——统计**全场**。
       //   Deck.discard 是唯一入堆口（使用 / 打出 / 弃置 / 重铸 / 判定 / 阵亡弃置…），
       //   这里挂回调收集花色；每个回合开始时（runTurn 开头）清空重来。
@@ -810,6 +812,10 @@
         try {
           if (SGS.Audio && typeof SGS.Audio.playHeal === 'function') SGS.Audio.playHeal();
         } catch (e) { /* 音频失败不影响结算 */ }
+        // ★ 回复体力动画（绿色 / 金色闪光 + 光环 + 上升光点 + +N 飘字）
+        if (this.ui && typeof this.ui.showHealFX === 'function') {
+          try { this.ui.showHealFX(player, gained); } catch (e) { /* 动画失败不影响结算 */ }
+        }
       }
       // ★「其他角色回复体力后」（戏志才【先辅】）：同步通知，不 await ——
       //   healPlayer 被大量同步调用点使用，改成异步会波及所有调用方。
@@ -1261,6 +1267,41 @@
      */
 
     /**
+     * ★「使用 / 打出一张牌**结算之前**」的唯一通知点。
+     *   与 settleUsedCard（结算完毕后）相对：牌已经离手（进弃牌堆 / 判定区 /
+     *   装备区），但效果还没开始结算。各使用 / 响应入口在效果开始前调用：
+     *     · Game.useSha / useTao / useJiu / useEquip / useConvertedBasic
+     *     · Game.brink / askOthersForTao / usePairConversion / pairBrink
+     *     · Tricks.use（锦囊）、无懈可击（作为一次独立的「使用锦囊」）
+     *     · 响应杀使用的【闪】（how:'use'）、借刀杀人视为使用的【杀】
+     *     · 响应南蛮 / 万箭 / 决斗打出的牌（how:'play'，供需要区分
+     *       「使用」与「打出」的技能自行过滤）
+     *   info 字段与 settleUsedCard 一致，供【荀攸·百出 / 蹈节】等使用。
+     */
+    async beforeUseCardSettle(player, card, opts) {
+      if (!player || !card || this.aborted || this.over) return;
+      if (typeof player.hook !== 'function') return;
+      opts = opts || {};
+      const cardList = (Array.isArray(opts.cards) && opts.cards.length)
+        ? opts.cards.filter(Boolean) : [card];
+      const info = {
+        suit: opts.suit || card.suit || '',
+        asType: opts.asType || card.type || '',
+        targets: (opts.targets || []).filter(Boolean),
+        cards: cardList,
+        skillName: opts.skillName || null,
+        how: opts.how || 'use'
+      };
+      try {
+        await player.hook('onUseCardBeforeSettle', this, card, info);
+      } catch (e) {
+        if (typeof console !== 'undefined' && console.warn) {
+          try { console.warn('[before-use] 结算前钩子异常', e); } catch (e2) { /* 忽略 */ }
+        }
+      }
+    }
+
+    /**
      * ★「使用一张牌**完整结算完毕**后」的唯一通知点。
      *   与 noteUsedCard 的分工：noteUsedCard 在**使用那一刻**记账
      *   （渐营 / 藏拙 / 克己的出牌记录），这里在**效果走完之后**触发
@@ -1276,16 +1317,22 @@
      *   不指向角色，传空数组。
      * @param {object} player 使用者
      * @param {object} card   实体牌（结算用真牌）
-     * @param {object} opts   { suit, asType, targets }
+     * @param {object} opts   { suit, asType, targets, cards, skillName }
      */
     async settleUsedCard(player, card, opts) {
       if (!player || !card || this.aborted || this.over) return;
       if (typeof player.hook !== 'function') return;
       opts = opts || {};
+      // ★ opts.cards：这张牌对应的全部实体牌（多牌转化 / 奇策「所有手牌」时为多张）；
+      //   opts.skillName：技能转化时记下技能名（【百出】等推断用）。
+      const cardList = (Array.isArray(opts.cards) && opts.cards.length)
+        ? opts.cards.filter(Boolean) : [card];
       const info = {
         suit: opts.suit || card.suit || '',
         asType: opts.asType || card.type || '',
-        targets: (opts.targets || []).filter(Boolean)
+        targets: (opts.targets || []).filter(Boolean),
+        cards: cardList,
+        skillName: opts.skillName || null
       };
       try {
         await player.hook('onUseCardSettled', this, card, info);
@@ -1506,6 +1553,9 @@
         if (q && !q.dead && typeof q.hook === 'function') q.hook('onTurnEnded', this);
       });
 
+      // ★「移出游戏直到回合结束」（【破军】）：回合结束归还原角色 / 阵亡则弃置
+      await this.returnRemovedCards();
+
       // ★ 角色回合真正结束：此时才清空展示区。这样弃牌阶段亮出的牌、
       //   替换弃置 / 被拆弃置的牌都能一直看到本角色回合结束。
       if (SGS.log) SGS.log(p.name + ' 回合结束，展示区清空。');
@@ -1523,6 +1573,40 @@
       await this.advanceTurn();
     }
 
+    /**
+     * ★「移出游戏直到回合结束」的牌归还（徐盛【破军】）：
+     *   · 原角色仍存活 → 重新获得这些牌（进入其手牌）；
+     *   · 原角色已阵亡 → 这些牌置入弃牌堆。
+     * 由 runTurn 在回合结束阶段之后调用一次。
+     */
+    async returnRemovedCards() {
+      const list = this._removedCards || [];
+      if (!list.length) return;
+      this._removedCards = [];
+      for (const rec of list) {
+        if (!rec || !rec.card) continue;
+        const card = rec.card;
+        const owner = rec.owner;
+        if (owner && !owner.dead) {
+          if (!Array.isArray(owner.hand)) owner.hand = [];
+          if (owner.hand.indexOf(card) < 0) owner.hand.push(card);
+          if (typeof this.noteHandGained === 'function') this.noteHandGained(owner);
+          if (SGS.log) {
+            SGS.log('回合结束，' + owner.name + ' 重新获得被移出游戏的【' +
+              card.name + '】。', 'sys');
+          }
+        } else if (this.deck && typeof this.deck.discard === 'function') {
+          this.deck.discard(card);
+          if (SGS.log) {
+            SGS.log('回合结束，被移出游戏的【' + card.name +
+              '】因原角色已阵亡置入弃牌堆。', 'sys');
+          }
+        }
+      }
+      if (this.ui && typeof this.ui.render === 'function') this.ui.render(this);
+      if (typeof SGS.sleep === 'function') await SGS.sleep(160);
+    }
+
     /** 回合切换：按座次交给下一名角色；回到一号位即进入下一轮。 */
     advanceTurn() {
       // 1v1 下等价于原来的 1-current，写成取模是为了将来多人局也成立。
@@ -1538,6 +1622,10 @@
           this.players.forEach((q) => {
             if (q && typeof q.resetRound === 'function') q.resetRound();
           });
+          // ★ 本轮临时技能（【百出】获得的【奇策】）随 resetRound 失效：刷新技能按钮
+          if (this.ui && typeof this.ui.refreshActions === 'function') {
+            this.ui.refreshActions();
+          }
         }
       } while (this.players[this.current] && this.players[this.current].dead &&
                ++guard < n);
@@ -1959,8 +2047,10 @@
             this.listTargets(p, { type: 'sha' }, 'sha').length > 0;
           const choice = await this.askChoice(p, {
             desc: '【渐营】：将这张牌当哪一张基本牌使用？',
+            cancelLabel: '取消',
             choices: SGS.Cards.BASIC_TYPES.map((t) => ({
               label: '当【' + SGS.Cards.nameOf(t) + '】使用', value: t,
+              cardType: t,
               // ★【闪】不能在出牌阶段「使用」（只能在需要打出时响应），
               //   置灰而不是藏起来，让玩家看得出它不属于「使用」。
               disabled: t === 'shan' ? true
@@ -2157,6 +2247,9 @@
       await this.presentCard(card, p, { dest: 'showcase', asName: '闪' });
       await this.discardConsumed(p, card);
       await this.noteUsedCard(p, card, common);
+      await this.beforeUseCardSettle(p, card, {
+        suit: common.suit, asType: 'shan', targets: [p], skillName: '渐营'
+      });
       if (SGS.log) SGS.log(p.name + ' 当【闪】使用（出牌阶段无额外效果）。', 'sys');
       // ★「使用后」：视为使用【闪】也已结算完毕（目标是自己）
       await this.settleUsedCard(p, card, {
@@ -2179,6 +2272,10 @@
         await this.noteUsedCard(p, real, { suit: opts.suit, asType: opts.asType || 'jiu' });
         await this.presentCard(real, p, { dest: 'showcase', asName: opts.asName || null });
         await this.discardConsumed(p, real);
+        await this.beforeUseCardSettle(p, real, {
+          suit: opts.suit, asType: opts.asType || 'jiu', targets: [p],
+          skillName: opts.skillName || null
+        });
       }
       p.jiuUsed = true;
       p.jiuBuff = true;
@@ -2323,6 +2420,10 @@
       });
       // 假界面 / 没有 onArrive 回调的 presentCard：只要牌确实已落到装备区，补播一次
       if (p.equips && p.equips[slot] === card) playEquipSfx();
+      // ★「使用结算前」：装备已落到装备区，旧装备替换 / 失去结算之前
+      await this.beforeUseCardSettle(p, card, {
+        asType: card.type, targets: [p]
+      });
 
       // ★ 被替换下来的旧装备：从原装备槽飞入中央展示区，再进弃牌堆。
       //   与【过河拆桥】/【寒冰剑】弃置牌保持一致的公开方式，
@@ -2412,6 +2513,10 @@
           dest: 'showcase', asName: opts.asName || null
         });
         await this.discardConsumed(p, real);
+        await this.beforeUseCardSettle(p, real, {
+          suit: opts.suit, asType: opts.asType || 'tao', targets: [p],
+          skillName: opts.skillName || null
+        });
       }
       await this.healPlayer(p, 1);
       if (SGS.log) {
@@ -2529,6 +2634,10 @@
 
       if (conv.to === 'tao') {
         await this.noteUsedCard(p, pair.real[0], { asType: 'tao' });
+        await this.beforeUseCardSettle(p, pair.real[0], {
+          suit: pair.suit, asType: 'tao', targets: [p],
+          cards: pair.real.slice(), skillName: pair.skillName || null
+        });
         await this.healPlayer(p, 1 + (pair.red ? 1 : 0));
         if (SGS.log) {
           SGS.log(p.name + ' 回复至 ' + p.hp + '/' + p.maxHp + '。', 'heal');
@@ -2645,6 +2754,10 @@
       const conv = used && used.conversion;
       const pair = await this.takePairCards(target, used && used.cards, conv, 'brink');
       if (!pair) return false;
+      await this.beforeUseCardSettle(target, pair.real[0], {
+        suit: pair.suit, asType: 'tao', targets: [target],
+        cards: pair.real.slice(), skillName: pair.skillName || null
+      });
       await this.healPlayer(target, 1 + (pair.red ? 1 : 0));
       if (SGS.log) {
         SGS.log(target.name + ' 回复至 ' + Math.max(0, target.hp) + '/' +
@@ -3245,6 +3358,7 @@
         const shaTypes = SGS.Cards.BASIC_TYPES.filter((t) => SGS.Cards.isSha(t));
         const choice = await this.askChoice(attacker, {
           desc: '【青龙偃月刀】需要继续使用一张【杀】；【渐营】把这张牌当哪张基本牌使用？',
+          cancelLabel: '取消',
           choices: shaTypes.map((t) => ({
             label: '当【' + SGS.Cards.nameOf(t) + '】使用', value: t
           }))
@@ -3392,6 +3506,14 @@
           // ★【点盏】（荀采）：需要知道「此牌唯一目标」
           targets: target ? [target] : []
         });
+        // ★「使用结算前」：牌已离手、尚未进入防具 / 询问【闪】 / 伤害结算
+        await this.beforeUseCardSettle(attacker, real, {
+          suit: opts.suit,
+          asType: opts.asType || (SGS.Cards.isSha(card.type) ? card.type : 'sha'),
+          targets: [target].concat(extraTargets || []),
+          cards: sourceCards.length ? sourceCards.slice() : [real],
+          skillName: opts.skillName || null
+        });
         // ★【咆哮】是纯 shaLimit 钩子、没有「发动【X】」日志，日志兜底识别不到。
         //   张飞每次使用【杀】都算发动这个锁定技，这里显式播一次技能大字。
         //   只认「角色技能」提供的无限杀（hook('shaLimit', 1) === Infinity），
@@ -3516,6 +3638,23 @@
         }
       }
 
+      // ★【杀】指定目标后（【徐盛·破军】）：目标已确定（含【流离】转移后的
+      //   最终目标）、尚未进入防具判定 / 询问【闪】之前。每个目标各触发一次
+      //   （方天画戟的额外目标在各自的 useSha 递归里同样会走到这里）。
+      if (target && !target.dead && attacker && typeof attacker.hook === 'function') {
+        try {
+          await attacker.hook('onShaTargeted', this, target, card, {
+            displayName: displayName, effCard: effCard,
+            sourceCards: sourceCards.slice(), consumed: !!opts.consumed
+          });
+        } catch (e) {
+          if (typeof console !== 'undefined' && console.warn) {
+            try { console.warn('[shaTargeted] 技能异常', e); } catch (e2) { /* 忽略 */ }
+          }
+        }
+        if (this.aborted || this.over) return false;
+      }
+
       // ★ 防具锁定技：【仁王盾】挡黑色【杀】；【藤甲】挡「普通【杀】」
       //   （伤害属性 normal，火杀 / 雷杀是属性杀、挡不住）。连【闪】都不用问。
       //   【青釭剑】装备者指定目标后，这个判定整段跳过。
@@ -3568,20 +3707,25 @@
         if (!r.virtual && shan) {
           await this.presentCard(shan, target, { asName: r.viaSkill ? '闪' : null });
           await this.discardConsumed(target, shan);
-          // ★【涯角】：回合外打出【闪】也要触发（这张闪已经离手进弃牌堆）
+          // ★「使用结算前」：用【闪】抵消【杀】属于「使用【闪】」（不是打出），
+          //   回合外同样触发百出等「使用牌」技能。
+          await this.beforeUseCardSettle(target, shan, {
+            suit: shan.suit, asType: 'shan', targets: [target], how: 'use'
+          });
+          // ★【涯角】：回合外使用【闪】也要触发（这张闪已经离手进弃牌堆）
           await this.noteCardPlayed(target, shan, 'play');
         }
         const shanText = r.virtual
           ? (r.virtualText || ('发动【' + (r.sourceName || '技能') + '】视为打出【闪】'))
           : r.viaSkill
-            ? '发动【' + SGS.skillNameFor(target, 'respond') + '】将【' + shan.name + '】当【闪】打出'
-            : '打出【闪】';
+            ? '发动【' + SGS.skillNameFor(target, 'respond') + '】将【' + shan.name + '】当【闪】使用'
+            : '使用【闪】';
         if (SGS.log) {
           SGS.log(target.name + ' ' + shanText +
             (needShan > 1
               ? '（第 ' + (i + 1) + '/' + needShan + ' 张）' +
                 (i + 1 < needShan
-                  ? '，还需再打出 ' + (needShan - i - 1) + ' 张【闪】。'
+                  ? '，还需再使用 ' + (needShan - i - 1) + ' 张【闪】。'
                   : '，抵消了这次【' + displayName + '】。')
               : '，抵消了这次【' + displayName + '】。'), 'shan');
         }
@@ -3598,6 +3742,13 @@
         }
         if (this.over) return false;
         if (this.aborted) return false;
+        // ★「使用后」：用【闪】抵消【杀】属于「使用【闪】」，完整结算后同样
+        //   通知（百出 / 蹈节等「使用牌后」技能）；八卦阵等虚拟响应无实体牌。
+        if (!r.virtual && shan) {
+          await this.settleUsedCard(target, shan, {
+            suit: shan.suit, asType: 'shan', targets: [target]
+          });
+        }
         shanResponses.push(r);
       }
       const res = shanResponses.length
@@ -4047,6 +4198,13 @@
               suit: usedCard.suit || '',
               asType: 'wuxiekeji'
             });
+            // ★「使用结算前」：无懈可击抵消 / 反抵消生效之前
+            const wxCards = (Array.isArray(used.cards) && used.cards.length)
+              ? used.cards.slice() : [usedCard];
+            await this.beforeUseCardSettle(used.player, usedCard, {
+              suit: usedCard.suit || '', asType: 'wuxiekeji', targets: [],
+              cards: wxCards, skillName: used.skillName || null
+            });
             // ★「使用后」：无懈可击本身是一次独立的「使用锦囊牌」——
             //   被它抵消 / 反抵消的结果已经确定，结算完成。目标是一张
             //   「牌」而不是角色，targets 传空（【点盏】只重铸同花色手牌）。
@@ -4372,7 +4530,15 @@
         typeof source.hook === 'function')
         ? Math.max(0, Number(await source.hook('damageAmp', this, target, dmgType, opts)) || 0)
         : 0;
-      const before = amount + fireBonus + gudingBonus + ampBonus;
+      // ★【徐盛·破军】：「你使用的【杀】对手牌区与装备区内牌数皆小于等于你的
+      //   角色造成的伤害+1」。初始杀伤害与铁索传导伤害都带 opts.sha（传导时
+      //   来源仍是原杀使用者），逐个目标按各自当前手牌 / 装备数独立判定；
+      //   不受 chainFixed 限制（传导是新的受伤害事件）。
+      const pojunBonus = (!asLoss && source && opts.sha &&
+        typeof source.hook === 'function')
+        ? Math.max(0, Number(source.hook('shaDamageAmp', this, target, opts)) || 0)
+        : 0;
+      const before = amount + fireBonus + gudingBonus + ampBonus + pojunBonus;
       const cap = (asLoss || armorNegated || !SGS.Equipment)
         ? Infinity : SGS.Equipment.damageCap(target);
       const total = before > cap ? cap : before;
@@ -4395,6 +4561,7 @@
           : target.name + ' 受到 ' + total + ' 点' + dmgName + '伤害';
         if (fireBonus) txt += '（【藤甲】火焰伤害 +1）';
         if (ampBonus) txt += '（技能加伤 +' + ampBonus + '）';
+        if (pojunBonus) txt += '（【破军】伤害 +1）';
         if (capped) txt += '（【白银狮子】将 ' + before + ' 点伤害减至 ' + total + ' 点）';
         SGS.log(txt + '，体力 ' + Math.max(0, target.hp) + '/' + target.maxHp + '。', 'dmg');
       }
@@ -4525,6 +4692,7 @@
           this.ui.render(this);
           await this.damage(p, chainSource, total, dmgType, {
             noChain: true, chainFixed: true,
+            sha: !!opts.sha,     // 【破军】：传导自【杀】的伤害仍满足破军加伤条件
             sound: opts.sound,   // 火攻 / 闪电的固定音效随传导沿用
             // ★ 传导伤害拿的是**造成初始伤害的牌**（如火杀 / 火攻 / 闪电…），
             //   绝不是【铁索连环】本身；曹操因传导受伤时能获得那张初始牌。
@@ -4661,6 +4829,10 @@
         this.playCardVoice(target, card, asName ? 'tao' : card.type);
         await this.presentCard(card, target, { dest: 'showcase', asName: asName });
         await this.discardConsumed(target, card);
+        await this.beforeUseCardSettle(target, card, {
+          suit: card.suit, asType: asName ? 'tao' : card.type,
+          targets: [target], skillName: skillName || null
+        });
         await this.healPlayer(target, 1);
         // ★【真仪·后土】：濒死自救时「一张牌当【桃】」同样消耗标记
         if (typeof target.hook === 'function') {
@@ -4805,6 +4977,10 @@
             note: used.asName ? null : '濒死求桃'
           });
           await this.discardConsumed(p, used.card);
+          await this.beforeUseCardSettle(p, used.card, {
+            suit: used.card.suit, asType: 'tao', targets: [target],
+            skillName: used.skillName || null
+          });
           await this.healPlayer(target, 1);
           // ★ 军争行为线索：出【桃】救回濒死者 = 倾向同阵营（AI 据此推断身份）
           this.noteIdentityTell(p, target, 'ally', 2);

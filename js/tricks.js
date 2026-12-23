@@ -307,6 +307,12 @@
         if (!res.virtual && c) {
           await game.presentCard(c, t, { dest: 'showcase', asName: res.viaSkill ? needName : null });
           await game.discardConsumed(t, c);
+          // ★「使用 / 打出结算前」：回合外响应牌同样触发百出等技能
+          if (typeof game.beforeUseCardSettle === 'function') {
+            await game.beforeUseCardSettle(t, c, {
+              suit: c.suit, asType: need, targets: [t], how: 'play'
+            });
+          }
           // ★【涯角】：回合外打出【闪】/【杀】后触发（牌已离手进弃牌堆）
           await game.noteCardPlayed(t, c, 'play');
         }
@@ -417,6 +423,12 @@
         if (!res.virtual && c) {
           await game.presentCard(c, cur, { dest: 'showcase', asName: res.viaSkill ? '杀' : null });
           await game.discardConsumed(cur, c);
+          // ★「使用 / 打出结算前」：决斗中打出的【杀】同样触发百出等技能
+          if (typeof game.beforeUseCardSettle === 'function') {
+            await game.beforeUseCardSettle(cur, c, {
+              suit: c.suit, asType: 'sha', targets: [cur], how: 'play'
+            });
+          }
           // ★【涯角】：回合外打出【杀】响应【决斗】后触发
           await game.noteCardPlayed(cur, c, 'play');
         }
@@ -725,12 +737,14 @@
       await SGS.sleep(300);
       if (halted(game)) return;
       let sha = res.card;
+      let usedShaCard = null;
       if (!sha || res.virtual) {
         sha = {
           id: SGS.uid('vsha'), type: 'sha', name: '杀', category: 'basic',
           rank: '', suit: '', color: null, damageType: 'normal'
         };
       } else {
+        usedShaCard = sha;
         await game.presentCard(sha, target, {
           dest: 'showcase', asName: res.viaSkill ? '杀' : null
         });
@@ -740,6 +754,13 @@
       }
       log(target.name + ' 对 ' + other.name + ' 使用【杀】（【借刀杀人】）。', 'sha');
       await game.useSha(target, sha, false, other, { consumed: true });
+      // ★「使用后」：借刀杀人的强制出杀同样走「使用牌完整结算完毕」通知
+      //   （useSha 的 consumed 分支不会再重复调用，这里补一次）。
+      if (usedShaCard && typeof game.settleUsedCard === 'function') {
+        await game.settleUsedCard(target, usedShaCard, {
+          suit: usedShaCard.suit, asType: 'sha', targets: [other]
+        });
+      }
     } else {
       log(target.name + ' 未使用【杀】，须将武器交给 ' + user.name + '。', 'sys');
       await game.presentCard(weapon, target, {
@@ -912,7 +933,11 @@
     // ★ 牌语音统一在「目标选定之后」播：需要手动选目标的锦囊（顺手牵羊 /
     //   火攻 / 借刀 / 铁索连环…）取消选目标时不再白播语音；self / all /
     //   all-others 这类无需手动选目标的牌没有等待，时序与原来完全一致。
-    const real = opts.realCard || card;
+    // ★ opts.realCards：多张实体牌当作一张锦囊（【荀攸·奇策】所有手牌）；
+    //   单张 / 旧调用仍走 opts.realCard || card。
+    const realCards = (Array.isArray(opts.realCards) && opts.realCards.length)
+      ? opts.realCards.filter(Boolean) : null;
+    const real = (realCards && realCards[0]) || opts.realCard || card;
     if (typeof game.playCardVoice === 'function') {
       game.playCardVoice(user, real, card.type);
     }
@@ -968,15 +993,22 @@
       log(user.name + ' 发动【' + opts.skillName + '】，将【' + real.name +
         '】当【铁索连环】使用。', 'sys');
     }
-    await game.presentCard(real, user, {
-      dest: 'showcase', asName: opts.asName || null
-    });
+    if (realCards && realCards.length > 1 && typeof game.presentCards === 'function') {
+      await game.presentCards(realCards, user, { asName: opts.asName || null });
+    } else {
+      await game.presentCard(real, user, {
+        dest: 'showcase', asName: opts.asName || null
+      });
+    }
     const isDelayed = SGS.Cards.isDelayed(card.type);
     if (isDelayed) {
       // 延时锦囊：离手后直接置入判定区，不进弃牌堆
       user.removeCard(real.id);
       real.delayedSource = user;
       SGS.Zones.addDelayed(target, real);
+    } else if (realCards && realCards.length > 1) {
+      // ★ 多牌素材（【奇策】）：逐张走统一离场入口（含失去装备等结算）
+      for (const rc of realCards) await game.discardConsumed(user, rc);
     } else {
       // ★ 统一离场：素材可能是装备区的「牌」（【火计】把红装备当火攻），
       //   由 Game.discardConsumed() 取走 + 弃置 + 结算失去装备。
@@ -990,6 +1022,18 @@
         targets: (chosen && chosen.length) ? chosen
           : (mode === 'self' ? [user] : [])
       });
+    }
+    // ★「使用结算前」：牌已离手进弃牌堆 / 判定区，无懈询问与效果结算之前
+    if (typeof game.beforeUseCardSettle === 'function') {
+      await game.beforeUseCardSettle(user, real, {
+        suit: opts.suit || undefined,
+        asType: opts.asType || card.type,
+        targets: (chosen && chosen.length) ? chosen
+          : (mode === 'self' ? [user] : []),
+        cards: realCards ? realCards.slice() : [real],
+        skillName: opts.skillName || null
+      });
+      if (halted(game)) return false;
     }
 
     const targetText = mode === 'self'
@@ -1241,7 +1285,10 @@
         asType: opts.asType || card.type,
         suit: opts.suit || undefined,
         targets: (chosen && chosen.length) ? chosen
-          : (mode === 'self' ? [user] : [])
+          : (mode === 'self' ? [user] : []),
+        // ★ 多牌素材（【奇策】）的「此牌」= 全部手牌（【蹈节】获得全部）
+        cards: realCards ? realCards.slice() : undefined,
+        skillName: opts.skillName || null
       });
     }
     // 展示区保留到回合结束，由 Game.runTurn 统一清空

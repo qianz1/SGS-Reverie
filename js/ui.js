@@ -343,6 +343,11 @@
       //   落地后按 id 去掉。没有这层，伤逝这类「在别人流程中间摸牌」就会在
       //   落点位置提前渲染出一张真牌（飞牌与真牌重影）。
       this._arriving = {};
+      // ★ 手牌区内容切换过渡：'hand'（真手牌）/ 'choice'（手牌区选项牌）。
+      //   _handReturnAnim 由 finish() 置位，表示选项结束、真手牌重新显示，
+      //   下一次 render 给真手牌播入场过渡（旧选项牌用残影淡出）。
+      this._handDisplayMode = null;
+      this._handReturnAnim = false;
       // ★ 2v2 联机读秒：当前正在被询问（且不是回合角色）的人，用于红色描边
       this._askOwner = null;
       // ★ 即将被结算锦囊效果的角色（与询问无懈同一时机亮红框，当前回合角色除外）
@@ -444,7 +449,13 @@
       // 窗口尺寸变化时重新计算手牌叠放间距（是否叠放按可用宽度自适应）
       if (typeof window !== 'undefined' && window.addEventListener) {
         window.addEventListener('resize', () => {
-          if (this.game) this.layoutHand(this.game.human.hand.length);
+          if (this.game) {
+            const pd = this.pending;
+            const cnt = (pd && pd.mode === 'choice' && pd.asCards &&
+              Array.isArray(pd.optionCards))
+              ? pd.optionCards.length : this.game.human.hand.length;
+            this.layoutHand(cnt);
+          }
           this.layoutShowcase();
         });
       }
@@ -1048,6 +1059,9 @@
       this._departing = {};
       this._arriving = {};
       this._handFlipGen += 1;
+      this._handDisplayMode = null;
+      this._handReturnAnim = false;
+      this.clearHandGhostLayer();
       // 顶栏提示 / 计数
       const hint = $('hint');
       if (hint) hint.textContent = '';
@@ -2179,6 +2193,8 @@
       //   其余没有 color 字段的牌保持原来的黑色（向后兼容）。
       const colorCls = c.color === 'red' ? 'red'
         : (c.color === 'black' ? 'black' : (c.zhangba ? 'colorless' : 'black'));
+      // ★ opts.badge：手牌区牌面角标（【荀攸·百出】「新组合」提示）
+      const badge = opts.badge ? String(opts.badge) : '';
       const cls = [
         'card',
         colorCls,
@@ -2186,13 +2202,18 @@
         SGS.Cards.isEquip(c.type) ? 'equip' : '', // 装备牌同色同底，长牌名同样用小字号
         opts.selected ? 'sel' : '',
         opts.justPicked ? 'picked' : '',  // 所有选牌模式共用的「刚选中」上浮动画
+        opts.opt ? 'hand-opt' : '',       // 手牌区选项牌（真手牌隐藏时的牌面选择）
+        opts.enter ? 'hand-in' : '',      // 手牌区内容切换入场过渡
         opts.dim ? 'dim' : '',
+        badge ? 'has-badge' : '',
         artUrl ? 'has-art' : ''
       ].filter(Boolean).join(' ');
       return (
-        '<div class="' + cls + '"' + (c.id && !opts.noId ? ' data-id="' + c.id + '"' : '') + '>' +
+        '<div class="' + cls + '"' + (c.id && !opts.noId ? ' data-id="' + c.id + '"' : '') +
+        (badge ? ' data-badge="' + escText(badge) + '"' : '') + '>' +
         (artUrl ? '<img class="card-art" src="' + artUrl + '" alt="">' : '') +
-        '<span class="corner"><span>' + (c.rank || '') + '</span><span>' + (c.suit || '') + '</span></span>' +
+        (opts.noCorner ? '' :
+          '<span class="corner"><span>' + (c.rank || '') + '</span><span>' + (c.suit || '') + '</span></span>') +
         '<span class="cname">' + c.name + '</span>' +
         // ★ 转化牌（【国色】♦ 当【乐不思蜀】）：牌面照旧是原牌，牌面下方补一行
         //   「当【乐不思蜀】」——判定区图标、过河拆桥 / 顺手牵羊的选牌面板、
@@ -2525,6 +2546,8 @@
     handDragAllowed() {
       const pd = this.pending;
       if (!pd) return true;
+      // 手牌区显示的是技能选项牌（不是真手牌）时不允许拖动排序
+      if (pd.mode === 'choice' && pd.asCards) return false;
       return !(pd.mode === 'peek' || pd.mode === 'reveal');
     }
 
@@ -2811,6 +2834,92 @@
           if (el.classList) el.classList.remove('flip-move');
         } catch (e) { /* 节点已移除 */ }
       });
+    }
+
+    /* ---------------- 手牌区内容切换过渡（真手牌 ↔ 选项牌） ---------------- */
+
+    /** 切换前收集旧手牌 / 旧选项牌节点，做成离场残影（无 DOM 环境安全返回 null） */
+    collectHandGhostCards(handEl) {
+      if (!handEl || !handEl.children || typeof handEl.children.length !== 'number') {
+        return null;
+      }
+      if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
+        return null;
+      }
+      const out = [];
+      try {
+        Array.prototype.forEach.call(handEl.children, (node) => {
+          if (!node || !node.classList || !node.classList.contains('card')) return;
+          if (typeof node.cloneNode !== 'function' ||
+              typeof node.getBoundingClientRect !== 'function') return;
+          const r = node.getBoundingClientRect();
+          if (!r || !r.width || !r.height) return;
+          let clone = null;
+          try { clone = node.cloneNode(true); } catch (e) { clone = null; }
+          if (!clone) return;
+          out.push({
+            clone, rect: { left: r.left, top: r.top, width: r.width, height: r.height }
+          });
+        });
+      } catch (e) { return null; }
+      return out.length ? out : null;
+    }
+
+    /** 把旧手牌 / 旧选项牌残影放进固定层，淡出下滑后自动清理 */
+    playHandGhostOut(list) {
+      if (!list || !list.length || typeof document === 'undefined') return;
+      const body = typeof document.body !== 'undefined' ? document.body : null;
+      if (!body || typeof document.createElement !== 'function') return;
+      let layer = null;
+      try { layer = document.getElementById('hand-ghost-layer'); } catch (e) { layer = null; }
+      if (!layer) {
+        layer = document.createElement('div');
+        layer.id = 'hand-ghost-layer';
+        layer.className = 'hand-ghost-layer';
+        if (body.appendChild) body.appendChild(layer);
+      }
+      const nodes = [];
+      list.forEach((item) => {
+        const clone = item && item.clone;
+        const r = item && item.rect;
+        if (!clone || !r) return;
+        if (clone.classList) {
+          ['hand-in', 'picked', 'sel', 'flip-move', 'dragging', 'fx-arriving']
+            .forEach((c) => clone.classList.remove(c));
+          clone.classList.add('hand-ghost-card');
+        }
+        if (clone.removeAttribute) clone.removeAttribute('data-id');
+        if (clone.style) {
+          clone.style.cssText =
+            'position:fixed;left:' + r.left + 'px;top:' + r.top + 'px;' +
+            'width:' + r.width + 'px;height:' + r.height + 'px;' +
+            'min-width:0;margin:0;flex:none;pointer-events:none;';
+        }
+        if (layer.appendChild) layer.appendChild(clone);
+        nodes.push(clone);
+      });
+      const cleanup = () => {
+        nodes.forEach((n) => {
+          try {
+            if (n && n.parentNode && n.parentNode.removeChild) n.parentNode.removeChild(n);
+          } catch (e) { /* 节点已移除 */ }
+        });
+      };
+      if (typeof setTimeout === 'function') setTimeout(cleanup, 320);
+      else cleanup();
+    }
+
+    /** 重开 / 清场时直接移除残影层 */
+    clearHandGhostLayer() {
+      if (typeof document === 'undefined' || typeof document.getElementById !== 'function') {
+        return;
+      }
+      let layer = null;
+      try { layer = document.getElementById('hand-ghost-layer'); } catch (e) { layer = null; }
+      if (!layer) return;
+      if (layer.parentNode && layer.parentNode.removeChild) {
+        try { layer.parentNode.removeChild(layer); } catch (e) { /* 忽略 */ }
+      }
     }
 
     /**
@@ -3484,6 +3593,12 @@
         const html = this.cardHTML(c, optsFor(c));
         const m = /^<div class="([^"]*)"/.exec(html);
         if (m && node.className !== m[1]) node.className = m[1];
+        // ★ 角标（如【百出】新组合）可能随组合记录变化，同步 data-badge
+        const bm = /data-badge="([^"]*)"/.exec(html);
+        if (node.setAttribute) {
+          if (bm) node.setAttribute('data-badge', bm[1]);
+          else node.removeAttribute('data-badge');
+        }
       };
       if (same) {
         kids.forEach((k, i) => applyClass(k, wanted[i].card));
@@ -3598,6 +3713,8 @@
       if (meArea && meArea.classList) meArea.classList.toggle('acting', game.actor === me);
 
       // ★ 手牌 keyed diff：与 render() 的视图模式共用同一套同步逻辑。
+      //   选项牌模式（choice + asCards）下手牌区是技能选项，不被快照覆盖。
+      if (this.pending && this.pending.mode === 'choice' && this.pending.asCards) return;
       if (!$('me-hand') || typeof document.querySelectorAll !== 'function') return;
       const before = this._handFlipSuppress ? null : this.captureHandRects();
       const changed = this.syncHandDOM(me.hand, null);
@@ -3734,6 +3851,16 @@
 
       // 玩家手牌：出牌 / 技能选牌 / 响应选闪 / 弃牌共用同一套高亮与刚选中动画。
       // justPicked 只标记本次新选中的那张，避免每次重绘时已选卡牌一起重播动画。
+      // ★ choice + asCards：选项以卡牌形式显示在手牌区，真手牌暂时隐藏。
+      const choiceCardsMode = !!(pd && pd.mode === 'choice' &&
+        pd.asCards && Array.isArray(pd.optionCards));
+      // ★ 手牌区内容切换过渡：真手牌 ↔ 选项牌时，旧内容残影淡出、新内容错峰入场。
+      const prevHandMode = this._handDisplayMode || 'hand';
+      const nextHandMode = choiceCardsMode ? 'choice' : 'hand';
+      const enteringChoice = choiceCardsMode && pd && !pd._handShown;
+      const returningHand = !choiceCardsMode &&
+        (this._handReturnAnim || prevHandMode === 'choice');
+      const handSwapAnim = enteringChoice || returningHand;
       const nonHandMode = !!pd &&
         (pd.mode === 'target' ||
          pd.mode === 'trick' || pd.mode === 'optional' ||
@@ -3741,7 +3868,9 @@
          pd.mode === 'chainTargets' ||
          pd.mode === 'choice' || pd.mode === 'wuxie');
       let selected = [];
-      if (pd && !nonHandMode) {
+      if (choiceCardsMode) {
+        selected = pd.selected ? [pd.selected] : [];
+      } else if (pd && !nonHandMode) {
         if (Array.isArray(pd.selected)) {
           selected = pd.selected;
         } else if (pd.mode === 'skill' && pd.card) {
@@ -3772,25 +3901,50 @@
       // ★ 自动 FLIP：重建前记录旧手牌位置，重建后让留下来的牌平滑合拢。
       //   flipInsertIntoHand 会临时置 suppress（它自己已做让位，避免叠加）。
       const handFlipBefore = this._handFlipSuppress ? null : this.captureHandRects();
-      const handOpts = (c) => ({
-        selected: selected.indexOf(c.id) >= 0,
-        justPicked: c.id === justPicked,
-        dim: baseDim ||
-          (skillMode && !this.skillCardUsable(pd, c)) ||
-          (respondMode && !SGS.Cards.matchesRespond(c, respondNeed)) ||
-          // ★ 第 2 参传 pd：支持「按已选内容动态收紧候选」的选牌
-          //   （【剑合】先选一张 → 只高亮其同名牌 / 装备牌）。
-          (pickMode && pd.pickFilter && !pd.pickFilter(c, pd)) ||
-          (brinkMode && !(pd.saves || []).some((s) => s.id === c.id)) ||
-          // ★ 弃牌阶段：不计入上限的牌（藏拙的锦囊）置灰，弃它不会减少有效张数
-          (discardMode && typeof pd.skip === 'function' && pd.skip(c))
-      });
+      // ★ 角色技能可给手牌牌面加提示角标（【荀攸·百出】：新组合）
+      const handBadgeOf = (c) => {
+        const sk = me && me.skill;
+        if (sk && typeof sk.handBadge === 'function') {
+          try { return sk.handBadge(me, c) || null; } catch (e) { return null; }
+        }
+        return null;
+      };
+      const handOpts = (c) => {
+        if (choiceCardsMode) {
+          const idx = pd.optionCards.findIndex((x) => x.id === c.id);
+          const ch = idx >= 0 ? pd.choices[idx] : null;
+          return {
+            selected: selected.indexOf(c.id) >= 0,
+            justPicked: c.id === justPicked,
+            dim: !ch || !!ch.disabled,
+            noCorner: true,
+            opt: true,
+            enter: enteringChoice
+          };
+        }
+        return {
+          selected: selected.indexOf(c.id) >= 0,
+          justPicked: c.id === justPicked,
+          badge: handBadgeOf(c),
+          enter: returningHand,
+          dim: baseDim ||
+            (skillMode && !this.skillCardUsable(pd, c)) ||
+            (respondMode && !SGS.Cards.matchesRespond(c, respondNeed)) ||
+            // ★ 第 2 参传 pd：支持「按已选内容动态收紧候选」的选牌
+            //   （【剑合】先选一张 → 只高亮其同名牌 / 装备牌）。
+            (pickMode && pd.pickFilter && !pd.pickFilter(c, pd)) ||
+            (brinkMode && !(pd.saves || []).some((s) => s.id === c.id)) ||
+            // ★ 弃牌阶段：不计入上限的牌（藏拙的锦囊）置灰，弃它不会减少有效张数
+            (discardMode && typeof pd.skip === 'function' && pd.skip(c))
+        };
+      };
       // ★ 客机视图模式：ask 触发的 render() 也走 keyed diff，绝不重建手牌 DOM。
       //   否则无懈询问到来时，正在飞的真牌会「重新冒出来」，表现为小拉回。
       // ★ 正在飞出手牌区的那几张（_departing）不算在手牌里：手牌区按「少一张」
       //   布局，飞牌动画期间不会被快照 / ask 重绘拉回来。
-      const viewHand = this.visibleHand(me.hand);
-      if (this._netView && typeof this.syncHandDOM === 'function' &&
+      const viewHand = choiceCardsMode ? pd.optionCards : this.visibleHand(me.hand);
+      if (!choiceCardsMode && !handSwapAnim && this._netView &&
+          typeof this.syncHandDOM === 'function' &&
           typeof document.querySelectorAll === 'function') {
         if (this.syncHandDOM(me.hand, handOpts)) {
           this.syncArrivingMask();
@@ -3798,11 +3952,21 @@
           if (handFlipBefore) this.playHandFlip(handFlipBefore);
         }
       } else {
-        $('me-hand').innerHTML = viewHand.map((c) => this.cardHTML(c, handOpts(c))).join('');
+        // ★ 切换前先把旧手牌 / 旧选项牌克隆成残影，离场过渡结束后移除
+        const ghostCards = handSwapAnim
+          ? this.collectHandGhostCards($('me-hand')) : null;
+        const handEl = $('me-hand');
+        if (handEl) {
+          handEl.innerHTML = viewHand.map((c) => this.cardHTML(c, handOpts(c))).join('');
+        }
         this.syncArrivingMask();
         this.layoutHand(viewHand.length);
         if (handFlipBefore) this.playHandFlip(handFlipBefore);
+        if (ghostCards) this.playHandGhostOut(ghostCards);
       }
+      if (pd && choiceCardsMode) pd._handShown = true;
+      if (returningHand) this._handReturnAnim = false;
+      this._handDisplayMode = nextHandMode;
       this.clearPredictMovers();
 
       // 当前行动方描边
@@ -5147,15 +5311,34 @@
         //   按钮一次性构造，避免多次 setActions 相互清空。
         //   ★ cancelLabel（如【烈誓】的首个选择）：多一个「取消」，
         //     选中它 = 放弃这次技能（尚未结算任何一项）。
-        const list = (pd.choices || []).map((c, i) => ({
-          label: c.label,
-          cls: i === 0 ? 'primary' : '',
-          // ★【渐营】六选一：当前条件下不可转化的选项直接置灰
-          disabled: !!c.disabled,
-          onClick: () => this.finish(c.value)
-        }));
-        if (pd.cancelLabel) {
-          list.push({ label: pd.cancelLabel, onClick: () => this.finish(null) });
+        // ★ asCards：选项显示在手牌区（牌面），操作区只保留「确认当前
+        //   选中牌」与「取消」（非锁定技如渐营 / 锦织要能取消）。
+        const list = [];
+        if (pd.asCards) {
+          const idx = (pd.optionCards || []).findIndex((c) => c.id === pd.selected);
+          const sel = idx >= 0 ? pd.choices[idx] : null;
+          list.push({
+            label: sel ? sel.label : '请在手牌区选择一张牌',
+            cls: 'primary',
+            disabled: !sel || !!sel.disabled,
+            onClick: () => { if (sel && !sel.disabled) this.finish(sel.value); }
+          });
+          if (pd.cancelLabel) {
+            list.push({ label: pd.cancelLabel, onClick: () => this.finish(null) });
+          }
+        } else {
+          (pd.choices || []).forEach((c, i) => {
+            list.push({
+              label: c.label,
+              cls: i === 0 ? 'primary' : '',
+              // ★【渐营】六选一：当前条件下不可转化的选项直接置灰
+              disabled: !!c.disabled,
+              onClick: () => this.finish(c.value)
+            });
+          });
+          if (pd.cancelLabel) {
+            list.push({ label: pd.cancelLabel, onClick: () => this.finish(null) });
+          }
         }
         pushSkillButtons(list, this, pd, 'play', null, { forceDisabled: true });
         this.setActions(list, { noSkillPlaceholder: true });
@@ -5647,6 +5830,26 @@
       // ★ 刚拖动排序完：这一次 click 只是 pointerup 的尾巴，不能当成选牌
       if (this._dragSuppressUntil && Date.now() < this._dragSuppressUntil) return;
       const pd = this.pending;
+      // ★ 选项以卡牌形式显示在手牌区（百出 / 奇策 / 渐营 / 锦织）：
+      //   点选项牌 = 选中 / 取消选中，操作区确认按钮执行。
+      if (pd && pd.mode === 'choice' && pd.asCards) {
+        const idx = (pd.optionCards || []).findIndex((c) => c.id === id);
+        if (idx < 0) return;
+        const ch = pd.choices[idx];
+        if (!ch) return;
+        if (ch.disabled) {
+          this.log(pd.rejectHint || '这一项当前无法选择。', 'warn');
+          return;
+        }
+        pd.selected = (pd.selected === id) ? null : id;
+        const nm = (pd.optionCards[idx] && pd.optionCards[idx].name) || ch.label || '';
+        this.setHint(pd.selected
+          ? '已选中【' + nm + '】，点下方操作区确认。'
+          : (pd.desc || '请在手牌区选择一张牌，再点下方操作区确认。'));
+        this.render(pd.game);
+        this.refreshActions();
+        return;
+      }
       // 目标选择 / 目标牌区选牌时，玩家自己的手牌不参与交互
       if (!pd || pd.mode === 'target' ||
           pd.mode === 'trick' || pd.mode === 'wugu' || pd.mode === 'peek' ||
@@ -5924,6 +6127,11 @@
       if (pd.mode === 'chainTargets') this.closeChainHint();
       // ★ 这一问答完了：如果五谷面板是被它挡下去的，这时该重新亮出来
       this.syncWuguLayer();
+      // ★ 手牌区选项牌（choice + asCards）答完后立即恢复真手牌显示
+      if (pd.mode === 'choice' && pd.asCards && pd.game) {
+        this._handReturnAnim = true;
+        try { this.render(pd.game); } catch (e) { /* 忽略渲染异常 */ }
+      }
       this.refreshActions(); // 无 pending 时显示「等待中…」
       pd.resolve(value);
     }
@@ -6097,6 +6305,58 @@
     }
 
     /**
+     * ★ 回复体力特效：与受击（火焰 / 雷电）同款表现层结构，在角色框的
+     *   .hit-fx-host 里插入一组 .hit-fx.fx-heal：
+     *   · 绿色 / 金色整框闪光（heal-flash）
+     *   · 复苏光环自中心扩散（heal-ring）
+     *   · 多颗错峰上升的光点（heal-particles）
+     *   · +N 数值飘字（heal-float）
+     * 整组动画结束后自动移除，最多同时保留 4 组；pointer-events:none 不挡操作。
+     * @param {object} player 回复体力的角色
+     * @param {number} amount 实际回复点数
+     */
+    showHealFX(player, amount) {
+      if (!player || typeof document === 'undefined') return false;
+      const n = Number(amount);
+      if (!(n > 0) || typeof document.createElement !== 'function') return false;
+      const isMe = !!player.isHuman;
+      const key = (player && player.uiKey) || (isMe ? 'me' : 'ai');
+      const host = $(key + '-hit-fx') || $(key + '-area');
+      if (!host || typeof host.appendChild !== 'function') return false;
+
+      const wrap = document.createElement('div');
+      wrap.className = 'hit-fx fx-heal';
+      wrap.setAttribute && wrap.setAttribute('data-heal', String(n));
+      wrap.innerHTML =
+        '<div class="heal-float">+' + n + '</div>' +
+        '<div class="fx-flash"></div>' +
+        '<div class="heal-ring"></div>' +
+        '<div class="heal-particles">' +
+          '<i class="heal-particle"></i>'.repeat(8) +
+        '</div>';
+
+      try {
+        while (host.children && host.children.length > 3 && host.removeChild) {
+          host.removeChild(host.children[0]);
+        }
+      } catch (e) { /* 极简 DOM 忽略 */ }
+      host.appendChild(wrap);
+
+      const kill = () => {
+        try {
+          if (wrap.parentNode && wrap.parentNode.removeChild) {
+            wrap.parentNode.removeChild(wrap);
+          }
+        } catch (e) { /* 已移除 */ }
+      };
+      if (wrap.addEventListener) wrap.addEventListener('animationend', kill);
+      if (SGS.sleep) {
+        try { SGS.sleep(1700).then(kill); } catch (e) { /* 无计时环境 */ }
+      }
+      return true;
+    }
+
+    /**
      * ★ 受击动画：给角色框加 .hit 类，CSS 做一次左右抖动 + 红闪；
      * 动画结束后移除类名，保证连续受击时能重播（先 remove 再强制重排）。
      * 传入 amount / dmgType 时，同时叠加伤害数值飘字与属性特效
@@ -6237,7 +6497,11 @@
       const anyCard = handCards.length || equipRow || delayedRow;
 
       const cnt = selectedIds.length;
-      const defaultHint = pd.multi
+      const defaultHint = pd.atMost
+        ? (cnt
+          ? '已选择 ' + cnt + '/' + pd.need + ' 张，可继续点选（至多 ' + pd.need + ' 张）。'
+          : '请点选至多 ' + pd.need + ' 张牌（手牌暗选、装备明牌，可不选），再点【确认】。')
+        : pd.multi
         ? (cnt
           ? '已按点击顺序选 ' + cnt + '/' + pd.need + ' 张，可继续点选。'
           : '请依次点选 ' + pd.need + ' 张牌（点击顺序 = 弃牌顺序），再点【确认】。')
@@ -6246,7 +6510,8 @@
           : (excludeDelayed
             ? '请点选目标的手牌或装备牌（判定区不可弃），再点【确认】。'
             : '请点选目标任意区域的一张牌，再点【确认】。'));
-      const enough = pd.multi ? cnt >= pd.need : !!pd.selected;
+      const enough = pd.atMost ? (cnt <= pd.need)
+        : (pd.multi ? cnt >= pd.need : !!pd.selected);
 
       panel.innerHTML =
         '<div class="tp-title">' + pd.trickCard.name + '<span class="tp-arrow">▼</span></div>' +
@@ -6258,7 +6523,8 @@
             : ((pd.customHint && !cnt) ? pd.customHint : defaultHint)) +
           '</span>' +
           (pd.allowCancel && !pd.auto
-            ? '<button id="tp-cancel" class="btn">不弃置</button>' : '') +
+            ? '<button id="tp-cancel" class="btn">' +
+              escText(pd.cancelLabel || '不弃置') + '</button>' : '') +
           '<button id="tp-confirm" class="btn primary"' +
             (enough && !pd.auto ? '' : ' disabled') + '>确认</button>' +
         '</div>';
@@ -6308,7 +6574,15 @@
     /** 确认选牌 → 关闭面板并回传牌 id（多选时回传按点击顺序排列的数组） */
     confirmTrickCard() {
       const pd = this.pending;
-      if (!pd || pd.mode !== 'trick' || !pd.selected) return;
+      if (!pd || pd.mode !== 'trick') return;
+      if (pd.atMost) {
+        const arr = Array.isArray(pd.selected) ? pd.selected : [];
+        if (arr.length > pd.need) return;
+        this.closeTargetPanel();
+        this.finish(arr.slice());
+        return;
+      }
+      if (!pd.selected) return;
       if (pd.multi) {
         if (!Array.isArray(pd.selected) || pd.selected.length < pd.need) return;
       }
@@ -7258,15 +7532,34 @@
     _waitChoice(player, game, opts) {
       opts = opts || {};
       const choices = (opts.choices || []).slice();
+      const asCards = !!opts.asCards;
+      // ★ opts.asCards：把选项显示在手牌区的牌（不显示花色和点数，真手牌
+      //   先隐藏），像手牌一样点选后确认 —— 百出记录 / 奇策 / 渐营 / 锦织。
+      const optionCards = asCards ? choices.map((c, i) => {
+        const type = c.cardType || c.value;
+        return {
+          id: 'opt-' + i,
+          type: type,
+          name: SGS.Cards.nameOf(type) || String(c.label || type),
+          suit: '', rank: '', color: 'black',
+          category: SGS.Cards.categoryOf(type)
+        };
+      }) : null;
       return new Promise((resolve) => {
         this.pending = {
           mode: 'choice', player, game, resolve, choices,
           name: opts.name || '', desc: opts.desc || '',
           // ★ opts.cancelLabel：给「发动前的一次选择」留一个取消入口
           //   （如【烈誓】点了技能按钮、还没结算任何一项时退出）。
-          cancelLabel: opts.cancelLabel || null
+          cancelLabel: opts.cancelLabel || null,
+          asCards: asCards,
+          optionCards: optionCards,
+          selected: null,
+          rejectHint: opts.rejectHint || null
         };
-        this.setHint(opts.desc || '请选择一项。');
+        this.setHint(opts.desc || (asCards
+          ? '请在手牌区选择一张牌，再点下方操作区确认。'
+          : '请选择一项。'));
         this.refreshActions();
         this.render(game);
       });
@@ -7607,8 +7900,10 @@
     waitTrickCard(game, user, target, trickCard, opts) {
       opts = opts || {};
       const excludeDelayed = !!opts.excludeDelayed;
+      // ★ atMost：可选 0 ~ need 张（【破军】「至多 X 张」），确认时允许少选 / 不选
+      const atMost = !!opts.atMost;
       const need = Math.max(1, opts.need || 1);
-      const multi = need > 1;
+      const multi = need > 1 || atMost;
       // ★ 防御：目标区域里根本没有可选牌时不再等玩家点牌 —— 面板里一个
       //   可点的格子都没有，确认按钮也永远点不亮，玩家只能卡在「等待中」。
       //   典型场景：【和衷】多结算时第二次【过河拆桥】/【顺手牵羊】，
@@ -7634,6 +7929,8 @@
           selected: multi ? [] : null, justPicked: null,
           auto: !SGS.isDecider(user),
           excludeDelayed: excludeDelayed, need: need, multi: multi,
+          atMost: atMost,
+          cancelLabel: opts.cancelLabel || null,
           handOnly: !!opts.handOnly, onlySuit: opts.onlySuit || null,
           horseOnly: !!opts.horseOnly,
           // ★【和衷】多结算的第二轮：允许 AI / 自动演示退一步拿判定区的牌

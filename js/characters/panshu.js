@@ -378,16 +378,19 @@
             type = shaOk ? aiShaType(game, player)
               : (taoOk ? 'tao' : (jiuOk ? 'jiu' : null));
           } else {
+            // ★ 选项在操作区直接显示（与之前的渐营同款）；【闪】在出牌阶段无法使用 →
+            //   置灰而不是藏起来；非锁定技保留操作区取消。
             type = await game.askChoice(player, {
               name: '锦织',
               desc: '【锦织】：将这次发动当作哪一张基本牌使用？',
-              choices: [
-                { label: '当【杀】使用', value: 'sha', disabled: !shaOk },
-                { label: '当【火杀】使用', value: 'huosha', disabled: !shaOk },
-                { label: '当【雷杀】使用', value: 'leisha', disabled: !shaOk },
-                { label: '当【桃】使用', value: 'tao', disabled: !taoOk },
-                { label: '当【酒】使用', value: 'jiu', disabled: !jiuOk }
-              ]
+              cancelLabel: '取消',
+              choices: SGS.Cards.BASIC_TYPES.map((t) => ({
+                label: '当【' + SGS.Cards.nameOf(t) + '】使用', value: t,
+                disabled: t === 'shan' ? true
+                  : t === 'tao' ? !taoOk
+                    : t === 'jiu' ? !jiuOk
+                      : SGS.Cards.isSha(t) ? !shaOk : false
+              }))
             });
           }
           if (!type) return false;

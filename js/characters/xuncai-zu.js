@@ -310,7 +310,12 @@
     }
     const real = pile.splice(i, 1)[0];
     await game.presentCard(real, target, {
+      // ★ 牌从弃牌堆（展示区）飞向获得者；2v2 / 军争 下必须显式传 toPlayer，
+      //   否则 dest:'ai-hero' 会回退到写死的 #ai-area（屏幕最上方角色框）。
+      from: 'table',
       dest: target.isHuman ? 'hand' : 'ai-hero',
+      toPlayer: target,
+      faceDown: !target.isHuman,
       onArrive: () => { target.hand.push(real); }
     });
     if (typeof game.noteHandGained === 'function') game.noteHandGained(target);

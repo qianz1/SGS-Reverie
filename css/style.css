@@ -667,6 +667,86 @@ body input, body textarea, body [contenteditable="true"] {
   100% { opacity: 0;   transform: translateY(-72%) scale(.7, 1.4) skewX(4deg); }
 }
 
+/* ⑤ 回复体力：绿色 / 金色闪光 + 复苏光环 + 错峰上升的光点 + 数值飘字 */
+.hit-fx.fx-heal .heal-float {
+  position: absolute;
+  left: 50%; top: 42%;
+  z-index: 3;
+  font-size: clamp(26px, 6.2vh, 54px);
+  font-weight: 900;
+  line-height: 1;
+  color: #f4ffe8;
+  white-space: nowrap;
+  -webkit-text-stroke: 1.2px #1f6b3a;
+  text-shadow: 0 2px 5px #000, 0 0 14px rgba(140,255,180,.98),
+               0 0 32px rgba(90,235,140,.7);
+  transform: translate(-50%, -50%);
+  animation: heal-float-up 1.15s cubic-bezier(.2,.8,.3,1) both;
+}
+@keyframes heal-float-up {
+  0%   { opacity: 0; transform: translate(-50%, -50%) scale(.5); }
+  18%  { opacity: 1; transform: translate(-50%, -72%) scale(1.18); }
+  32%  { opacity: 1; transform: translate(-50%, -78%) scale(1); }
+  70%  { opacity: 1; transform: translate(-50%, -96%) scale(1); }
+  100% { opacity: 0; transform: translate(-50%, -136%) scale(.92); }
+}
+.hit-fx.fx-heal .fx-flash {
+  background: radial-gradient(ellipse at 50% 60%,
+    rgba(214,255,222,.85), rgba(95,225,145,.36) 46%, transparent 76%);
+  animation: heal-flash .9s ease-out both;
+}
+@keyframes heal-flash {
+  0%   { opacity: 0; }
+  20%  { opacity: .95; }
+  100% { opacity: 0; }
+}
+.heal-ring {
+  position: absolute;
+  left: 50%; top: 52%;
+  width: 36%; aspect-ratio: 1 / 1;
+  border-radius: 50%;
+  border: 2px solid rgba(208, 255, 218, .9);
+  box-shadow: 0 0 16px rgba(130, 255, 170, .85),
+              inset 0 0 14px rgba(190, 255, 205, .55);
+  transform: translate(-50%, -50%) scale(.35);
+  animation: heal-ring 1.02s ease-out both;
+}
+@keyframes heal-ring {
+  0%   { opacity: 0; transform: translate(-50%, -50%) scale(.35); }
+  22%  { opacity: 1; }
+  100% { opacity: 0; transform: translate(-50%, -50%) scale(1.55); }
+}
+.heal-particles {
+  position: absolute; inset: -4% -6%;
+  z-index: 2;
+  overflow: visible;
+}
+.heal-particle {
+  position: absolute;
+  bottom: 8%;
+  width: 10px; height: 10px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 50% 50%,
+    #fffef0 0 22%, #d8ffe0 38%, rgba(120,240,160,.85) 58%, transparent 74%);
+  box-shadow: 0 0 8px rgba(150,255,180,.95), 0 0 16px rgba(90,230,140,.55);
+  opacity: 0;
+  animation: heal-particle-rise 1.12s ease-out both;
+}
+.heal-particle:nth-child(1) { left: 14%; width: 8px;  height: 8px;  animation-delay: .02s; }
+.heal-particle:nth-child(2) { left: 30%; width: 12px; height: 12px; animation-delay: .14s; }
+.heal-particle:nth-child(3) { left: 46%; width: 9px;  height: 9px;  animation-delay: .06s; }
+.heal-particle:nth-child(4) { left: 62%; width: 13px; height: 13px; animation-delay: .20s; }
+.heal-particle:nth-child(5) { left: 78%; width: 8px;  height: 8px;  animation-delay: .10s; }
+.heal-particle:nth-child(6) { left: 22%; width: 7px;  height: 7px;  animation-delay: .26s; }
+.heal-particle:nth-child(7) { left: 54%; width: 10px; height: 10px; animation-delay: .30s; }
+.heal-particle:nth-child(8) { left: 70%; width: 7px;  height: 7px;  animation-delay: .18s; }
+@keyframes heal-particle-rise {
+  0%   { opacity: 0; transform: translate3d(0, 12px, 0) scale(.4); }
+  22%  { opacity: 1; transform: translate3d(0, -12px, 0) scale(1); }
+  60%  { opacity: .9; transform: translate3d(5px, -56px, 0) scale(.92); }
+  100% { opacity: 0; transform: translate3d(-4px, -108px, 0) scale(.55); }
+}
+
 /* ★ 势力标识改成纯文字：没有背景、边框、内边距、圆角，和名字一样
    直接叠在角色框（含立绘）上，靠 text-shadow 保证任意底图都可读。
    left 与 .hero-name 共用 --hero-label-left，竖排同一列；line-height:1
@@ -1632,6 +1712,33 @@ body input, body textarea, body [contenteditable="true"] {
   pointer-events: none; z-index: 3;
 }
 .card.red, .card.red .corner { color: #b8322b; }.card.black, .card.black .corner { color: #26201b; }
+/* ★ 手牌牌面角标（【荀攸·百出】「新组合」提示）：
+   上边贴合手牌高度的中心线，宽度与手牌同宽，保持原有宽高比例。 */
+.card[data-badge]::before {
+  content: attr(data-badge);
+  position: absolute;
+  top: 50%;
+  left: 0;
+  width: 100%;
+  height: calc(var(--card-w) * var(--hand-card-scale) * 0.357);
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 5;
+  padding: 0 1px;
+  border-radius: 3px;
+  font-size: calc(var(--card-w) * var(--hand-card-scale) * 0.24);
+  line-height: 1;
+  font-weight: 700;
+  letter-spacing: 0;
+  color: #2a1c06;
+  background: linear-gradient(180deg, #ffe9a6, #f1c96a);
+  box-shadow: 0 1px 3px rgba(0,0,0,.55);
+  pointer-events: none;
+  white-space: nowrap;
+}
+
 /* 丈八蛇矛「一红一黑」转化出的无色【杀】：中性蓝灰，区别于红 / 黑 */
 .card.colorless, .card.colorless .corner { color: #3d6475; }
 /* 锦囊 / 装备牌与基本牌完全同色同底；仅长牌名改用小字号横排，避免溢出卡面 */
@@ -1661,6 +1768,56 @@ body input, body textarea, body [contenteditable="true"] {
 }
 .card.dim { opacity: .48; cursor: default; }
 .card.dim:hover { transform: none; }
+
+/* ★ 手牌区内容切换过渡：真手牌 ↔ 手牌区选项牌（百出记录 / 奇策等）。
+   · .hand-in：新内容错峰入场（淡入 + 轻微上浮放大），无 fill 避免钉死
+     叠放手牌依赖的 transform 变量；
+   · .hand-opt：选项牌轻微金边，和真手牌区分；
+   · .hand-ghost-layer：旧内容残影淡出下滑（由 ui.playHandGhostOut 创建）。 */
+.card.hand-in { animation: hand-card-in .28s cubic-bezier(.22,.61,.36,1) backwards; }
+@keyframes hand-card-in {
+  from { opacity: 0; transform: translateY(18px) scale(.90); }
+  to   { opacity: 1; transform: translateY(0) scale(1); }
+}
+.card.hand-opt:not(.sel) {
+  box-shadow: 0 4px 12px rgba(0,0,0,.5), 0 0 0 1px rgba(240,207,130,.38);
+}
+.card.hand-opt.hand-in { animation-name: hand-opt-in; animation-duration: .32s; }
+@keyframes hand-opt-in {
+  from { opacity: 0; transform: translateY(26px) scale(.84) rotateX(18deg); }
+  65%  { opacity: 1; }
+  to   { opacity: 1; transform: translateY(0) scale(1) rotateX(0deg); }
+}
+/* 错峰入场：第 n 张稍晚一点出现（最多 12 张；更多时统一 180ms） */
+.hand .card.hand-in:nth-child(1)  { animation-delay: 0ms; }
+.hand .card.hand-in:nth-child(2)  { animation-delay: 16ms; }
+.hand .card.hand-in:nth-child(3)  { animation-delay: 32ms; }
+.hand .card.hand-in:nth-child(4)  { animation-delay: 48ms; }
+.hand .card.hand-in:nth-child(5)  { animation-delay: 64ms; }
+.hand .card.hand-in:nth-child(6)  { animation-delay: 80ms; }
+.hand .card.hand-in:nth-child(7)  { animation-delay: 96ms; }
+.hand .card.hand-in:nth-child(8)  { animation-delay: 112ms; }
+.hand .card.hand-in:nth-child(9)  { animation-delay: 128ms; }
+.hand .card.hand-in:nth-child(10) { animation-delay: 144ms; }
+.hand .card.hand-in:nth-child(11) { animation-delay: 160ms; }
+.hand .card.hand-in:nth-child(12) { animation-delay: 176ms; }
+.hand .card.hand-in:nth-child(n+13) { animation-delay: 180ms; }
+.hand-ghost-layer {
+  position: fixed; inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 30;
+}
+.hand-ghost-layer .card.hand-ghost-card {
+  position: fixed;
+  pointer-events: none;
+  transition: none;
+  animation: hand-card-out .24s cubic-bezier(.4,0,.7,.2) both;
+}
+@keyframes hand-card-out {
+  from { opacity: 1; transform: translateY(0) scale(1); }
+  to   { opacity: 0; transform: translateY(20px) scale(.88); }
+}
 
 /* ================= 手牌拖动排序 =================
    按住手牌左右拖动可调整顺序（ui.js 的 onHandPointerDown / Move / Up）。

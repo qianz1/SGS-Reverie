@@ -93,6 +93,22 @@
       return 0;
     },
     /**
+     * ★ 【杀】指定目标后（【徐盛·破军】等）：目标已确定（含大乔【流离】
+     *   转移后的最终目标）、牌尚未进入闪 / 防具判定前调用。
+     * 参数：(owner=self, game, target, card, opts)
+     */
+    async onShaTargeted(player, game, target, card, opts) {
+      return undefined;
+    },
+    /**
+     * ★ 来源用【杀】造成伤害时的额外加伤（【徐盛·破军】）：
+     *   返回正整数表示这次伤害 +N（在【白银狮子】减伤之前叠加）。
+     *   初始伤害与铁索传导伤害都带 opts.sha，因此传导目标也逐个判定。
+     */
+    shaDamageAmp(player, game, target, opts) {
+      return 0;
+    },
+    /**
      * ★ 某角色「使用【桃】救人 / 自救」成功后（张琪瑛【真仪·后土】消耗标记）。
      * used = { card, asName, skillName }（转化当【桃】时 asName 为 '桃'）。
      */
@@ -327,6 +343,18 @@
       return false;
     },
     /**
+     * ★「使用 / 打出一张牌**结算之前**」的通用通知（不限阶段，含出牌阶段 /
+     *   响应 / 回合外）：(player, game, card, { suit, asType, targets, cards,
+     *   skillName, how })。
+     *   调用时机：牌已离手（进入弃牌堆 / 判定区 / 装备区）之后、牌的效果
+     *   真正开始结算（无懈询问 / 伤害 / 摸牌 / 回复…）之前。
+     *   info.how：'use'（使用，默认）/ 'play'（响应时打出；如南蛮 / 万箭 /
+     *   决斗打出的牌）。当前无角色使用此钩子，保留为通用「结算前」扩展点。
+     */
+    async onUseCardBeforeSettle(player, game, card, info) {
+      return undefined;
+    },
+    /**
      * ★「使用一张牌**结算完毕**后」的通用通知（**不限阶段**，含出牌阶段 /
      *   响应 / 回合外）：(player, game, card, { suit, asType, targets })。
      *   「结算完毕」= 这张牌的效果已经走完（【杀】已经过闪 / 伤害，
@@ -514,12 +542,19 @@
       this.guoseUsed = false;
       // ★【灭计】（李儒）：出牌阶段限一次
       this.miejiUsed = false;
+      // ★【奇策】（荀攸）：出牌阶段限一次
+      this.qiceUsed = false;
       // ★【锦织】（潘淑）：本轮发动次数 = 下次发动要弃的牌数（轮次开始清零）
       this.jinzhiCount = 0;
       this.zhaXiangActive = false;   // 【诈降】本阶段红杀强化是否生效
       this.zhaXiangExtraSha = 0;     // 【诈降】本阶段追加的【杀】次数上限
       // ★ 涅槃这类「局中获得」的技能：只改本玩家专属视图，不动 char.skill
       this.acquiredSkills = [];      // 已获得的派生技能名（联机快照也用它同步）
+      // ★【百出】（荀攸）：本轮临时获得的技能（如「奇策」），进入下一轮清零
+      this.roundSkills = [];
+      // ★【百出】（荀攸）：整局记录的花色+类型组合 / 已记录的普通锦囊牌名
+      this.baichuCombos = {};
+      this.baichuRecords = [];
       this.usedSkillActions = {};    // 限定技等一次性技能：{ 技能名: true }
       // ★ 模式技能（斗地主：地主 飞扬 / 跋扈，农民 共苦）：不属于任何武将，
       //   由 Game 按身份在开局时挂上；钩子实现见 js/ddz.js。
@@ -570,6 +605,8 @@
       // ★【蹈节】永久失去的技能：本局不再「拥有」
       if ((this.lostSkills || []).indexOf(name) >= 0) return false;
       if ((this.acquiredSkills || []).indexOf(name) >= 0) return true;
+      // ★【百出】本轮临时获得的技能（如【奇策】）
+      if ((this.roundSkills || []).indexOf(name) >= 0) return true;
       // ★ 模式技能（斗地主身份技）也算「拥有」
       if ((this.modeSkills || []).indexOf(name) >= 0) return true;
       const sk = this.skill;
@@ -579,7 +616,33 @@
     }
 
     /**
-     * 局中获得一个派生技能（当前用于【涅槃】三选一）。
+     * 重建本玩家专属的技能视图（char.skill 绝不改动）：
+     *   base + 永久获得的 fragments（acquiredSkills）+ 本轮临时的（roundSkills）；
+     *   已失去的（lostSkills）不合并。
+     */
+    rebuildSkillView() {
+      const base = this.char && this.char.skill;
+      if (!base) { this._skillView = null; return; }
+      const names = [];
+      (this.acquiredSkills || []).forEach((n) => {
+        if (names.indexOf(n) < 0) names.push(n);
+      });
+      (this.roundSkills || []).forEach((n) => {
+        if (names.indexOf(n) < 0) names.push(n);
+      });
+      const lost = this.lostSkills || [];
+      let view = null;
+      names.forEach((n) => {
+        if (lost.indexOf(n) >= 0) return;
+        const frag = base.fragments && base.fragments[n];
+        if (!frag) return;
+        view = mergeSkillView(view || base, frag);
+      });
+      this._skillView = view;
+    }
+
+    /**
+     * 局中获得一个派生技能（涅槃三选一 / 勤学攻心等）。
      * 定义写在角色文件的 skill.fragments[name]，重复获得直接忽略。
      */
     acquireSkill(name) {
@@ -588,7 +651,22 @@
       if (this.hasSkill(name)) return false;
       if (!this.acquiredSkills) this.acquiredSkills = [];
       this.acquiredSkills.push(name);
-      this._skillView = mergeSkillView(this._skillView || base, base.fragments[name]);
+      this.rebuildSkillView();
+      return true;
+    }
+
+    /**
+     * ★【百出】（荀攸）：本轮获得一个派生技能（如【奇策】）。
+     * 与 acquireSkill 的区别：只保留到本轮结束（Player.resetRound 清空并重建视图）。
+     */
+    acquireRoundSkill(name) {
+      const base = this.char && this.char.skill;
+      if (!name || !base || !base.fragments || !base.fragments[name]) return false;
+      if (this.hasSkill(name)) return false;
+      if (!this.roundSkills) this.roundSkills = [];
+      if (this.roundSkills.indexOf(name) >= 0) return false;
+      this.roundSkills.push(name);
+      this.rebuildSkillView();
       return true;
     }
 
@@ -601,6 +679,10 @@
       if (!name || !this.hasSkill(name)) return false;
       if (!Array.isArray(this.lostSkills)) this.lostSkills = [];
       this.lostSkills.push(name);
+      // ★ 同步重建技能视图：失去的是派生技能（有 fragments）时按钮 / 钩子一并撤掉；
+      //   基础技能（如荀采的点盏/还阴/蹈节、荀攸的百出/蹈节）由各自的
+      //   hasSkill 守卫在钩子内部拦截。
+      this.rebuildSkillView();
       return true;
     }
 
@@ -833,6 +915,8 @@
       this.guoseUsed = false;
       // ★【灭计】（李儒）：出牌阶段限一次
       this.miejiUsed = false;
+      // ★【奇策】（荀攸）：出牌阶段限一次
+      this.qiceUsed = false;
       // ★【晏如】（费祎）：两个分支的限次
       this.yanruOddUsed = false;
       this.yanruEvenUsed = false;
@@ -859,6 +943,11 @@
       this.jinzhiCount = 0;
       // ★【博图】（吕蒙）：本轮发动次数（每轮限 X 次，X=存活角色数且至多 3）
       this.botuUsed = 0;
+      // ★【百出】（荀攸）：「本轮获得【奇策】」到本轮结束即失效
+      if (this.roundSkills && this.roundSkills.length) {
+        this.roundSkills = [];
+        this.rebuildSkillView();
+      }
     }
   }
 

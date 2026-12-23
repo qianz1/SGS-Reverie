@@ -158,7 +158,7 @@
     //   正在生效·生效与否 —— 不广播的话客机只有牌、没有状态。
     'markJudgeOverride', 'markTrickStatus',
     'clearTableCard', 'flyCard', 'flyCards', 'animateDraw',
-    'showTargetLine', 'showTargetLines', 'showHitFX', 'shakeHero',
+    'showTargetLine', 'showTargetLines', 'showHitFX', 'showHealFX', 'shakeHero',
     // ★ 即将被结算锦囊效果的角色红框（与询问无懈同时机；当前回合角色端上排除）
     'paintSettleTarget',
     'openWugu', 'setWuguTurn', 'markWuguTaken', 'closeWuguPanel',
