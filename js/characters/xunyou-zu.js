@@ -48,7 +48,7 @@
   const SGS = global.SGS || (global.SGS = {});
   const Characters = SGS.Characters || (SGS.Characters = {});
 
-  const DAMAGE_TRICKS = ['juedou', 'nanman', 'wanjian', 'huogong', 'chubuyi'];
+  /** 自己的锁定技（【蹈节】失去的对象，按界面展示顺序） */
   const LOCK_SKILLS = ['百出', '蹈节'];
   const AI_RECORD_PRIORITY = [
     'wuzhong', 'guohe', 'shunshou', 'juedou', 'wanjian', 'nanman',
@@ -213,141 +213,21 @@
 
   /* ---------------- 蹈节（宗族技，锁定技） ---------------- */
 
-  /** 同族角色（char.clan 相同，**含自己**） */
-  function clanMates(game, player) {
-    const clan = player && player.char && player.char.clan;
-    if (!clan) return [player].filter(Boolean);
-    return (game.players || []).filter((p) => p && !p.dead &&
-      p.char && p.char.clan === clan);
-  }
-
+  /**
+   * 宗族技【蹈节】统一实现在 js/clanskills/daojie.js（SGS.DaoJie）：触发条件 / 失去
+   * 体力或锁定技 / 同族目标选择 / 弃牌堆取回（【奇策】多牌素材全部取回）/
+   * 飞牌落点 / 日志文案与荀采及后续颍川荀氏角色完全一致。
+   * ★ AI 必须失去锁定技时优先失去【蹈节】（保住【百出】）。
+   */
   function canDaojie(player, card, info) {
-    if (!player || player.dead) return false;
-    if (!hasSkill(player, '蹈节')) return false;
-    if (player.daojieUsed) return false;           // 每回合首次
-    const type = (info && info.asType) || (card && card.type);
-    if (!type || !SGS.Cards.isTrick(type)) return false;
-    if (SGS.Cards.isDelayed(type)) return false;
-    if (DAMAGE_TRICKS.indexOf(type) >= 0) return false;
-    return true;
-  }
-
-  /** 从弃牌堆取回一张 / 多张牌，全部交给目标（【奇策】多牌素材一并归还） */
-  async function giveCardsFromDiscard(game, cards, target) {
-    const pile = (game.deck && game.deck.discardPile) || [];
-    const got = [];
-    (cards || []).forEach((c) => {
-      if (!c) return;
-      const i = pile.findIndex((x) => x && String(x.id) === String(c.id));
-      if (i >= 0) got.push(pile.splice(i, 1)[0]);
-    });
-    if (!got.length) {
-      log('【蹈节】：牌已不在弃牌堆，无法获得。', 'warn');
-      return false;
-    }
-    for (const real of got) {
-      let placed = false;
-      if (game.ui && typeof game.presentCard === 'function') {
-        try {
-          await game.presentCard(real, target, {
-            from: 'table',
-            dest: target.isHuman ? 'hand' : 'ai-hero',
-            toPlayer: target,
-            faceDown: !target.isHuman,
-            onArrive: () => { target.hand.push(real); placed = true; }
-          });
-        } catch (e) { /* 动画失败仍保证牌到手 */ }
-      }
-      if (!placed && target.hand.indexOf(real) < 0) target.hand.push(real);
-    }
-    if (typeof game.noteHandGained === 'function') game.noteHandGained(target);
-    const names = got.map((c) => '【' + c.name + '】').join('、');
-    log('【蹈节】：' + target.name + ' 获得' + names + '。', 'sys');
-    if (game.ui && typeof game.ui.render === 'function') game.ui.render(game);
-    return true;
+    return SGS.DaoJie.can(player, card, info);
   }
 
   async function daojie(game, player, card, info) {
-    if (!canDaojie(player, card, info)) return;
-    player.daojieUsed = true;
-    const cards = ((info && Array.isArray(info.cards) && info.cards.length)
-      ? info.cards : [card]).filter(Boolean);
-    const type = (info && info.asType) || (card && card.type) || '';
-    const typeName = trickName(type) || (card && card.name) || '';
-
-    // ① 失去 1 点体力 或 永久失去一个锁定技（【百出】/【蹈节】）
-    const locks = LOCK_SKILLS.filter((n) => hasSkill(player, n));
-    const choices = [
-      { label: '失去 1 点体力', value: 'hp' },
-      { label: '失去一个锁定技', value: 'skill', disabled: !locks.length }
-    ];
-    let pick = 'hp';
-    if (locks.length) {
-      if (SGS.isDecider(player) && typeof game.askChoice === 'function') {
-        pick = await game.askChoice(player, {
-          name: '蹈节',
-          desc: '【蹈节】：请选择一项（随后令一名同族角色获得此牌）。',
-          choices: choices
-        });
-        if (pick !== 'skill') pick = 'hp';
-      } else {
-        pick = (player.hp > 1) ? 'hp'
-          : (locks.indexOf('蹈节') >= 0 ? 'skill' : 'hp');
-      }
-    }
-    if (typeof game.announceSkill === 'function') game.announceSkill(player, '蹈节');
-
-    if (pick === 'skill') {
-      let which = null;
-      if (SGS.isDecider(player) && typeof game.askChoice === 'function') {
-        which = await game.askChoice(player, {
-          name: '蹈节',
-          desc: '【蹈节】：请选择要永久失去的锁定技。',
-          choices: locks.map((n) => ({ label: '失去【' + n + '】', value: n }))
-        });
-      } else {
-        which = locks.indexOf('蹈节') >= 0 ? '蹈节' : locks[0];
-      }
-      if (!which || locks.indexOf(which) < 0 || !player.loseSkill(which)) which = null;
-      if (which) {
-        log('【蹈节】：' + player.name + ' 永久失去锁定技【' + which + '】。', 'sys');
-        if (game.ui && typeof game.ui.refreshActions === 'function') {
-          game.ui.refreshActions();
-        }
-      } else {
-        if (typeof game.loseHp === 'function') {
-          await game.loseHp(player, 1, { reason: '蹈节' });
-        } else {
-          player.hp -= 1;
-        }
-      }
-    } else {
-      if (typeof game.loseHp === 'function') {
-        await game.loseHp(player, 1, { reason: '蹈节' });
-      } else {
-        player.hp -= 1;
-      }
-    }
-    if (player.dead || game.over) return;
-
-    // ② 令一名同族角色获得此牌（含自己；没有其他同族时就给自己）
-    let mates = clanMates(game, player);
-    if (!mates.length) mates = [player];
-    let target = mates[0];
-    if (SGS.isDecider(player) && typeof game.selectTarget === 'function') {
-      const probe = { name: '蹈节', type: 'skill', id: SGS.uid('daojie') };
-      target = await game.selectTarget(player, probe, mates, {
-        hint: '【蹈节】：请选择一名同族角色获得【' + typeName + '】。'
-      }) || mates[0];
-    } else {
-      target = mates.find((p) => p === player) || mates[0];
-    }
-    if (!target || target.dead) return;
-    await giveCardsFromDiscard(game, cards, target);
-    // ★ 军争线索池 · 技能（正面）：蹈节令同族角色获得此牌 = 对目标有利
-    if (typeof game.noteIdentityTell === 'function') {
-      game.noteIdentityTell(player, target, 'help', 1);
-    }
+    return await SGS.DaoJie.run(game, player, card, info, {
+      locks: LOCK_SKILLS,
+      aiLose: ['蹈节', '百出']
+    });
   }
 
   /* ---------------- 奇策（百出本轮获得） ---------------- */
@@ -517,7 +397,7 @@
     let order = names;
     if (names.length > 1 && SGS.isDecider(player)) {
       const first = await game.askChoice(player, {
-        name: '使用牌时',
+        name: '使用牌后',
         desc: '【百出】与【蹈节】同时触发，请选择先发动哪个。',
         choices: names.map((n) => ({ label: '先发动【' + n + '】', value: n }))
       });
@@ -574,6 +454,11 @@
       const key = card.suit + '|' + cat;
       const combos = player.baichuCombos || {};
       return combos[key] ? null : '新组合';
+    },
+
+    /** 【蹈节】永久失去的锁定技（百出 / 蹈节）：UI 直接隐藏对应技能按钮 */
+    lost(player, name) {
+      return SGS.DaoJie.isLost(player, name);
     }
   };
 

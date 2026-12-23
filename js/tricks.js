@@ -280,7 +280,14 @@
    * 【火杀】【雷杀】也能直接打出响应。
    * ★【藤甲】装备者对这些群体锦囊完全无效：跳过响应与伤害。
    */
-  async function resolveAOE(game, user, targets, need, reason, wxCtx, realCard) {
+  /** ★ 多牌素材（【奇策】）造成伤害时：全部实体牌传进 opts.cards（【奸雄】全部获得） */
+  function dmgCardOpts(realCard, realCards) {
+    const o = { card: realCard || null };
+    if (Array.isArray(realCards) && realCards.length) o.cards = realCards.slice();
+    return o;
+  }
+
+  async function resolveAOE(game, user, targets, need, reason, wxCtx, realCard, realCards) {
     const needName = SGS.Cards.nameOf(need);
     try {
     for (const t of targets) {
@@ -342,7 +349,7 @@
         const src = (user && !user.dead) ? user : null;
         if (!src) log('（发起者已阵亡，本次伤害无来源）', 'sys');
         // ★ 造成伤害的牌 = 这张群体锦囊的实体牌（【奸雄】）
-        await game.damage(t, src, 1, 'normal', { card: realCard || null });
+        await game.damage(t, src, 1, 'normal', dmgCardOpts(realCard, realCards));
         if (game.over) return;
       }
     }
@@ -391,7 +398,7 @@
    * 受到「另一方造成的」1 点伤害。打出的【杀】只进弃牌堆，不计出杀次数、
    * 不消耗【酒】加成（那是「使用」而非「打出」）。
    */
-  async function resolveDuel(game, user, target, wxCtx, realCard) {
+  async function resolveDuel(game, user, target, wxCtx, realCard, realCards) {
     if (game.isEffectNegated(wxCtx, target)) return;
     // ★ 阵亡角色不再结算：任一方已阵亡，【决斗】不成立
     //   （【和衷】第二轮 / 目标上一轮被打死的防御）
@@ -459,7 +466,7 @@
           ? ' 无法再打出足够的【杀】（需要 ' + need + ' 张），受到 '
           : ' 无法再打出【杀】，受到 ') + other.name + ' 造成的 ' + amount + ' 点伤害。', 'warn');
         if (halted(game)) return;
-        await game.damage(cur, other, amount, 'normal', { card: realCard || null });
+        await game.damage(cur, other, amount, 'normal', dmgCardOpts(realCard, realCards));
         return;
       }
       const tmp = cur; cur = other; other = tmp;
@@ -500,7 +507,7 @@
    * ★ 弃置的牌明确写「手牌」，因此只从 user.hand 里选（不含装备区）；
    *   「牌」与「手牌」的区分由 SGS.Zones.conversionCards() 统一约定。
    */
-  async function resolveHuogong(game, user, target, card, wxCtx, realCard) {
+  async function resolveHuogong(game, user, target, card, wxCtx, realCard, realCards) {
     if (halted(game)) return;
     if (game.isEffectNegated(wxCtx, target)) return;
     // ★ 阵亡角色不再结算（【和衷】第二轮目标已死）
@@ -599,7 +606,8 @@
     game.ui.render(game);
     await SGS.sleep(200);
     // ★【火攻】造成的伤害固定走 06 号作用音效（不按 1 点火焰伤害走 05）
-    await game.damage(target, user, 1, 'fire', { sound: 'huogong', card: realCard || card });
+    await game.damage(target, user, 1, 'fire', { sound: 'huogong', card: realCard || card,
+      cards: (Array.isArray(realCards) && realCards.length) ? realCards.slice() : undefined });
   }
 
   /** 通知角色「这张【出其不意】有没有造成伤害」（【破竹】未造成伤害则本回合失效） */
@@ -1219,21 +1227,21 @@
         } else if (card.type === 'wanjian') {
           // ★ 从使用者下家起逆时针
           await resolveAOE(game, user,
-            orderAoeTargets(game, user, chosen, false), 'shan', '万箭齐发', ctx, real);
+            orderAoeTargets(game, user, chosen, false), 'shan', '万箭齐发', ctx, real, realCards);
 
         } else if (card.type === 'nanman') {
           await resolveAOE(game, user,
-            orderAoeTargets(game, user, chosen, false), 'sha', '南蛮入侵', ctx, real);
+            orderAoeTargets(game, user, chosen, false), 'sha', '南蛮入侵', ctx, real, realCards);
 
         } else if (card.type === 'taoyuan') {
           // ★ 从使用者本人起逆时针
           await resolveTaoyuan(game, orderAoeTargets(game, user, chosen, true), user, ctx);
 
         } else if (card.type === 'juedou') {
-          await resolveDuel(game, user, target, ctx, real);
+          await resolveDuel(game, user, target, ctx, real, realCards);
 
         } else if (card.type === 'huogong') {
-          await resolveHuogong(game, user, target, card, ctx, real);
+          await resolveHuogong(game, user, target, card, ctx, real, realCards);
 
         } else if (card.type === 'chubuyi') {
           await resolveChubuyi(game, user, target, card, ctx, real);

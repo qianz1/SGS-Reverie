@@ -53,8 +53,7 @@
   const Characters = SGS.Characters || (SGS.Characters = {});
 
   const SHAN = 'shan';
-  const DAMAGE_TRICKS = ['juedou', 'nanman', 'wanjian', 'huogong', 'chubuyi'];
-  /** 自己的锁定技（【蹈节】失去的对象） */
+  /** 自己的锁定技（【蹈节】失去的对象，按界面展示顺序） */
   const LOCK_SKILLS = ['点盏', '还阴', '蹈节'];
 
   /** —— 角色数据 —— */
@@ -292,125 +291,17 @@
 
   /* ── 蹈节 ─────────────────────────────────────────────────── */
 
-  /** 同族角色（char.clan 相同，**含自己**） */
-  function clanMates(game, player) {
-    const clan = player && player.char && player.char.clan;
-    if (!clan) return [player].filter(Boolean);
-    return (game.players || []).filter((p) => p && !p.isDead() &&
-      p.char && p.char.clan === clan);
+  /**
+   * 宗族技【蹈节】的通用流程统一在 js/clanskills/daojie.js（SGS.DaoJie）：
+   * 触发条件 / 失去体力或锁定技 / 同族目标选择 / 弃牌堆取回飞牌 / 日志文案
+   * 与荀攸及后续颍川荀氏角色完全一致；这里只声明本角色可失去的锁定技。
+   */
+  function canDaojie(player, card, info) {
+    return SGS.DaoJie.can(player, card, info);
   }
 
-  /** 从弃牌堆取回这张牌，交给目标 */
-  async function giveCardFromDiscard(game, card, target) {
-    const pile = game.deck.discardPile || [];
-    const i = pile.findIndex((c) => c && card && c.id === card.id);
-    if (i < 0) {
-      log('【蹈节】：【' + (card && card.name) + '】已不在弃牌堆，无法获得。', 'warn');
-      return false;
-    }
-    const real = pile.splice(i, 1)[0];
-    await game.presentCard(real, target, {
-      // ★ 牌从弃牌堆（展示区）飞向获得者；2v2 / 军争 下必须显式传 toPlayer，
-      //   否则 dest:'ai-hero' 会回退到写死的 #ai-area（屏幕最上方角色框）。
-      from: 'table',
-      dest: target.isHuman ? 'hand' : 'ai-hero',
-      toPlayer: target,
-      faceDown: !target.isHuman,
-      onArrive: () => { target.hand.push(real); }
-    });
-    if (typeof game.noteHandGained === 'function') game.noteHandGained(target);
-    log('【蹈节】：' + target.name + ' 获得【' + real.name + '】。', 'sys');
-    if (game.ui && typeof game.ui.render === 'function') game.ui.render(game);
-    return true;
-  }
-
-  /** 这一张牌是否满足【蹈节】的触发条件 */
-  function canDaojie(player, card, asType) {
-    if (!player || player.dead || !card) return false;
-    if (typeof player.hasSkill === 'function' && !player.hasSkill('蹈节')) return false;
-    if (player.daojieUsed) return false;           // 每回合（所有人的）首次
-    const type = asType || (card && card.type);
-    if (!type || !SGS.Cards.isTrick(type)) return false;
-    // ★ 延时锦囊「使用后」只是置入判定区，牌还在判定区（不在弃牌堆），
-    //   无法「获得此牌」；它的效果在判定阶段结算，不属于本技能的时机。
-    if (SGS.Cards.isDelayed(type)) return false;
-    if (DAMAGE_TRICKS.indexOf(type) >= 0) return false;
-    return true;
-  }
-
-  async function daojie(game, player, card, asType) {
-    if (!canDaojie(player, card, asType)) return;
-    player.daojieUsed = true;
-
-    // ① 失去 1 点体力 或 一个锁定技（永久）
-    const locks = LOCK_SKILLS.filter((n) =>
-      typeof player.hasSkill === 'function' && player.hasSkill(n));
-    const choices = [
-      { label: '失去 1 点体力', value: 'hp' },
-      { label: '失去一个锁定技', value: 'skill', disabled: !locks.length }
-    ];
-    let pick = 'hp';
-    if (locks.length) {
-      if (SGS.isDecider(player)) {
-        pick = await game.askChoice(player, {
-          name: '蹈节',
-          desc: '【蹈节】：请选择一项（随后令一名同族角色获得【' + card.name + '】）。',
-          choices: choices
-        });
-      } else {
-        // AI：体力 > 1 时宁可失体力；否则优先失去【点盏】（保住还阴 / 蹈节）
-        pick = (player.hp > 1) ? 'hp'
-          : (locks.indexOf('点盏') >= 0 ? 'skill' : 'hp');
-      }
-    }
-    if (typeof game.announceSkill === 'function') game.announceSkill(player, '蹈节');
-
-    if (pick === 'skill') {
-      let which = null;
-      if (SGS.isDecider(player)) {
-        which = await game.askChoice(player, {
-          name: '蹈节',
-          desc: '【蹈节】：请选择要**永久**失去的锁定技。',
-          choices: locks.map((n) => ({ label: '失去【' + n + '】', value: n }))
-        });
-      } else {
-        which = locks.indexOf('点盏') >= 0 ? '点盏' : locks[0];
-      }
-      if (!which || !player.loseSkill(which)) which = null;
-      if (which) {
-        log('【蹈节】：' + player.name + ' 永久失去锁定技【' + which + '】。', 'sys');
-        if (game.ui && typeof game.ui.refreshActions === 'function') {
-          game.ui.refreshActions();
-        }
-      } else {
-        // 选不出来（异常 / 全部已失去）→ 退回失去体力，保证技能结算完整
-        await game.loseHp(player, 1, { reason: '蹈节' });
-      }
-    } else {
-      await game.loseHp(player, 1, { reason: '蹈节' });
-    }
-    if (player.dead || game.over) return;
-
-    // ② 令一名同族角色获得此牌（含自己；没有其他同族时就给自己）
-    //   ★ 即使当前只有自己一个同族，也**照常进行目标选择**（用户口径）：
-    //     这是一次明确的「令一名角色获得」的指定，不自动跳过。
-    let mates = clanMates(game, player);
-    if (!mates.length) mates = [player];
-    let target = mates[0];
-    if (SGS.isDecider(player)) {
-      const probe = { name: '蹈节', type: 'skill', id: SGS.uid('daojie') };
-      target = await game.selectTarget(player, probe, mates, {
-        hint: '【蹈节】：请选择一名同族角色获得【' + card.name + '】。'
-      }) || mates[0];
-    } else {
-      target = mates.find((p) => p === player) || mates[0];
-    }
-    if (!target || target.dead) return;
-    await giveCardFromDiscard(game, card, target);
-    // ★ 军争线索池 · 技能（正面）：蹈节令同族角色获得此牌 = 对目标有利
-    if (typeof game.noteIdentityTell === 'function') {
-      game.noteIdentityTell(player, target, 'help', 1);
-    }
+  async function daojie(game, player, card, info) {
+    return await SGS.DaoJie.run(game, player, card, info, { locks: LOCK_SKILLS });
   }
 
   /* ── 「使用牌后」：点盏 / 蹈节 ───────────────────────────── */
@@ -424,7 +315,7 @@
     if (!player || player.dead || !game || game.over) return;
     const names = [];
     if (canDianzhan(player, info)) names.push('点盏');
-    if (canDaojie(player, card, info && info.asType)) names.push('蹈节');
+    if (canDaojie(player, card, info)) names.push('蹈节');
     if (!names.length) return;
     let order = names;
     if (names.length > 1 && SGS.isDecider(player)) {
@@ -438,8 +329,8 @@
     for (const name of order) {
       if (name === '点盏' && canDianzhan(player, info)) {
         await dianzhan(game, player, card, info);
-      } else if (name === '蹈节' && canDaojie(player, card, info && info.asType)) {
-        await daojie(game, player, card, info && info.asType);
+      } else if (name === '蹈节' && canDaojie(player, card, info)) {
+        await daojie(game, player, card, info);
       }
       if (!player || player.dead || game.over) return;
     }
@@ -499,7 +390,7 @@
      *   （ui.isSkillLost 会问这个钩子；不再以灰色占位出现）。
      */
     lost(player, name) {
-      return !!(player && (player.lostSkills || []).indexOf(name) >= 0);
+      return SGS.DaoJie.isLost(player, name);
     }
   };
 

@@ -78,8 +78,8 @@
     return { kind: 'limbo' };
   }
 
-  /** 获得造成伤害的牌（从弃牌堆 / 处理区）→ 进曹操手牌 */
-  async function obtainDamageCard(game, player, card) {
+  /** 判定并取走一张造成伤害的牌（不播动画）：弃牌堆移除 / 处理区直接拿；不可得返回 false */
+  function claimDamageCard(game, player, card) {
     if (!card || card.virtual || card._jianxiongTaken) return false;
     const loc = locateCard(game, card);
     if (loc.kind === 'taken') return false;
@@ -88,6 +88,11 @@
     }
     // 处理区（loc.kind === 'limbo'）：直接取走（典型：【闪电】命中时仍在处理中）
     card._jianxiongTaken = true;
+    return true;
+  }
+
+  /** 单张获得造成伤害的牌：从展示区明牌飞入 → 进曹操手牌 */
+  async function presentDamageCard(game, player, card) {
     await game.presentCard(card, player, {
       dest: player.isHuman ? 'hand' : 'ai-hero',
       toPlayer: player,
@@ -99,6 +104,12 @@
         if (game.ui && typeof game.ui.render === 'function') game.ui.render(game);
       }
     });
+  }
+
+  /** 获得造成伤害的牌（单张走原路径；多张在 onDamaged 内走与摸牌相同的一次性动画） */
+  async function obtainDamageCard(game, player, card) {
+    if (!claimDamageCard(game, player, card)) return false;
+    await presentDamageCard(game, player, card);
     if (typeof game.noteHandGained === 'function') game.noteHandGained(player);
     return true;
   }
@@ -185,13 +196,31 @@
       log(player.name + ' 发动【奸雄】，摸一张牌' +
         (hasCard ? '，并获得造成此伤害的牌' + names : '') + '。', 'sys');
       await game.drawCards(player, 1);
+      // ★ 多张（丈八蛇矛 / 龙魂 / 奇策）：一次性判定取走，并走与摸牌相同的一次性
+      //   动画（一起插入手牌 / 牌背叠放飞入），不再一张张串行飞牌。
+      const results = [];
+      const got = [];
       for (const card of cards) {
         if (game.over || player.dead) break;
-        const got = await obtainDamageCard(game, player, card);
-        if (got) {
-          log(player.name + ' 获得造成伤害的牌【' + (card.name || '?') + '】。', 'sys');
+        const ok = claimDamageCard(game, player, card);
+        results.push({ card, ok });
+        if (ok) got.push(card);
+      }
+      if (got.length > 1 && typeof game.gainCardsToHand === 'function') {
+        await game.gainCardsToHand(player, got);
+        if (typeof game.noteHandGained === 'function') game.noteHandGained(player);
+      } else {
+        for (const card of got) {
+          if (game.over || player.dead) break;
+          await presentDamageCard(game, player, card);
+          if (typeof game.noteHandGained === 'function') game.noteHandGained(player);
+        }
+      }
+      for (const r of results) {
+        if (r.ok) {
+          log(player.name + ' 获得造成伤害的牌【' + (r.card.name || '?') + '】。', 'sys');
         } else {
-          log('【奸雄】：造成伤害的牌【' + (card.name || '?') +
+          log('【奸雄】：造成伤害的牌【' + (r.card.name || '?') +
             '】已不在可获得的位置。', 'warn');
         }
       }

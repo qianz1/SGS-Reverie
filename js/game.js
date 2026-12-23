@@ -1231,6 +1231,35 @@
     }
 
     /**
+     * ★ 一次性把已确定的牌收入手牌（【奸雄】/【蹈节】从弃牌堆 / 处理区取回多张）：
+     *   与摸牌共用同一套「一次性动画」—— 真人走 flipInsertIntoHand（多张一起插入、
+     *   逐张错峰飞入），AI 走 animateDrawToAI（牌背叠放一起飞向角色框）；
+     *   无动画能力的界面（自测假界面）直接入队。
+     *   调用方负责先把这些牌从原区域（弃牌堆 / 处理区）移除并打防重标记。
+     */
+    async gainCardsToHand(p, cards) {
+      if (this.aborted) return [];
+      cards = (cards || []).filter((c, i, arr) => c && !c.virtual &&
+        arr.findIndex((x) => x && String(x.id) === String(c.id)) === i);
+      if (!cards.length) return [];
+      let handled = false;
+      if (this.ui && typeof this.ui.animateDraw === 'function') {
+        try {
+          // 真人：内部已 push + render 返回 true；AI：播完动画返回 false → 下面入队
+          handled = await this.ui.animateDraw(cards, p, this);
+        } catch (e) { handled = false; }
+      }
+      if (!handled) {
+        if (!Array.isArray(p.hand)) p.hand = [];
+        cards.forEach((c) => {
+          if (!p.hand.some((h) => h && String(h.id) === String(c.id))) p.hand.push(c);
+        });
+        if (this.ui && typeof this.ui.render === 'function') this.ui.render(this);
+      }
+      return cards;
+    }
+
+    /**
      * ★ 记录「出牌阶段使用了一张牌」。所有使用入口（杀 / 桃 / 酒 / 装备 /
      *   锦囊 / 技能转化）最终都回调这里，因此渐营的「与上一张同花色或点数」
      *   与藏拙的「本回合是否用过锦囊」都只有一处判定。
