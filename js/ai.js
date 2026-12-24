@@ -1264,24 +1264,40 @@
      * 「本轮不使用」只给玩家侧作为省时按钮，AI 不做整体放弃。
      */
     askWuXie(player, opts) {
+      const g = this.game;
+      // ★【闪电】是一张「害处记在判定区主人身上」的延时锦囊：它会沿座次
+      //   一路传递，原使用者（card.delayedSource）早已不是关键，只看
+      //   「现在闪电在谁的判定区（opts.target）」属于敌方还是我方。
+      //   所以不套用下面「不对自己使用的牌无懈」「队友出的牌算配合」两条
+      //   豁免（自己先前放出的闪电转一圈回到自己头上时照样要无懈）。
+      const effType = (opts && opts.card)
+        ? ((SGS.Cards && typeof SGS.Cards.effType === 'function')
+            ? SGS.Cards.effType(opts.card) : opts.card.type)
+        : '';
+      const isLightning = effType === 'shandian' ||
+        !!(opts && opts.cardName === '闪电');
       // 不对自己使用的锦囊 / 自己刚打出的无懈使用无懈，避免白白送牌
-      if (opts && opts.source === player) return null;
+      if (!isLightning && opts && opts.source === player) return null;
       // ★ 2v2：只做「保护队友」或「破坏敌人收益」的无懈，不做反效果操作。
       //   期望状态（negated）：
       //     · 队友 / 自己 → 有害锦囊要被抵消，有益锦囊不要被抵消；
       //     · 敌人        → 有害锦囊放行，有益锦囊要抵消。
       //   当前状态已经等于期望时就不出无懈（包括「反无懈」的来回链）。
-      const g = this.game;
+      //   ★【闪电】对判定区主人是 3 点雷电伤害（负面）：
+      //     我方判定区 → 抵消保队友；敌方判定区 → 放行（不替敌人挡雷）。
       if (g && g.teamMode && opts && opts.card) {
-        const harmful = this.harmfulTrick(opts.card, opts.cardName);
+        const harmful = isLightning ||
+          this.harmfulTrick(opts.card, opts.cardName);
         const target = opts.target || opts.user;
         const mine = target ? this.isTeammate(player, target) : false;
         // ★ 锦囊是队友打出的、且正在生效中：即使指向我方，也当配合处理，
         //   不去抵消（【铁索连环】连自己人再传导伤害是常见配合）。
         //   注意只在 negated=false 时跳过 —— 队友的牌被敌人无懈时，
         //   仍然要按下面的逻辑出手把它救回来。
-        if (!opts.negated && opts.user && opts.user !== player &&
-            this.isTeammate(player, opts.user)) {
+        //   ★【闪电】不看原使用者（判定区主人可能只是「接手」了队友早先
+        //     放出的闪电），由 target 的阵营决定。
+        if (!isLightning && !opts.negated && opts.user &&
+            opts.user !== player && this.isTeammate(player, opts.user)) {
           return null;
         }
         const wantNegated = mine ? harmful : !harmful;
