@@ -167,6 +167,14 @@
      * ★结束阶段（【闭月】）：Game.phaseEnd() 里 await 调用，可以挂载摸牌等
      * 需要动画的流程；此时展示区尚未清空、回合尚未交给下家。
      */
+    /**
+     * ★「弃牌阶段结束时」（【神周瑜·琴音】）：本阶段实际弃置的手牌数
+     *   记在 player.discardPhaseHandCount（Game.phaseDiscard 维护并清零）。
+     *   仅在本阶段有弃牌时调用，结算完再进入结束阶段。
+     */
+    async onDiscardPhaseEnd(player, game) {
+      return undefined;
+    },
     onEnd(game, player) {
       return undefined;
     },

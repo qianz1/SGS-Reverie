@@ -280,6 +280,16 @@
       out.receiverSeat = seatOf(a[1]);
       return out;
     }
+    // ★【破军】移出游戏：原主是提供者（本人可看正面，其余人看牌背）
+    if (name === 'exileCards') {
+      out.providerSeat = seatOf(a[1]);
+      return out;
+    }
+    // ★【破军】回合结束归还：只有获得者（原主）能看正面
+    if (name === 'returnExiledCards') {
+      out.receiverSeat = seatOf(a[1]);
+      return out;
+    }
     if (name !== 'flyCard' && name !== 'flyCards') return out;
     const opts = (a[2] && typeof a[2] === 'object' && !Array.isArray(a[2])) ? a[2] : {};
     const dest = opts.dest || 'showcase';
@@ -489,6 +499,9 @@
       equips: equipData(p),
       delayed: (p.delayed || []).map(plainCard),
       handCount: (p.hand || []).length,
+      // ★【破军】移出游戏的牌数（角色框右下角「破军x」徽标；公开信息）
+      exileCount: (game._removedCards || []).filter((r) =>
+        r && r.card && r.owner === p).length,
       // ★ 对手手牌只给「真实 id + 牌背」，牌面一律不下发。
       //   为什么仍要真 id：顺手牵羊 / 过河拆桥选的是目标牌区里的一张牌，
       //   回传的 id 必须能在权威端还原成同一张真牌；而客机拿到 id 也
@@ -508,6 +521,22 @@
           turn: game.ui.wuguSession.turn || null
         }
       : null;
+    // ★【破军】移出游戏的牌（按视角裁剪）：只有原主（目标本人）拿得到真实
+    //   牌面；其他座位只下发牌背占位（仍带原 id 与 ownerSeat 供徽标 / 面板计数）。
+    const removed = (game._removedCards || []).map((rec) => {
+      if (!rec || !rec.card) return null;
+      const ownerSeat = rec.owner && rec.owner.seat != null ? rec.owner.seat : null;
+      const holderSeat = rec.holder && rec.holder.seat != null ? rec.holder.seat : null;
+      const mineCard = ownerSeat != null &&
+        String(ownerSeat) === String(viewerSeat);
+      return {
+        ownerSeat: ownerSeat,
+        holderSeat: holderSeat,
+        zone: rec.zone || '',
+        zoneKey: rec.zoneKey || '',
+        card: mineCard ? plainCard(rec.card) : P.backCard(rec.card)
+      };
+    }).filter(Boolean);
     return {
       v: P.VERSION,
       t: 'snap',
@@ -527,6 +556,7 @@
         label: game.identityWinner.label || ''
       } : null,
       wugu: wugu,
+      removed: removed,
       vsAI: false,
       extra: extra || null
     };
@@ -649,6 +679,17 @@
     });
 
     viewGame.players = list;
+    // ★【破军】客机视图的移出牌（主机已按视角裁剪牌面）；角色引用映射到视图玩家
+    viewGame._removedCards = (snap.removed || []).map((r) => {
+      if (!r || !r.card) return null;
+      const owner = list.find((x) => String(x.seat) === String(r.ownerSeat)) || null;
+      const holder = list.find((x) => String(x.seat) === String(r.holderSeat)) || null;
+      return {
+        owner: owner, holder: holder,
+        zone: r.zone || '', zoneKey: r.zoneKey || '',
+        card: Object.assign({}, r.card)
+      };
+    }).filter(Boolean);
     viewGame.teamMode = !!snap.teamMode;
     viewGame.ddzMode = !!snap.ddz;
     viewGame.identityMode = !!snap.identityMode;
@@ -688,6 +729,7 @@
     g.players = []; g.human = null; g.aiPlayer = null;
     g.deck = { remaining: 0, discardPile: [], cards: [] };
     g.showcase = [];
+    g._removedCards = [];
     g.phase = null; g.round = 1; g.current = 0; g.over = false;
     g.ui = ui;
     g.viewerSeat = 0;

@@ -158,6 +158,8 @@
     //   正在生效·生效与否 —— 不广播的话客机只有牌、没有状态。
     'markJudgeOverride', 'markTrickStatus',
     'clearTableCard', 'flyCard', 'flyCards', 'animateDraw',
+    // ★【破军】移出游戏 / 回合结束归还的过渡动画（两端同步播放）
+    'exileCards', 'returnExiledCards',
     'showTargetLine', 'showTargetLines', 'showHitFX', 'showHealFX', 'shakeHero',
     // ★ 即将被结算锦囊效果的角色红框（与询问无懈同时机；当前回合角色端上排除）
     'paintSettleTarget',
@@ -180,7 +182,10 @@
     return function (name, args) {
       const safe = args.slice();
       // animateDraw 的第 3 个参数是 Game，其余表现事件的第 3 个是 opts
-      const opts = (name !== 'animateDraw' && safe[2] &&
+      let opts;
+      if (name === 'exileCards') opts = safe[3] || {};
+      else if (name === 'returnExiledCards') opts = safe[4] || {};
+      else opts = (name !== 'animateDraw' && safe[2] &&
         typeof safe[2] === 'object' && !Array.isArray(safe[2])) ? safe[2] : {};
       const game = session.game;
       const seats = P.fxFaceSeats(name, safe, {
@@ -188,15 +193,19 @@
         remoteSeats: session.recipientSeats()
       });
       const toHand = name === 'animateDraw' ||
+        name === 'returnExiledCards' ||
         opts.dest === 'hand' || opts.dest === 'ai-hero';
       const tx = ++session._tx;
       session.pushSnapshot(true);
       session.recipientSeats().forEach((seat) => {
         const seeFace = P.canSeeFxFace(seat, seats.providerSeat,
           seats.receiverSeat, seats.publicFace);
-        const hide = toHand ? !seeFace
-          : (!!opts.faceDown && !(seats.providerSeat != null &&
-              String(seats.providerSeat) === String(seat)));
+        // ★【破军】移出游戏：只有目标本人（提供者）收到牌面；其他座位一律
+        //   隐藏牌面（背面朝上），无论移出的是手牌还是装备区牌。
+        const hide = name === 'exileCards' ? !seeFace
+          : toHand ? !seeFace
+            : (!!opts.faceDown && !(seats.providerSeat != null &&
+                String(seats.providerSeat) === String(seat)));
         const out = safe.slice();
         if (hide && out[0]) out[0] = P.hideCardFaces(out[0]);
         session.send({ t: 'fx', tx: tx, m: name, hide: !!hide,

@@ -12,7 +12,14 @@
  *       直到本回合结束（可不选满 / 不选）。
  *       - 手牌按牌背暗选、装备区明牌（复用目标牌区面板，`atMost` 模式）；
  *       - 移出装备区的牌按「失去装备」结算（【白银狮子】回血 / 【枭姬】等）；
- *       - 移出的牌不属于任何区域也不进牌堆，暂存 game._removedCards；
+ *       - 移出的牌不属于任何区域也不进牌堆，暂存 game._removedCards（记 holder=徐盛）；
+ *       - 过渡动画：移出时牌从目标手牌/装备区飞向**目标自己的角色框**
+ *         （目标本人视角即右下角角色框，可见牌面；其他角色视角落点相同
+ *         但一律背面朝上），缩小淡出（UI.exileCards）；此后破军牌背面朝上
+ *         扣置在目标角色框上，右下角显示「破军x」徽标（点击查看破军牌面板，
+ *         仅原主可见牌面）；回合结束归还时从**目标自己的角色框**起飞
+ *         （真人 flipInsertIntoHand 插入手牌动画 / AI 牌背叠放飞回其角色框，
+ *         UI.returnExiledCards）；
  *       - 回合结束（Game.runTurn 收尾 returnRemovedCards）：目标仍存活则重新
  *         获得这些牌（进入其手牌）；目标已阵亡则置入弃牌堆。
  *     · 伤害 +1（锁定）：徐盛使用的【杀】造成伤害时，若受伤角色的
@@ -112,7 +119,8 @@
       taken.push(got);
       if (!Array.isArray(game._removedCards)) game._removedCards = [];
       game._removedCards.push({
-        owner: target, card: got.card, zone: got.zone, zoneKey: got.zoneKey
+        owner: target, card: got.card, zone: got.zone, zoneKey: got.zoneKey,
+        holder: player          // ★ 移出期间由徐盛保管（回合结束从他角色框归还）
       });
       // ★ 移出装备区的牌按「失去装备」结算（白银狮子回血 / 枭姬等）
       if (got.zone === 'equip' && typeof game.onEquipmentLost === 'function') {
@@ -120,11 +128,36 @@
       }
     }
     if (!taken.length) return;
+    // ★ 过渡动画：被移出的牌从目标手牌 / 装备区飞向**目标自己的角色框**
+    //   （目标本人视角即右下角；其他角色视角落点相同但背面朝上）并缩小
+    //   淡出「扣置在角色框上」（右下角「破军x」徽标由 UI.renderSide 绘制，
+    //   点击查看破军牌面板）；状态此时已从原区域移除，但尚未 render，仍能
+    //   按 id 找到旧 DOM 作为起飞点。holder（徐盛）仅登记保管者，
+    //   回合结束归还动画同样从目标自己的角色框起飞。
+    const removedCards = taken.map((x) => x.card);
+    const entries = taken.map((x) => ({
+      zone: x.zone, zoneKey: x.zoneKey, faceUp: !!x.faceUp,
+      faceDown: x.zone === 'hand' && !(target && target.isHuman)
+    }));
+    let anim = null;
+    if (game.ui && typeof game.ui.exileCards === 'function') {
+      try {
+        anim = game.ui.exileCards(removedCards, target, player, {
+          entries,
+          // 含暗手牌时广播帧隐藏牌面（只有提供者即原主能看到正面）
+          faceDown: taken.some((x) => x.zone === 'hand')
+        });
+      } catch (e) { anim = null; }
+    }
     if (typeof game.announceSkill === 'function') game.announceSkill(player, '破军');
     log('【破军】：' + player.name + ' 将 ' + target.name + ' 的 ' +
       taken.length + ' 张牌移出游戏，直到回合结束。', 'sys');
     if (game.ui && typeof game.ui.render === 'function') game.ui.render(game);
-    await SGS.sleep(220);
+    if (anim && typeof anim.then === 'function') {
+      try { await anim; } catch (e) { /* 动画失败不影响结算 */ }
+    } else {
+      await SGS.sleep(220);
+    }
   }
 
   const data = {

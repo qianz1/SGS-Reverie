@@ -157,6 +157,8 @@
     <div class="hero-name" id="ai-name"></div>
     <div class="hero-hp" id="ai-hp"></div>
     <div class="hero-hand-count" id="ai-count"></div>
+    <!-- ★【破军】：被移出游戏的牌背面扣置在角色框上 → 右下角「破军x」标记，点击查看 -->
+    <div class="hero-exile-badge hidden" id="ai-exile"></div>
     <!-- 铁索连环：处于连环状态时显示的横向锁链 -->
     <div class="chain-mark hidden" id="ai-chain"></div>
     <!-- 其他角色的判定区：延时锦囊图标贴在角色框下侧边框上，由 ui.js 渲染 -->
@@ -209,6 +211,8 @@
     <div class="chain-mark hidden" id="me-chain"></div>
     <!-- 自己的行动顺序序号：多人局显示在框内下方；当前 1v1 不显示 -->
     <div class="hero-seat-in" id="me-seat"></div>
+    <!-- ★【破军】：被移出游戏的牌背面扣置在角色框上 → 右下角「破军x」标记，点击查看 -->
+    <div class="hero-exile-badge hidden" id="me-exile"></div>
     <!-- 角色信息：鼠标悬停或点击角色框时显示（技能逐条换行） -->
     <div class="hero-info" id="me-info"></div>
     <!-- 技能发动大字：由 ui.js 动态插入，平滑浮出后自动移除 -->
@@ -234,6 +238,9 @@
 
   <!-- 队友手牌面板：点击队友角色框左下角的手牌数弹出（只读，2v2 同阵营互看） -->
   <div id="team-hand-panel" class="peek-panel team-hand-panel hidden"></div>
+
+  <!-- ★【破军】破军牌面板：点击角色框右下角「破军x」弹出（只读，扣置的牌） -->
+  <div id="exile-panel" class="peek-panel team-hand-panel exile-panel hidden"></div>
 
   <!-- 操作按钮区：手牌上方横排（由 ui.js 动态生成） -->
   <div id="actions" class="actions"></div>
@@ -581,6 +588,8 @@
 <script src="js/characters/xunyou-zu.js"></script>
 <!-- ★ 誓卫吴疆·徐盛（吴 4 男：破军） -->
 <script src="js/characters/xusheng.js"></script>
+<!-- ★ 赤壁的火神·神周瑜（神 3 男：琴音 / 业炎） -->
+<script src="js/characters/shenzhouyu.js"></script>
 <script src="js/player.js"></script>
 <!-- ★ 斗地主模式技能（飞扬 / 跋扈 / 共苦）：不属于任何武将，跟身份绑定。 -->
 <script src="js/ddz.js"></script>

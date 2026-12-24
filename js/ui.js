@@ -533,6 +533,27 @@
         });
       }
 
+      // ★【破军】角色框右下角「破军x」：点击开 / 关破军牌面板（只读）
+      this.seatFrameIds().forEach((id) => {
+        const badge = $(id.replace('-area', '-exile'));
+        if (!badge || !badge.addEventListener) return;
+        badge.addEventListener('click', (e) => {
+          const mode = this.pending && this.pending.mode;
+          if (mode === 'target' || mode === 'chainTargets') return;
+          if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
+          this.onExileBadgeClick(id.replace('-area', ''));
+        });
+      });
+      const exilePanel = $('exile-panel');
+      if (exilePanel && exilePanel.addEventListener) {
+        exilePanel.addEventListener('click', (e) => {
+          const t = e.target;
+          if (t === exilePanel || (t && t.id === 'exile-close')) {
+            this.hideExilePanel();
+          }
+        });
+      }
+
       // 装备区：点玩家自己的「武器」栏发动【丈八蛇矛】主动转化
       const eqBox = $('me-equip-area');
       if (eqBox && eqBox.addEventListener) {
@@ -944,6 +965,14 @@
       this._jzMarks = {};
       this._jzLogOpen = false;
       this.closeJzMarkMenu();
+      // ★【破军】关掉破军牌面板并清掉角色框上的「破军x」徽标
+      this.hideExilePanel();
+      this.seatFrameIds().forEach((id) => {
+        const ex = $(id.replace('-area', '-exile'));
+        if (!ex) return;
+        ex.textContent = '';
+        if (ex.classList) ex.classList.add('hidden');
+      });
       this.syncJzLogUI();
       // ★ 每局回到默认值：AI 托管关闭、【伤逝/渐营】自动摸牌勾选。
       //   放在 bindGame（新开一局的唯一入口）里重置，避免上一局的勾选残留。
@@ -3407,6 +3436,80 @@
       if (panel.classList) panel.classList.remove('hidden');
     }
 
+    /* ---------------- 【破军】：扣置在目标角色框上的破军牌 ---------------- */
+
+    /** 该角色当前被移出游戏（破军）的牌（数据源：game._removedCards） */
+    exileCardsOf(p) {
+      const g = this.game || (this.pending && this.pending.game);
+      if (!g || !p || !Array.isArray(g._removedCards)) return [];
+      return g._removedCards.filter((r) => r && r.card && r.owner === p);
+    }
+
+    /** 点击角色框右下角「破军x」：开 / 关破军牌面板 */
+    onExileBadgeClick(key) {
+      const g = this.game || (this.pending && this.pending.game);
+      if (!g) return;
+      const p = this.playerByUiKey(key, g);
+      if (!p) return;
+      const recs = this.exileCardsOf(p);
+      if (!recs.length) return;
+      if (this._exileOpen === p) { this.hideExilePanel(); return; }
+      this._exileOpen = p;
+      this.renderExilePanel();
+    }
+
+    hideExilePanel() {
+      this._exileOpen = null;
+      this._exileSig = null;
+      const panel = $('exile-panel');
+      if (panel) {
+        panel.innerHTML = '';
+        if (panel.classList) panel.classList.add('hidden');
+      }
+    }
+
+    /**
+     * 重绘破军牌面板（类似 2v2 查看队友手牌面板）。
+     * ★ 牌面可见性与规则一致：只有牌的原主（目标本人）能看到正面；
+     *   其他角色看到背面朝上的一摞牌（联机快照已按视角把非原主裁成牌背，
+     *   这里再兜一层，主机单机 / 联机两端口径一致）。
+     */
+    renderExilePanel() {
+      const panel = $('exile-panel');
+      if (!panel) return;
+      const p = this._exileOpen;
+      const g = this.game || (this.pending && this.pending.game);
+      const recs = p ? this.exileCardsOf(p) : [];
+      if (!p || !recs.length) {
+        if (p) this.hideExilePanel();
+        return;
+      }
+      const isOwnerViewer = !!(g && g.human && g.human === p);
+      const sig = recs.map((r) => String(r.card && r.card.id) + ':' +
+        String(r.zone || '')).join(',') + '|' + (isOwnerViewer ? '1' : '0');
+      if (this._exileSig === sig && this._exileOpen === p &&
+          panel.classList && !panel.classList.contains('hidden')) return;
+      this._exileSig = sig;
+      const rows = recs.map((r) => {
+        const card = r.card || {};
+        const hidden = !isOwnerViewer &&
+          !(card.type === 'back' || card.category === 'hidden');
+        return '<div class="peek-card">' +
+          (hidden ? this.cardBackHTML() : this.cardHTML(card)) + '</div>';
+      }).join('');
+      panel.innerHTML =
+        '<div class="peek-title">' + escText(p.name) + ' 的破军牌（' +
+          recs.length + ' 张）</div>' +
+        '<div class="peek-sub">' + (isOwnerViewer
+          ? '移出游戏直到回合结束 · 回合结束时返还手牌'
+          : '背面朝上扣置于角色框 · 仅牌的原主人可查看牌面') + '</div>' +
+        '<div class="peek-cards">' + rows + '</div>' +
+        '<div class="peek-actions">' +
+          '<button class="btn tiny" id="exile-close" type="button">关闭</button>' +
+        '</div>';
+      if (panel.classList) panel.classList.remove('hidden');
+    }
+
     renderSide(p, prefix) {
       if (!p || !p.char) return;      // 自测假界面偶尔有空洞角色，跳过
       const faction = p.char.faction || '群';
@@ -3426,6 +3529,20 @@
         cnt.classList.toggle('clickable', this.canPeekTeamHand(p));
         if (cnt.title !== undefined) {
           cnt.title = this.canPeekTeamHand(p) ? '点击查看队友手牌' : '';
+        }
+      }
+      // ★【破军】移出游戏的牌背面扣置在目标角色框上 → 右下角「破军x」
+      const exEl = $(prefix + '-exile');
+      if (exEl) {
+        const gEx = this.game || (this.pending && this.pending.game);
+        const exCount = (gEx && Array.isArray(gEx._removedCards))
+          ? gEx._removedCards.filter((r) => r && r.card && r.owner === p).length
+          : 0;
+        const exLabel = '破军' + exCount;
+        if (exEl.textContent !== exLabel) exEl.textContent = exLabel;
+        if (exEl.classList) exEl.classList.toggle('hidden', exCount <= 0);
+        if (exEl.title !== undefined) {
+          exEl.title = exCount > 0 ? '点击查看破军牌' : '';
         }
       }
       const f = $(prefix + '-faction');
@@ -3674,6 +3791,7 @@
         handCount: d.handCount, handIds: d.handIds,
         hand: (d.hand || []).map((c) => c.id),
         delayed: (d.delayed || []).map((c) => c.id),
+        exileCount: d.exileCount || 0,
         equips: d.equips
       });
       const cur = {};
@@ -3695,6 +3813,7 @@
 
       if (meChanged) this.renderSide(me, 'me');
       if (aiChanged) this.renderSide(ai, 'ai');
+      if (this._exileOpen) this.renderExilePanel();
       // 翻面遮罩随增量渲染同步（回合跳过时只走 renderPatch 的路径）
       if (meChanged) {
         const mf = $('me-flip');
@@ -3978,6 +4097,8 @@
       this.syncAskOwnerClass();
       // ★ 队友手牌面板：开着的时候跟着手牌变化刷新（手牌没变就不重绘 DOM）
       if (this._teamHandOpen) this.renderTeamHandPanel();
+      // ★【破军】破军牌面板：开着的时候跟着移除 / 归还刷新
+      if (this._exileOpen) this.renderExilePanel();
 
       // 顶栏开关显隐（角色确定 / 联机视角变化后才会真正改 DOM）
       this.syncOptions(game);
@@ -4912,6 +5033,238 @@
         el.classList.remove('flip-move');
       });
       return true;
+    }
+
+    /**
+     * ★【破军】移出游戏过渡动画：牌从目标自己的手牌 / 装备区飞向**目标自己的
+     *   角色框**（目标本人视角即右下角角色框），一路缩小并淡出「被收走」。
+     *   · 目标本人视角（fromPlayer.isHuman）：正面朝上（自己的牌）；
+     *   · 其他角色视角（含联机里非目标座位）：落点仍是目标角色框（类似使用
+     *     装备的动画），但一律背面朝上，不展示被移出的牌面；
+     *   · holder（徐盛）仅用于回合结束归还的起点，不再决定落点 / 脉冲框；
+     *   · opts.entries 与 cards 一一对应（{ zone, zoneKey, faceUp, faceDown }）；
+     *   · 无 DOM 动画能力（自测假界面）时直接 resolve。
+     * 调用时机：已从原区域取走（状态已移除）但尚未 render，仍能按 id 找到
+     *   目标手牌 / 装备槽的旧 DOM 作为起点；找不到则退回目标角色框中央。
+     */
+    exileCards(cards, fromPlayer, holder, opts) {
+      opts = opts || {};
+      const list = (cards || []).filter(Boolean);
+      const app = $('app');
+      const canAnimate = app && typeof app.appendChild === 'function' &&
+        typeof app.getBoundingClientRect === 'function' &&
+        typeof document.createElement === 'function';
+      if (!canAnimate || !list.length) return Promise.resolve();
+      if (this.staleFx(fromPlayer) || (holder && this.staleFx(holder))) {
+        return Promise.resolve();
+      }
+      const R = (el) => el && typeof el.getBoundingClientRect === 'function'
+        ? el.getBoundingClientRect() : null;
+      const sample = (typeof this.measureHandCard === 'function')
+        ? this.measureHandCard() : null;
+      const w = (sample && sample.width > 10) ? sample.width : 60;
+      const h = (sample && sample.height > 10) ? sample.height : 84;
+      const entries = Array.isArray(opts.entries) ? opts.entries : [];
+      // ★ 目标视角 = 目标本人（本地真人）；只有本人能看到牌面
+      const faceVisible = !!(fromPlayer && fromPlayer.isHuman);
+      // ★ 落点：目标自己的角色框（不是获得者徐盛的角色框）
+      const destEl = this.heroEl(fromPlayer) ||
+        $(fromPlayer && fromPlayer.isHuman ? 'me-area' : 'ai-area') || app;
+      const dst = R(destEl) || R(app);
+      const n = list.length;
+      const dstW = Math.max(18, Math.round(w * 0.32));
+      const dstH = Math.max(24, Math.round(h * 0.32));
+      const baseLeft = dst.left + dst.width / 2 - dstW / 2;
+      const baseTop = dst.top + dst.height / 2 - dstH / 2;
+      const flies = [];
+      list.forEach((card, i) => {
+        const entry = entries[i] || {};
+        let raw = null;
+        let hideSource = null;
+        if (fromPlayer && fromPlayer.isHuman) {
+          if (entry.zone === 'equip' && entry.zoneKey) {
+            raw = R($('me-equip-' + entry.zoneKey)) || R($('me-equip-area'));
+          } else if (entry.zone !== 'equip') {
+            let elc = null;
+            try {
+              if (typeof document.querySelector === 'function') {
+                elc = document.querySelector('#me-hand .card[data-id="' + card.id + '"]');
+              }
+            } catch (e) { elc = null; }
+            if (elc && elc.style) hideSource = elc;
+            raw = R(elc) || R($('me-hand'));
+          }
+        } else if (entry.zone === 'equip' && entry.zoneKey) {
+          let mini = null;
+          try {
+            if (typeof document.querySelector === 'function') {
+              mini = document.querySelector(
+                '#ai-equips .eq-mini-row[data-slot="' + entry.zoneKey + '"]');
+            }
+          } catch (e) { mini = null; }
+          raw = R(mini);
+        }
+        let src;
+        if (raw && raw.width) {
+          src = { left: raw.left + raw.width / 2 - w / 2,
+            top: raw.top + raw.height / 2 - h / 2 };
+        } else {
+          const hr = R(this.heroEl(fromPlayer)) ||
+            $(fromPlayer && fromPlayer.isHuman ? 'me-area' : 'ai-area') || app;
+          const rr = R(hr) || R(app);
+          src = { left: rr.left + rr.width / 2 - w / 2,
+            top: rr.top + rr.height / 2 - h / 2 };
+        }
+        if (hideSource) {
+          try { hideSource.style.visibility = 'hidden'; } catch (e) { /* 忽略 */ }
+        }
+        const backCard = !card || card.type === 'back' || card.category === 'hidden';
+        // ★ 目标本人看正面；其他角色视角一律背面朝上（手牌、装备区牌都不例外）
+        const useBack = !faceVisible || backCard;
+        const fly = document.createElement('div');
+        fly.className = 'fly-card exiling';
+        fly.style.left = src.left + 'px';
+        fly.style.top = src.top + 'px';
+        fly.style.width = w + 'px';
+        fly.style.height = h + 'px';
+        fly.style.zIndex = String(30 + i);
+        fly.innerHTML = useBack ? this.cardBackHTML() : this.cardHTML(card);
+        app.appendChild(fly);
+        const fan = (i - (n - 1) / 2) * Math.max(6, w * 0.16);
+        flies.push({
+          fly,
+          left: baseLeft + fan,
+          top: baseTop + (i % 2 ? 2 : 0),
+          w: dstW, h: dstH, delay: i * 70
+        });
+      });
+      if (destEl && destEl.classList) destEl.classList.add('exile-hit');
+      const start = () => {
+        flies.forEach((rec) => {
+          if (rec.delay) rec.fly.style.transitionDelay = rec.delay + 'ms';
+          rec.fly.classList.add('moving', 'vanish');
+          rec.fly.style.left = rec.left + 'px';
+          rec.fly.style.top = rec.top + 'px';
+          rec.fly.style.width = rec.w + 'px';
+          rec.fly.style.height = rec.h + 'px';
+        });
+      };
+      if (typeof this.waitTwoFrames === 'function') this.waitTwoFrames(start);
+      else start();
+      const total = 640 + (n - 1) * 70;
+      return new Promise((resolve) => {
+        setTimeout(() => {
+          flies.forEach(({ fly }) => {
+            try {
+              if (fly.parentNode && fly.parentNode.removeChild) fly.parentNode.removeChild(fly);
+              else app.removeChild(fly);
+            } catch (e) { /* 已移除 */ }
+          });
+          if (destEl && destEl.classList) {
+            try { destEl.classList.remove('exile-hit'); } catch (e) { /* 忽略 */ }
+          }
+          resolve();
+        }, total);
+      });
+    }
+
+    /**
+     * ★【破军】回合结束归还动画：从**原主（目标）自己的角色框**出发回到其手牌
+     *   （破军牌一直背面朝上扣置在原主角色框上，归还从这里起飞）：
+     *   · 原主是本地真人 → flipInsertIntoHand（与摸牌同款插入手牌动画，
+     *     旧牌 FLIP 让位），调用方无需再 push（返回 true）；
+     *   · 原主是 AI / 远端 → 牌背叠放飞回其手牌 / 角色框，返回 false 由调用方
+     *     在动画结束后入队 + render；
+     *   · 客机视图（_netView）只播插入动画，由权威快照同步手牌。
+     */
+    returnExiledCards(cards, owner, holder, game, opts) {
+      opts = opts || {};
+      const list = (cards || []).filter(Boolean);
+      const app = $('app');
+      const canAnimate = app && typeof app.appendChild === 'function' &&
+        typeof app.getBoundingClientRect === 'function' &&
+        typeof document.createElement === 'function';
+      if (!canAnimate || !list.length) return Promise.resolve(false);
+      if (this.staleFx(owner) || (holder && this.staleFx(holder))) {
+        return Promise.resolve(false);
+      }
+      game = game || this.game;
+      const R = (el) => el && typeof el.getBoundingClientRect === 'function'
+        ? el.getBoundingClientRect() : null;
+      // ★ 起飞点 = 原主（目标）的角色框（破军牌扣置在那里），不是徐盛的角色框
+      const sourceEl = this.heroEl(owner) ||
+        $(owner && owner.isHuman ? 'me-area' : 'ai-area') || app;
+      const src = R(sourceEl) || R(app);
+      const sr = { left: src.left, top: src.top, width: src.width, height: src.height };
+
+      if (owner && owner.isHuman && game &&
+          typeof this.flipInsertIntoHand === 'function' &&
+          typeof document.querySelectorAll === 'function') {
+        if (this._netView) {
+          return this.flipInsertIntoHand(list, owner, game, {
+            sourceRect: sr, viewOnly: true
+          }).then(() => false);
+        }
+        const commit = () => {
+          if (!Array.isArray(owner.hand)) owner.hand = [];
+          list.forEach((c) => {
+            if (!owner.hand.some((h) => h && String(h.id) === String(c.id))) {
+              owner.hand.push(c);
+            }
+          });
+        };
+        return this.flipInsertIntoHand(list, owner, game, {
+          sourceRect: sr, commit
+        }).then((handled) => !!handled);
+      }
+
+      // 原主不是本地真人：从原主角色框（扣置处）飞入其手牌 / 角色框（牌背叠放）
+      const sample = (typeof this.measureHandCard === 'function')
+        ? this.measureHandCard() : null;
+      const w = (sample && sample.width > 10) ? sample.width : 60;
+      const h = (sample && sample.height > 10) ? sample.height : 84;
+      const destEl = this.heroEl(owner) ||
+        $(owner && owner.isHuman ? 'me-area' : 'ai-area') || app;
+      const dst = R(destEl) || R(app);
+      const n = list.length;
+      const step = w / 3;
+      const startLeft = src.left + src.width / 2 - w / 2;
+      const startTop = src.top + src.height / 2 - h / 2;
+      const baseLeft = dst.left + dst.width - w - (n - 1) * step;
+      const top = dst.top + (dst.height - h) / 2;
+      const flies = list.map((card, i) => {
+        const fly = document.createElement('div');
+        fly.className = 'fly-card returning';
+        fly.style.left = startLeft + 'px';
+        fly.style.top = startTop + 'px';
+        fly.style.width = w + 'px';
+        fly.style.height = h + 'px';
+        fly.style.zIndex = String(21 + i);
+        fly.innerHTML = this.cardBackHTML();
+        app.appendChild(fly);
+        return { fly, left: baseLeft + i * step, top, delay: i * 90 };
+      });
+      const start = () => {
+        flies.forEach((rec) => {
+          rec.fly.style.transitionDelay = rec.delay + 'ms';
+          rec.fly.classList.add('moving');
+          rec.fly.style.left = rec.left + 'px';
+          rec.fly.style.top = rec.top + 'px';
+        });
+      };
+      if (typeof this.waitTwoFrames === 'function') this.waitTwoFrames(start);
+      else start();
+      return new Promise((resolve) => {
+        setTimeout(() => {
+          flies.forEach(({ fly }) => {
+            try {
+              if (fly.parentNode && fly.parentNode.removeChild) fly.parentNode.removeChild(fly);
+              else app.removeChild(fly);
+            } catch (e) { /* 已移除 */ }
+          });
+          resolve(false);
+        }, 560 + (n - 1) * 90);
+      });
     }
 
     /**

@@ -1607,24 +1607,60 @@
      *   · 原角色仍存活 → 重新获得这些牌（进入其手牌）；
      *   · 原角色已阵亡 → 这些牌置入弃牌堆。
      * 由 runTurn 在回合结束阶段之后调用一次。
+     * 破军牌扣置在原主（目标）角色框上（徽标「破军x」/ 点击查看），
+     * 归还动画从原主自己的角色框起飞（UI.returnExiledCards）。
      */
     async returnRemovedCards() {
       const list = this._removedCards || [];
       if (!list.length) return;
       this._removedCards = [];
+      const groups = [];
+      const dead = [];
       for (const rec of list) {
         if (!rec || !rec.card) continue;
-        const card = rec.card;
         const owner = rec.owner;
         if (owner && !owner.dead) {
-          if (!Array.isArray(owner.hand)) owner.hand = [];
-          if (owner.hand.indexOf(card) < 0) owner.hand.push(card);
-          if (typeof this.noteHandGained === 'function') this.noteHandGained(owner);
-          if (SGS.log) {
-            SGS.log('回合结束，' + owner.name + ' 重新获得被移出游戏的【' +
-              card.name + '】。', 'sys');
+          const holder = rec.holder || null;
+          let g = groups.find((x) => x.owner === owner && x.holder === holder);
+          if (!g) {
+            g = { owner, holder, cards: [] };
+            groups.push(g);
           }
-        } else if (this.deck && typeof this.deck.discard === 'function') {
+          if (g.cards.indexOf(rec.card) < 0) g.cards.push(rec.card);
+        } else {
+          dead.push(rec);
+        }
+      }
+      // ★ 过渡动画：从**原主（目标）自己的角色框**（破军牌背面扣置处）归还
+      //   （本地真人走与摸牌相同的插入手牌动画；AI / 远端角色走牌背叠放
+      //   飞回其角色框 / 手牌）。
+      for (const g of groups) {
+        const cards = g.cards;
+        let handled = false;
+        if (cards.length && this.ui &&
+            typeof this.ui.returnExiledCards === 'function') {
+          try {
+            handled = await this.ui.returnExiledCards(cards, g.owner, g.holder, this);
+          } catch (e) { handled = false; }
+        }
+        if (!handled) {
+          if (!Array.isArray(g.owner.hand)) g.owner.hand = [];
+          cards.forEach((card) => {
+            if (g.owner.hand.indexOf(card) < 0) g.owner.hand.push(card);
+          });
+          if (this.ui && typeof this.ui.render === 'function') this.ui.render(this);
+        }
+        if (typeof this.noteHandGained === 'function') this.noteHandGained(g.owner);
+        if (SGS.log) {
+          cards.forEach((card) => {
+            SGS.log('回合结束，' + g.owner.name + ' 重新获得被移出游戏的【' +
+              card.name + '】。', 'sys');
+          });
+        }
+      }
+      for (const rec of dead) {
+        const card = rec.card;
+        if (this.deck && typeof this.deck.discard === 'function') {
           this.deck.discard(card);
           if (SGS.log) {
             SGS.log('回合结束，被移出游戏的【' + card.name +
@@ -5054,6 +5090,8 @@
      *   置灰不可选，AI 的 pickDiscards 也已按同一口径优先弃非免计牌。
      */
     async phaseDiscard(p) {
+      // ★【琴音】（神周瑜）：本阶段弃置的手牌计数（阶段开始清零）
+      if (p) p.discardPhaseHandCount = 0;
       // ★【克己】（吕蒙）：本回合出牌阶段未使用 / 打出过【杀】→ 可以跳过弃牌阶段。
       //   每次询问（用户口径：不自动）—— 真人弹「是否跳过」，AI 走默认同意。
       if (p && !p.dead && typeof p.hasSkill === 'function' &&
@@ -5118,7 +5156,11 @@
         dest: 'showcase', note: '弃置',
         from: p.isHuman ? undefined : 'hero'
       });
-      for (const card of cards) await this.discardConsumed(p, card, { discard: true });
+      for (const card of cards) {
+        const entry = await this.discardConsumed(p, card, { discard: true });
+        // ★【琴音】：只统计本阶段实际弃置的手牌
+        if (entry) p.discardPhaseHandCount = (p.discardPhaseHandCount || 0) + 1;
+      }
       if (SGS.log) {
         SGS.log(p.name + ' 弃置 ' + cards.length + ' 张：' +
           (cards.map((c) => c.name).join('、') || '无') + '。');
@@ -5129,6 +5171,10 @@
         await this.handBelowXSettled();
       }
       this.ui.render(this);
+      // ★「弃牌阶段结束时」（【神周瑜·琴音】）：本阶段弃牌结算完后触发
+      if (p && !p.dead && typeof p.hook === 'function') {
+        await p.hook('onDiscardPhaseEnd', this, p);
+      }
     }
 
     // ⑥ 结束阶段：酒加成只在本回合有效，过期作废；展示区留到回合真正结束再清
