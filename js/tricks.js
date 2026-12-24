@@ -734,7 +734,11 @@
       log(target.name + ' 装备区已无武器，【借刀杀人】无法继续。', 'warn');
       return;
     }
-    const res = await game.askRespond(target, 'sha', '借刀杀人');
+    // ★ 把「借刀使用者 / 被指定出杀的目标」交给响应层：AI 判断
+    //   「被迫对队友出杀」时需要——队友没【闪】就不出杀（宁可交武器）。
+    const res = await game.askRespond(target, 'sha', '借刀杀人', {
+      borrow: { user: user, other: other }
+    });
     if (halted(game)) return;
     if (res) {
       // ★ 目标真的使用【杀】：把黄线从目标角色再拉到另一名角色
@@ -761,7 +765,11 @@
         await game.noteCardPlayed(target, sha, 'use');
       }
       log(target.name + ' 对 ' + other.name + ' 使用【杀】（【借刀杀人】）。', 'sha');
-      await game.useSha(target, sha, false, other, { consumed: true });
+      // ★ AI 优化：被迫对**队友**出杀 → friendly 标记。AI 侧据此跳过破军 /
+      //   青龙偃月刀 / 贯石斧 / 玉清增伤等有害或干扰选项（真人有自己的面板）。
+      const friendly = !!(!SGS.isDecider(target) && game.teamMode &&
+        typeof SGS.aiAlly === 'function' && SGS.aiAlly(game, target, other));
+      await game.useSha(target, sha, false, other, { consumed: true, friendly });
       // ★「使用后」：借刀杀人的强制出杀同样走「使用牌完整结算完毕」通知
       //   （useSha 的 consumed 分支不会再重复调用，这里补一次）。
       if (usedShaCard && typeof game.settleUsedCard === 'function') {

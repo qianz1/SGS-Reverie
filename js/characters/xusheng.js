@@ -183,6 +183,9 @@
     async onShaTargeted(player, game, target, card, opts) {
       if (!player || !target || !game || player === target || target.dead) return;
       if (!hasSkill(player, '破军')) return;
+      // ★【借刀杀人】被迫对队友出杀（friendly）：AI 不发动破军（不移走队友的
+      //   牌）；真人仍有自己的选牌 / 不发动面板。
+      if (opts && opts.friendly && !SGS.isDecider(player)) return;
       await pojunRemove(game, player, target);
     },
 

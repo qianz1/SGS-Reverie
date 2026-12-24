@@ -3331,7 +3331,7 @@
      *   openSkill → confirmSkill，回传 conversion；useSha 按 conv.asType
      *   结算火焰伤害，牌语音也跟着播【火杀】。
      */
-    async qinglongFollow(attacker, target, displayName) {
+    async qinglongFollow(attacker, target, displayName, friendly) {
       if (this.over || !SGS.Equipment || !SGS.Equipment.hasQinglong(attacker)) return false;
       // 目标可能已死 / 距离变化，仍需按与正常出杀一致的规则校验
       if (!this.listTargets(attacker, { type: 'sha' }, 'sha').includes(target)) return false;
@@ -3349,7 +3349,7 @@
         desc: '【青龙偃月刀】：这张【' + displayName +
           '】被【闪】抵消，是否继续使用一张【杀】攻击 ' + target.name + '？',
         yes: '发动【青龙偃月刀】', no: '不发动',
-        context: 'qinglong', target: target
+        context: 'qinglong', target: target, friendly: !!friendly
       });
       if (!yes || this.over) return false;
 
@@ -3431,14 +3431,14 @@
         if (!choice || shaTypes.indexOf(choice) < 0) return false;
         return await this.useConvertedBasic(attacker, follow, choice, {
           chosenTarget: target, noShaCount: true,
-          shaOpts: { noShaCount: true }
+          shaOpts: { noShaCount: true, friendly: !!friendly }
         });
       }
       // ★ conv.asType：龙魂 ♦→'huosha'，让追加的杀带火焰伤害、破藤甲。
       //   龙胆没有 asType → null，按普通【杀】结算，行为不变。
       const convertTo = conv ? (conv.asType || null) : null;
       return await this.useSha(attacker, follow, !SGS.Cards.isSha(follow.type), target,
-        { noShaCount: true, convertTo: convertTo });
+        { noShaCount: true, convertTo: convertTo, friendly: !!friendly });
     }
 
     /**
@@ -3470,6 +3470,10 @@
       const convertTo = opts.convertTo || null;
       const convertedName = convertTo ? SGS.Cards.nameOf(convertTo) : '杀';
       const armorNegated = SGS.Equipment ? SGS.Equipment.ignoresArmor(attacker) : false;
+      // ★【借刀杀人】被迫对**队友**出杀（AI 优化）：friendly 贯穿整次杀结算 ——
+      //   跳过会伤到 / 干扰队友的可选效果（破军 / 青龙偃月刀 / 贯石斧 / 麒麟弓 /
+      //   雌雄双股剑 / 朱雀羽扇 / 寒冰剑 / 玉清增伤…）。真人侧仍照常自己选。
+      const friendly = !!opts.friendly;
 
       // ★ 龙胆把【闪】当【杀】时，目标规则必须按【杀】算：
       //   物理牌面是【闪】(self)，若不指定 asType，listTargets 会把使用者自己
@@ -3608,7 +3612,7 @@
           name: '雌雄双股剑',
           desc: '【雌雄双股剑】：是否令 ' + target.name + ' 选择弃置一张手牌，或令你摸一张牌？',
           yes: '发动【雌雄双股剑】', no: '不发动',
-          context: 'cixiong', target: target
+          context: 'cixiong', target: target, friendly: friendly
         });
         if (yes) await this.cixiongEffect(attacker, target);
       }
@@ -3635,7 +3639,7 @@
           name: '朱雀羽扇',
           desc: '【朱雀羽扇】：是否将这张普通【杀】改为火【杀】？',
           yes: '改为火【杀】', no: '保持普通【杀】',
-          context: 'zhuque'
+          context: 'zhuque', friendly: friendly
         });
         if (yes) {
           dmgType = 'fire';
@@ -3710,7 +3714,8 @@
         try {
           await attacker.hook('onShaTargeted', this, target, card, {
             displayName: displayName, effCard: effCard,
-            sourceCards: sourceCards.slice(), consumed: !!opts.consumed
+            sourceCards: sourceCards.slice(), consumed: !!opts.consumed,
+            friendly: friendly       // ★ 借刀杀队友：破军等可选效果自动跳过
           });
         } catch (e) {
           if (typeof console !== 'undefined' && console.warn) {
@@ -3844,7 +3849,7 @@
 
         // ★【青龙偃月刀】：询问是否继续用一张【杀】（玩家从手牌区选牌）。
         //   追加的杀不占常规出杀次数，会正常再次索要【闪】并结算伤害。
-        await this.qinglongFollow(attacker, target, displayName);
+        await this.qinglongFollow(attacker, target, displayName, friendly);
 
         // ★【贯石斧】：杀被【闪】抵消后，可弃置两张牌（手牌 / 装备区），
         //   使这次杀仍然造成伤害。弃牌逐张飞入展示区标「贯石斧弃置」。
@@ -3854,7 +3859,7 @@
             name: '贯石斧',
             desc: '【贯石斧】：是否弃置两张牌，使这张【' + displayName + '】仍然造成伤害？',
             yes: '发动【贯石斧】', no: '不发动',
-            context: 'guanshi', target: target
+            context: 'guanshi', target: target, friendly: friendly
           });
           if (yes) {
             const entries = await this.pickDisposables(attacker, attacker, 2, {
@@ -3886,7 +3891,7 @@
         }
         if (revived) {
           await this.damage(target, attacker, dmg + wushuangBonus(),
-            dmgType, { armorNegated, sha: true,
+            dmgType, { armorNegated, sha: true, friendly: friendly,
               card: sourceCards[0] || null, cards: sourceCards.slice() });
           dealt = true;
         } else if (hasGuanshi && attacker && typeof attacker.hook === 'function') {
@@ -3925,7 +3930,7 @@
             // ★ 把这次的伤害点数一起交给决策层：酒杀 / 加伤杀（2 点及以上）
             //   AI 不会用「弃两张牌」换掉伤害（见 AI.askOptional）。
             context: 'hanbing', target: target, dmg: dmg + wushuangBonus(),
-            jiu: !!jiuBonus
+            jiu: !!jiuBonus, friendly: friendly
           });
           if (yes) {
             prevented = true;
@@ -3944,12 +3949,12 @@
               name: '麒麟弓',
               desc: '【麒麟弓】：是否弃置 ' + target.name + ' 装备区里的一张坐骑牌？',
               yes: '发动【麒麟弓】', no: '不发动',
-              context: 'qilin', target: target
+              context: 'qilin', target: target, friendly: friendly
             });
             if (yes) await this.qilinDiscard(attacker, target);
           }
           await this.damage(target, attacker, dmg + wushuangBonus(),
-            dmgType, { armorNegated, sha: true,
+            dmgType, { armorNegated, sha: true, friendly: friendly,
               card: sourceCards[0] || null, cards: sourceCards.slice() });
           dealt = true;
         }

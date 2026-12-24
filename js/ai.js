@@ -1227,6 +1227,10 @@
      */
     async askOptional(player, opts) {
       opts = opts || {};
+      // ★【借刀杀人】被迫对**队友**使用【杀】：不发动任何额外有害 / 干扰效果
+      //   （青龙偃月刀连续杀、贯石斧强命、麒麟弓拆坐骑、雌雄双股剑、
+      //     朱雀羽扇改火杀、寒冰剑拆牌…）—— 让队友安心出一张【闪】抵消。
+      if (opts.friendly) return false;
       if (opts.context === 'hanbing') {
         // ★【酒】杀 / 加伤杀（这次杀会打出 ≥2 点伤害）不发动寒冰剑：
         //   弃两张牌换 2 点伤害不划算（2 血往往能直接压到濒死 / 击杀）。
@@ -1506,6 +1510,34 @@
     }
 
     /**
+     * ★【借刀杀人】：这名角色（被要求杀队友时）手里够不够打出【闪】。
+     *   统计「能当【闪】打出的手牌」：真【闪】、龙胆（杀当闪）、龙魂 ♣ 当闪
+     *   等经 asShan / asType 复核的牌；八卦阵判定不一定成功，不算进来。
+     */
+    allyShanCount(mate) {
+      if (!mate) return 0;
+      const hand = mate.hand || [];
+      return hand.filter((c) => c && (
+        (typeof mate.canUseAsShan === 'function' && mate.canUseAsShan(c)) ||
+        (typeof mate.canUseAsType === 'function' && mate.canUseAsType(c, 'shan'))
+      )).length;
+    }
+
+    /**
+     * 这张【杀】要求目标打出几张【闪】抵消。
+     * 只认角色文件自己重载的 shaShanCount（当前仅【无双】= 2）；
+     * 不直接调 hook —— 那会播技能大字，放弃出杀时不该白播。
+     */
+    shaShanNeed(player) {
+      const sk = player && player.skill;
+      if (sk && typeof sk.shaShanCount === 'function' &&
+          (typeof player.hasSkill !== 'function' || player.hasSkill(sk.name))) {
+        return 2;
+      }
+      return 1;
+    }
+
+    /**
      * 通用响应：按 need 找一张能打出的牌（'shan' / 'sha'）。
      * 万箭齐发要【闪】、南蛮入侵 / 决斗要【杀】，龙胆等转化技能由
      * canUseAsShan / canUseAsSha 钩子自动包含，因此 AI 也会正确转化。
@@ -1513,6 +1545,17 @@
     async respondNeed(player, need, opts) {
       opts = opts || {};
       if (need === 'sha') {
+        // ★【借刀杀人】：被要求对**队友**使用【杀】时 ——
+        //     · 队友没有【闪】→ 不出杀（宁可把武器交给借刀使用者，
+        //       也不砍没有闪的队友；【无双】要 2 张闪时按张数算）；
+        //     · 队友有【闪】→ 正常出杀；随后 resolveBorrow 给这张杀打
+        //       friendly 标记，AI 不再发动破军 / 青龙偃月刀 / 贯石斧 /
+        //       玉清增伤等有害效果。
+        if (opts.borrow && opts.borrow.other &&
+            this.isTeammate(player, opts.borrow.other)) {
+          const mate = opts.borrow.other;
+          if (this.allyShanCount(mate) < this.shaShanNeed(player)) return null;
+        }
         // ★（AI 优化）队友之间互相【决斗】（典型是貂蝉【离间】）：
         //   优先保证**血量较低**的队友赢 —— 伤害落在血多的一方身上；
         //   血量相同则都不出【杀】（不白白浪费牌，交给先被问的一方吃伤害）。

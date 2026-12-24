@@ -423,6 +423,8 @@
     async damageAmp(player, game, target, dmgType, opts) {
       if (!hasMark(player, '玉清')) return 0;
       if (!target || target === player) return 0;
+      // ★【借刀杀人】被迫对队友出杀（friendly）：AI 不发动增伤（真人仍可自选）
+      if (opts && opts.friendly && !SGS.isDecider(player)) return 0;
       // 【白银狮子】会把 1 点以上的伤害压到 1 点：加了也白加，标记留着
       const cap = (SGS.Equipment && typeof SGS.Equipment.damageCap === 'function')
         ? SGS.Equipment.damageCap(target) : Infinity;
