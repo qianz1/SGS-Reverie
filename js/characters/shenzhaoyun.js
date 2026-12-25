@@ -20,7 +20,7 @@
  *
  * 花色与牌面数据的约定见 cards.js：♥ ♦ 为红色，♠ ♣ 为黑色；
  * SGS.Cards.matchesFrom(card, '♥') 负责花色匹配（含颜色兜底）。
- * 素材 assets/characters/SHEN-ZhaoYun.webp（已带势力前缀，core.js 原样返回）。
+ * 素材 assets/characters/SHEN-ZhaoYun.mp4（视频立绘，静音循环自动播放；已带势力前缀，core.js 原样返回）。
  */
 (function (global) {
   const SGS = global.SGS || (global.SGS = {});
@@ -41,7 +41,7 @@
     displayName: '赵云',  // ★ 角色框里只写名字，不叠势力（势力由左上角标识表示）
     title: '神威如龙',
     faction: '神',
-    image: 'SHEN-ZhaoYun.webp',
+    image: 'SHEN-ZhaoYun.mp4',
     maxHp: 2,
     avatar: '神',
     gender: 'male'
