@@ -797,6 +797,10 @@
           (RED_SUITS.indexOf(card.suit) >= 0 ? 'red' : 'black');
         return c === from;
       }
+      // ★ 大类匹配（【魔吕布·罡拳】「装备牌 / 锦囊牌」）：'equip' 含全部装备，
+      //   'trick' 含普通锦囊与延时锦囊（按牌面 category，与原牌身份一致）。
+      if (from === 'equip') return this.isEquip(card.type);
+      if (from === 'trick') return this.isTrick(card.type);
       return this.matchesType(card, from);
     },
 

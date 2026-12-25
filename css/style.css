@@ -998,6 +998,7 @@ body input, body textarea, body [contenteditable="true"] {
 .hm-token[data-tone="houtu"]   { background: linear-gradient(160deg, #c39a55, #3d2c16); border-color: rgba(255,216,150,.8); }
 .hm-token[data-tone="yuqing"]  { background: linear-gradient(160deg, #cf7180, #4b1d24); border-color: rgba(255,192,192,.8); }
 .hm-token[data-tone="gouchen"] { background: linear-gradient(160deg, #62b6ae, #17393a); border-color: rgba(184,242,236,.8); }
+.hm-token[data-tone="kuang"]   { background: linear-gradient(160deg, #e06a5a, #4a1218); border-color: rgba(255,172,150,.85); }
 
 .hero-hand-count {
   position: absolute; left: 5px; bottom: 3px;
@@ -1754,6 +1755,8 @@ body input, body textarea, body [contenteditable="true"] {
   pointer-events: none;
   white-space: nowrap;
 }
+/* ★【魔吕布·夺炁】初始手牌「炁」：与「新组合」共用上方的同款手牌牌面角标
+   颜色版式（不再单独做青玉色覆盖，仅显示文字「炁」）。 */
 
 /* 丈八蛇矛「一红一黑」转化出的无色【杀】：中性蓝灰，区别于红 / 黑 */
 .card.colorless, .card.colorless .corner { color: #3d6475; }
@@ -2760,7 +2763,10 @@ body.allow-portrait .rotate-hint { display: none !important; }
   object-position: center center;
   filter: brightness(.82) saturate(.9);
   display: none;
+  opacity: 1;
+  transition: opacity .58s ease; /* ★ 1a / 1b 两张底图轮换时的交叉淡入淡出 */
 }
+.mode-bg.bg-switching { opacity: 0; }
 .mode-bg-wrap.has-art .mode-bg { display: block; }
 
 /* 无图回退：水墨远山 + 雾气 + 星点，纯 CSS 绘制 */

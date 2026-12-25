@@ -226,6 +226,31 @@
   };
 
   /**
+   * ★ 存活角色中与 player 左右相邻的角色（【魔吕布·罡拳】「相邻角色」）。
+   *   按 game.players 数组（座位升序 / 逆时针行动顺序）环形取上一位 / 下一位
+   *   存活角色，不计算坐骑 / 武器攻击范围；只剩自己时返回 []，两人存活时另一人
+   *   只返回一次（既是左邻也是右邻）。
+   */
+  SGS.adjacentPlayers = function (game, player) {
+    if (!game || !player || !Array.isArray(game.players)) return [];
+    const alive = game.players.filter((p) =>
+      p && !p.dead && !(typeof p.isDead === 'function' && p.isDead()));
+    const i = alive.indexOf(player);
+    if (i < 0 || alive.length <= 1) return [];
+    const out = [];
+    const prev = alive[(i - 1 + alive.length) % alive.length];
+    const next = alive[(i + 1) % alive.length];
+    if (prev && prev !== player) out.push(prev);
+    if (next && next !== player && next !== prev) out.push(next);
+    return out;
+  };
+
+  /** a 与 b 是否为场上的左右相邻角色（见 SGS.adjacentPlayers） */
+  SGS.isAdjacent = function (game, a, b) {
+    return !!b && SGS.adjacentPlayers(game, a).indexOf(b) >= 0;
+  };
+
+  /**
    * ★ 选将界面的势力排序口径：神 → 魏 → 蜀 → 吴 → 群 → 晋。
    *   筛选栏按钮顺序（index.html 的 `.pf-btn`）与角色卡排序共用这一份，
    *   两处必须一致（test/pickorder.js 会同时校验常量、DOM 顺序与渲染结果）。

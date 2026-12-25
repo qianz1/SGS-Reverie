@@ -325,6 +325,40 @@
       return undefined;
     },
     /**
+     * ★「一号位首个回合开始前」（【魔吕布·夺炁】：额外出牌阶段）：
+     *   Game.run() 在进入主循环前对每名角色询问一次，技能可在此执行额外回合。
+     */
+    async onBeforeFirstTurn(player, game) {
+      return undefined;
+    },
+    /**
+     * ★「每轮结束时」（新一轮开始前）：【魔吕布·狂魔】未造成伤害失去体力。
+     *   Game.advanceTurn() 在轮次推进（round++）之前对所有存活角色逐个调用。
+     */
+    async onRoundEnd(player, game) {
+      return undefined;
+    },
+    /**
+     * ★「其他角色阵亡后」：(player, game, dead, killer)。
+     *   Game.onDeath() 在阵亡者弃牌与奖惩结算之后调用（胜负已定时不再触发）。
+     */
+    async onOtherDeath(player, game, dead, killer) {
+      return undefined;
+    },
+    /** ★「自己阵亡」（清理自己留在别人身上的标记 / 状态） */
+    async onSelfDeath(player, game, killer) {
+      return undefined;
+    },
+    /**
+     * ★「彼此伤害加成」（【魔吕布·狂魔】）：Game.damage() 对来源与目标都询问，
+     *   role = 'source'（player 是伤害来源，other 是受击者）/
+     *          'target'（player 是受击者，other 是来源）。
+     *   返回正数表示该伤害 +N；不受 chainFixed 限制。
+     */
+    async damagePairAmp(player, game, other, dmgType, opts, role) {
+      return 0;
+    },
+    /**
      * ★「出牌阶段开始时」（出牌阶段限一次的角色专属技能在此清记账，
      *   如【剑合】/【三陈】）：Game.phasePlay 在 resetPlayScoped 之后调用，
      *   与 onPrepare 同款，直接以 (game, player) 调用角色自己的 skill 实现。
@@ -599,6 +633,18 @@
       this.dianzhanSuits = {};
       // ★【蹈节】（荀采）：本回合是否已触发（每回合首次非伤害锦囊）
       this.daojieUsed = false;
+      // ★【魔吕布】状态：
+      //   · 夺炁：每回合对每个目标首次造成伤害后获得其一张「炁」（duoqiHitSeats）
+      //   · 狂魔：是否已入魔 / 「狂」搭档座位 / 本回合对彼此首次伤害标记 /
+      //     本轮造成过伤害（轮末未造成则失去体力；额外回合不计入第 1 轮）
+      //   · 罡拳：上一张「使用」的牌是否为初始手牌「炁」（跨回合保留）
+      this.kuangActive = false;
+      this.kuangSeat = null;
+      this.kuangDealFirst = false;
+      this.kuangTakeFirst = false;
+      this.kuangRoundDealt = false;
+      this.duoqiHitSeats = {};
+      this.lastUsedWasQi = false;
       this._skillView = null;
     }
 
@@ -870,6 +916,10 @@
       // ★主公技「每回合限一次，其他同势力角色回合外杀/闪 → 令主公摸一张牌」
       this.jijiangDrawUsed = false;
       this.hujiaDrawUsed = false;
+      // ★【魔吕布】：本回合「夺炁 / 狂魔首次伤害」标记（所有角色每回合清）
+      this.duoqiHitSeats = {};
+      this.kuangDealFirst = false;
+      this.kuangTakeFirst = false;
     }
 
     /**
@@ -956,6 +1006,8 @@
         this.roundSkills = [];
         this.rebuildSkillView();
       }
+      // ★【狂魔】（魔吕布）：「本轮造成过伤害」按轮清零
+      this.kuangRoundDealt = false;
     }
   }
 

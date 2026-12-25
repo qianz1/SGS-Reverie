@@ -900,7 +900,8 @@
       while (guard++ < 8 && player.canPlaySha() &&
              this.shaTargets(g, player).length > 0) {
         const converted = this.pickConverted(player, 'play', 'sha');
-        if (!converted || !converted.conversion.asType) break;  // 只认带属性牌型的转化
+        if (!converted || !converted.conversion.asType ||
+            converted.conversion.adjacentOnly) break;  // 只认带属性牌型的转化；罡拳另走 useGangquan
         const c = converted.card;
         const eff = {
           type: converted.conversion.asType,
@@ -964,6 +965,101 @@
             await SGS.sleep(350);
           }
         }
+      }
+
+      // 9.5)【罡拳】（魔吕布）：上一张使用牌为「炁」→ 装备牌当火【杀】打相邻敌人；
+      //      否则 → 锦囊牌当【决斗】。每次只走一步，循环里按最新上一张牌切换分支。
+      if (!g.over && !player.dead) await this.useGangquan(player);
+    }
+
+    /**
+     * ★【罡拳】AI：按 player.lastUsedWasQi 走对应分支。
+     *   · 火杀：只打相邻敌人，素材优先手牌里最没用的装备，其次装备区的牌；
+     *   · 决斗：只用价值较低的锦囊（不把无中 / 无懈 / 桃园 / 五谷浪费掉），
+     *     有敌人目标才用；打完后「上一张牌」可能变成炁，下一轮自动切换分支。
+     */
+    async useGangquan(player) {
+      const g = this.game;
+      if (!g || !player || player.dead || g.over) return;
+      if (typeof player.hasSkill !== 'function' || !player.hasSkill('罡拳')) return;
+      const enemy = (t) => this.isEnemy(player, t);
+      for (let guard = 0; guard < 4; guard++) {
+        if (g.over || player.dead) return;
+        if (player.lastUsedWasQi) {
+          // —— 装备牌当火【杀】（相邻角色全部成为目标，不再二选一）——
+          if (!player.canPlaySha()) return;
+          const adj = (SGS.adjacentPlayers(g, player) || [])
+            .filter((t) => t && !t.dead &&
+              !(typeof t.hook === 'function' &&
+                t.hook('cannotBeTarget', g, player, { type: 'sha' }, 'sha')));
+          if (!adj.length) return;
+          // ★ 相邻角色都会被打到：有相邻队友时不发动（AI 绝不误伤队友）
+          if (adj.some((t) => !enemy(t))) return;
+          const pool = (SGS.Zones && SGS.Zones.conversionCards)
+            ? SGS.Zones.conversionCards(player).map((e) => e.card)
+            : (player.hand || []).slice();
+          const eq = pool.filter((c) => c && SGS.Cards.isEquip(c.type) &&
+            player.canUseAsType(c, 'sha'));
+          if (!eq.length) return;
+          let mat = null;
+          const handEq = eq.filter((c) => (player.hand || []).indexOf(c) >= 0);
+          if (handEq.length) {
+            const order = this.pickDiscards(player, player.hand.length)
+              .map((id) => player.hand.find((c) => String(c.id) === String(id)))
+              .filter((c) => c && SGS.Cards.isEquip(c.type) &&
+                player.canUseAsType(c, 'sha'));
+            mat = order[0] || handEq[0];
+          }
+          if (!mat && player.equips) {
+            for (const k of ['horseMinus', 'horsePlus', 'armor', 'weapon']) {
+              const c = player.equips[k];
+              if (c && SGS.Cards.isEquip(c.type) &&
+                  player.canUseAsType(c, 'sha')) { mat = c; break; }
+            }
+          }
+          if (!mat) return;
+          const eff = {
+            type: 'huosha', damageType: 'fire', color: mat.color, suit: mat.suit
+          };
+          const hit = adj.filter((t) => this.shaLandsOn(player, t, eff));
+          if (!hit.length) return;
+          const ok = await g.useSha(player, mat, true, null, {
+            convertTo: 'huosha', skillName: '罡拳', adjacentOnly: true
+          });
+          if (!ok) return;
+          await SGS.sleep(380);
+          continue;
+        }
+        // —— 锦囊牌当【决斗】——
+        const allow = ['wuzhong', 'wuxiekeji', 'taoyuan', 'wugufengdeng'];
+        const tricks = (player.hand || []).filter((c) => c &&
+          SGS.Cards.isTrick(c.type) && allow.indexOf(c.type) < 0 &&
+          player.canUseAsType(c, 'juedou'));
+        if (!tricks.length) return;
+        const probe = { type: 'juedou', name: '决斗' };
+        const legal = SGS.Tricks.canUse(g, player, probe);
+        if (!legal.ok || !legal.targets || !legal.targets.length) return;
+        const foes = legal.targets.filter((t) => t !== player && enemy(t));
+        if (!foes.length) return;
+        const target = foes.slice().sort((a, b) =>
+          (a.hp || 0) - (b.hp || 0) || (b.maxHp || 0) - (a.maxHp || 0))[0];
+        const orderIdx = this.pickDiscards(player, player.hand.length);
+        let mat = null;
+        for (const id of orderIdx) {
+          const c = player.hand.find((x) => String(x.id) === String(id));
+          if (c && tricks.indexOf(c) >= 0) { mat = c; break; }
+        }
+        mat = mat || tricks[0];
+        const asCard = Object.assign({}, mat, {
+          type: 'juedou', name: '决斗', viaSkill: true
+        });
+        if (!SGS.Tricks.canUse(g, player, asCard).ok) return;
+        const ok = await SGS.Tricks.use(g, player, asCard, {
+          realCard: mat, asName: '决斗', asType: 'juedou',
+          skillName: '罡拳', chosenTargets: [target]
+        });
+        if (!ok) return;
+        await SGS.sleep(380);
       }
     }
 
@@ -1566,6 +1662,9 @@
         if (real) return real;
         // ★【龙魂】♦ 当火【杀】：响应南蛮入侵 / 决斗时打出的【杀】不造成伤害，
         //   按普通杀响应即可；Game.askRespond 会自动把非杀家族的牌标为转化。
+        // ★【罡拳】装备牌当火【杀】仅在出牌阶段可用（scenes:['play']）：
+        //   南蛮入侵 / 决斗的「打出」与借刀杀人的响应都不在 respond 转化列表里，
+        //   这里不会选到装备牌，手里没有真【杀】就只能承受 / 交武器。
         const dragon = this.pickConverted(player, 'respond', 'sha');
         if (dragon && dragon.conversion.asType) return dragon.card;
         // ★【丈八蛇矛】：没有杀时，若装了蛇矛且还有两张手牌，返回主动转化标记。

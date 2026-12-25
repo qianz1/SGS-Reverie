@@ -1447,9 +1447,19 @@
      * ★ 2v2：四号位起手 5 张（其余 4 张），用来弥补它是「最后行动」的劣势。
      */
     dealStartHands() {
+      // ★【魔吕布·夺炁】：「炁」只在有魔吕布的对局中存在 —— 未上场魔吕布时
+      //   起手牌不打 qi 标记，手牌区也就不会出现「炁」角标。
+      const hasMolvbu = this.players.some((p) =>
+        p && p.char && (p.char.id === 'molvbu' || p.char.id === 'moLvbu'));
       this.players.forEach((p) => {
         const n = (this.mode === '2v2' && p.seat === 4) ? 5 : 4;
-        p.draw(this.deck, n);
+        const cards = p.draw(this.deck, n);
+        // ★【魔吕布·夺炁】：「所有角色的初始手牌称为『炁』」——起手牌打上
+        //   归属座位（card.qi = 座位号）。之后这些牌被使用 / 弃置 / 顺走 /
+        //   洗回牌堆都仍是「炁」；被破军移出游戏时不在任何区域里，无法获得。
+        if (hasMolvbu) {
+          (cards || []).forEach((c) => { if (c) c.qi = p.seat; });
+        }
         if (SGS.log) SGS.log(p.name + ' 获得 ' + n + ' 张起手牌。', 'sys');
       });
     }
@@ -1517,9 +1527,81 @@
         try { await p.hook('onGameStartAsk', this); } catch (e) { /* 忽略 */ }
       }
 
+      // ★ 一号位首个回合开始前的一次性时机（【魔吕布·夺炁】的额外出牌阶段）：
+      //   在主循环开始前逐个探一遍（角色自己决定是否执行额外回合）。
+      if (!this.over && !this.aborted) {
+        for (const p of this.players) {
+          if (this.over || this.aborted) break;
+          if (!p || p.dead || !p.skill ||
+              typeof p.skill.onBeforeFirstTurn !== 'function') continue;
+          try { await p.hook('onBeforeFirstTurn', this); } catch (e) { /* 忽略 */ }
+        }
+      }
+
       this.ui.render(this);
       while (!this.over) {
         await this.runTurn();
+      }
+    }
+
+    /**
+     * ★【魔吕布·夺炁】：一手动执行的「额外出牌阶段」——独立回合，但只有出牌阶段。
+     *   · 与 runTurn 开头同样的回合初始化（resetTurn / resetTurnScoped /
+     *     turnDamageCount 等），因此「每回合首次」类效果把它当作一个完整的新回合；
+     *   · 不执行准备 / 判定 / 摸牌 / 弃牌 / 结束阶段，也不推进座次：执行完把
+     *     current 还原（回到调用前），主循环照常从一号位的正常第一回合开始；
+     *   · opts.noDelayed：期间禁止使用延时锦囊（game.forbidDelayedTrick，由
+     *     Tricks.canUse 拦截，含转化当延时锦囊）；
+     *   · extraPlayTurnFlag=true：期间造成的伤害不计入「狂魔」的本轮伤害记录
+     *     （开局前独立回合，不计入第 1 轮）。
+     *   · 回合收尾只做通用清理（onTurnEnded / 归还移出牌 / 清展示区），不走结束阶段。
+     */
+    async extraPlayTurn(p, opts) {
+      opts = opts || {};
+      if (!p || p.dead || this.over || this.aborted) return;
+      const idx = this.players.indexOf(p);
+      if (idx < 0) return;
+      const prevCurrent = this.current;
+      const prevExtraFlag = this.extraPlayTurnFlag;
+      const prevForbid = this.forbidDelayedTrick;
+      // 回合开始初始化（同 runTurn 开头）
+      this.current = idx;
+      p.resetTurn();
+      this.turnDiscardSuits = new Set();
+      this.players.forEach((q) => {
+        q.turnDamageCount = 0;
+        q.shibeiHealed = false;
+        if (typeof q.resetTurnScoped === 'function') q.resetTurnScoped();
+      });
+      this.extraPlayTurnFlag = true;
+      this.forbidDelayedTrick = !!opts.noDelayed;
+      if (SGS.log) SGS.log('── ' + p.name + ' 的额外出牌阶段 ──', 'turn');
+      this.phase = 'play';
+      if (this.ui && typeof this.ui.setPhase === 'function') this.ui.setPhase('play');
+      if (this.ui && typeof this.ui.render === 'function') this.ui.render(this);
+      try {
+        await this.phasePlay(p);
+        if (!this.over && !this.aborted && typeof this.settleHandBelowX === 'function') {
+          await this.settleHandBelowX();
+        }
+      } finally {
+        // 回合结束清理（无结束阶段 / 弃牌阶段）：直到回合结束的效果 / 移出牌 / 展示区
+        if (!this.over && !this.aborted) {
+          for (const q of this.players) {
+            if (!q || q.dead || typeof q.hook !== 'function') continue;
+            try { await q.hook('onTurnEnded', this); } catch (e) { /* 忽略 */ }
+          }
+          try { await this.returnRemovedCards(); } catch (e) { /* 忽略 */ }
+          if (this.ui && typeof this.ui.clearTableCard === 'function') {
+            this.ui.clearTableCard();
+          }
+        }
+        this.extraPlayTurnFlag = prevExtraFlag;
+        this.forbidDelayedTrick = prevForbid;
+        this.current = prevCurrent;
+        this.phase = null;
+        if (this.ui && typeof this.ui.setPhase === 'function') this.ui.setPhase(null);
+        if (this.ui && typeof this.ui.render === 'function') this.ui.render(this);
       }
     }
 
@@ -1673,7 +1755,7 @@
     }
 
     /** 回合切换：按座次交给下一名角色；回到一号位即进入下一轮。 */
-    advanceTurn() {
+    async advanceTurn() {
       // 1v1 下等价于原来的 1-current，写成取模是为了将来多人局也成立。
       // ★ 阵亡角色不再拥有回合：一直前进到下一名存活角色为止；
       //   整圈都死光时（理论只在结算收尾瞬间出现）退回原下标，交给 over 收场。
@@ -1682,8 +1764,18 @@
       do {
         this.current = (this.current + 1) % n;
         if (this.current === 0) {
+          // ★【每轮结束时】（进入新一轮之前）：先通知所有存活角色
+          //   （【魔吕布·狂魔】：入魔后若本轮未造成过伤害，失去 1 点体力）。
+          if (!this.over && !this.aborted) {
+            for (const q of this.players) {
+              if (!q || q.dead || !q.skill ||
+                  typeof q.skill.onRoundEnd !== 'function') continue;
+              try { await q.hook('onRoundEnd', this); } catch (e) { /* 忽略 */ }
+              if (this.over || this.aborted) return;
+            }
+          }
           this.round++;
-          // ★「本轮」状态复位（【锦织】的发动次数）：进入新一轮时对全体清零
+          // ★「本轮」状态复位（【锦织】的发动次数、狂魔本轮造成伤害）：进入新一轮时对全体清零
           this.players.forEach((q) => {
             if (q && typeof q.resetRound === 'function') q.resetRound();
           });
@@ -2081,9 +2173,11 @@
             return false;
           }
           // conv.asType（【龙魂】♦→'huosha'）让 useSha 带上火焰伤害属性
+          // ★【罡拳】装备牌当火【杀】：adjacentOnly 限定相邻角色目标
           return await this.useSha(p, card, true, null, {
             convertTo: conv.asType || null,
-            skillName: SGS.skillNameFor(p, 'play')
+            skillName: SGS.skillNameFor(p, 'play'),
+            adjacentOnly: !!conv.adjacentOnly
           });
         }
         // ★【龙胆】桃 → 酒（「使用」而非「打出」）：与真【酒】完全同一套结算，
@@ -3294,6 +3388,9 @@
       if (!sk || !sk.conversions || !card) return null;
       return sk.conversions.find((c) =>
         c.to === 'sha' &&
+        // ★ adjacentOnly（【罡拳】火杀）固定以相邻角色为目标，不能作为
+        //   青龙偃月刀「对相同目标再使用一张【杀】」的追加杀。
+        !c.adjacentOnly &&
         (c.scenes || ['play']).some((sc) => sc === 'play' || sc === 'respond') &&
         SGS.Cards.matchesFrom(card, c.from) &&
         typeof player.canUseAsType === 'function' &&
@@ -3474,6 +3571,10 @@
       //   跳过会伤到 / 干扰队友的可选效果（破军 / 青龙偃月刀 / 贯石斧 / 麒麟弓 /
       //   雌雄双股剑 / 朱雀羽扇 / 寒冰剑 / 玉清增伤…）。真人侧仍照常自己选。
       const friendly = !!opts.friendly;
+      // ★【魔吕布·罡拳】：装备当火【杀】时以「相邻角色」为目标
+      //   （存活角色左右邻座，不看坐骑 / 武器攻击范围；相邻的两名角色
+      //   全部成为这张【杀】的目标，不再二选一）。
+      const adjacentOnly = !!opts.adjacentOnly;
 
       // ★ 龙胆把【闪】当【杀】时，目标规则必须按【杀】算：
       //   物理牌面是【闪】(self)，若不指定 asType，listTargets 会把使用者自己
@@ -3484,16 +3585,38 @@
           type: convertTo || 'sha', name: convertedName
         })
         : card;
-      const targets = this.listTargets(attacker, card, 'sha');
+      const targets = adjacentOnly
+        ? (typeof SGS.adjacentPlayers === 'function'
+            ? SGS.adjacentPlayers(this, attacker) : [])
+          .filter((t) => t && !t.dead &&
+            !(typeof t.hook === 'function' &&
+              t.hook('cannotBeTarget', this, attacker, asCard, 'sha')))
+        : this.listTargets(attacker, card, 'sha');
       // ★【方天画戟】：这张【杀】是手中最后一张牌时，可额外选至多两个目标。
       //   后续目标在牌飞入展示区后依次复用同一次杀结算，不再弃牌、不再计次数。
-      const fangtianReady = !opts.consumed && !opts.noShaCount &&
+      //   （【罡拳】限定相邻目标，不触发方天多目标。）
+      const fangtianReady = !adjacentOnly && !opts.consumed && !opts.noShaCount &&
         SGS.Equipment && SGS.Equipment.hasFangtian(attacker) &&
         attacker.hand.length === 1 && attacker.hand[0].id === card.id &&
         targets.length > 1;
       let extraTargets = [];
       let target;
-      if (!chosenTarget && fangtianReady) {
+      // ★【罡拳】相邻角色全部成为目标（自动指定，不再弹二选一）：
+      //   普通使用 → 相邻的两名存活角色都是目标（只有一名时就是该名）；
+      //   借刀 / 追加结算等外部指定目标（opts.consumed + chosenTarget）→
+      //   只结算指定的那名角色，不额外牵连另一侧相邻角色。
+      if (adjacentOnly && chosenTarget && targets.indexOf(chosenTarget) < 0) {
+        if (SGS.log) SGS.log('【罡拳】：只能指定相邻角色为目标。', 'warn');
+        return false;
+      }
+      if (adjacentOnly) {
+        if (chosenTarget && opts.consumed) {
+          target = chosenTarget;
+        } else {
+          target = targets[0] || null;
+          extraTargets = targets.slice(1);
+        }
+      } else if (!chosenTarget && fangtianReady) {
         let picks = null;
         if (SGS.isDecider(attacker)) {
           if (this.ui && typeof this.ui.waitChainTargets === 'function') {
@@ -3516,6 +3639,22 @@
       } else {
         target = chosenTarget || await this.selectTarget(attacker, asCard, targets);
         if (!target) return false; // 玩家取消选择目标，回到出牌阶段
+      }
+      if (!target) return false; // 没有合法目标（如相邻角色全部不可选）
+      // ★【罡拳】限定相邻目标：借刀等外部指定的目标也必须仍是相邻角色
+      if (adjacentOnly && targets.indexOf(target) < 0) {
+        if (SGS.log) SGS.log('【罡拳】：只能指定相邻角色为目标。', 'warn');
+        return false;
+      }
+      // 相邻多目标：从使用者向每个目标各拉一条黄线（跳出 selectTarget 的自动指定）
+      if (adjacentOnly && !opts.consumed) {
+        const all = [target].concat(extraTargets || []);
+        if (this.ui && typeof this.ui.showTargetLines === 'function') {
+          this.ui.showTargetLines(attacker, all);
+        } else if (this.ui && typeof this.ui.showTargetLine === 'function') {
+          all.forEach((t) => { if (t && t !== attacker) this.ui.showTargetLine(attacker, t); });
+        }
+        await SGS.sleep(attacker && attacker.isHuman ? 300 : 100);
       }
 
       // 先让牌从来源平滑飞入展示区（此时它仍在手牌 DOM 里，起点最准）
@@ -3969,11 +4108,15 @@
           { dmg: dmg, dmgType: dmgType, card: real });
       }
 
-      // ★【方天画戟】：同一张【杀】对其余目标依次结算（牌已弃、次数已计）
+      // ★【方天画戟】/【罡拳】相邻多目标：同一张【杀】对其余目标依次结算
+      //   （牌已弃、次数已计）。转化属性 / 相邻限制 / 技能名与 friendly 一并传递，
+      //   否则【罡拳】的其余目标会丢掉火焰伤害与转化展示名。
       for (const extra of extraTargets) {
         if (this.over) break;
         await this.useSha(attacker, card, viaSkill, extra,
-          { consumed: true, noShaCount: true });
+          { consumed: true, noShaCount: true,
+            convertTo: convertTo || undefined, skillName: opts.skillName,
+            adjacentOnly: adjacentOnly, friendly: friendly });
       }
 
       // ★「使用后」：这张【杀】**完整结算完毕**（含所有目标 / 追加结算）。
@@ -4531,9 +4674,21 @@
       }
       // ★ 用 matchesRespond 判定：火杀 / 雷杀直接响应 need='sha' 不是技能转化，
       //   否则会被误写成「发动【咆哮】将【火杀】当【杀】打出」。
-      return answer
-        ? { card: answer, viaSkill: !SGS.Cards.matchesRespond(answer, need) }
-        : null;
+      if (!answer) return null;
+      const direct = SGS.Cards.matchesRespond(answer, need);
+      // ★ 转化响应（龙魂 ♦→火杀 / ♣→闪、龙胆、罡拳 装备→火杀…）：补回对应的
+      //   conversion，供调用方（借刀杀人的火杀属性 / 相邻限制等）识别。
+      let conv = null;
+      if (!direct && target && target.skill &&
+          Array.isArray(target.skill.conversions)) {
+        conv = target.skill.conversions.find((c) =>
+          c && c.to === need &&
+          (c.scenes || ['play']).indexOf('respond') >= 0 &&
+          SGS.Cards.matchesFrom(answer, c.from) &&
+          (typeof target.canUseAsType !== 'function' ||
+            target.canUseAsType(answer, c.to))) || null;
+      }
+      return { card: answer, viaSkill: !direct, conversion: conv };
     }
 
     /**
@@ -4608,7 +4763,24 @@
         typeof source.hook === 'function')
         ? Math.max(0, Number(source.hook('shaDamageAmp', this, target, opts)) || 0)
         : 0;
-      const before = amount + fireBonus + gudingBonus + ampBonus + pojunBonus;
+      // ★「彼此首次伤害 +1」（【魔吕布·狂魔】）：对来源与目标双方都询问
+      //   hook('damagePairAmp', game, other, dmgType, opts, role)；
+      //   狂魔通常是其中一方（魔吕布），由他按自己是来源 / 受击者分别记
+      //   「本回合首次」；铁索传导同样生效（不受 chainFixed 限制）。
+      let pairAmp = 0;
+      if (!asLoss && source && target) {
+        try {
+          if (typeof source.hook === 'function') {
+            pairAmp += Math.max(0, Number(await source.hook('damagePairAmp',
+              this, target, dmgType, opts, 'source')) || 0);
+          }
+          if (target !== source && typeof target.hook === 'function') {
+            pairAmp += Math.max(0, Number(await target.hook('damagePairAmp',
+              this, source, dmgType, opts, 'target')) || 0);
+          }
+        } catch (e) { /* 技能异常不影响伤害结算 */ }
+      }
+      const before = amount + fireBonus + gudingBonus + ampBonus + pojunBonus + pairAmp;
       const cap = (asLoss || armorNegated || !SGS.Equipment)
         ? Infinity : SGS.Equipment.damageCap(target);
       const total = before > cap ? cap : before;
@@ -4632,6 +4804,7 @@
         if (fireBonus) txt += '（【藤甲】火焰伤害 +1）';
         if (ampBonus) txt += '（技能加伤 +' + ampBonus + '）';
         if (pojunBonus) txt += '（【破军】伤害 +1）';
+        if (pairAmp) txt += '（【狂魔】伤害 +1）';
         if (capped) txt += '（【白银狮子】将 ' + before + ' 点伤害减至 ' + total + ' 点）';
         SGS.log(txt + '，体力 ' + Math.max(0, target.hp) + '/' + target.maxHp + '。', 'dmg');
       }
@@ -5304,6 +5477,32 @@
         const mate = this.teammatesOf(player, true)[0];
         if (mate && typeof mate.hook === 'function') {
           await mate.hook('onMateDeath', this, player);
+        }
+      }
+      // ★ 阵亡通知（角色技能）：
+      //   · 死者自己 hook('onSelfDeath')：清理自己挂在别人身上的标记等
+      //     （【魔吕布·狂魔】）
+      //   · 其他存活角色 hook('onOtherDeath', game, dead, killer)：
+      //     【魔吕布·狂魔】「狂」角色死亡后重新指定、击杀者获得其所有「炁」；
+      //     胜负已定（这一死直接结束对局）时不再触发重新指定。
+      if (!this.over && !this.aborted) {
+        const list = Array.isArray(this.players) ? this.players : [];
+        if (player.skill && typeof player.skill.onSelfDeath === 'function') {
+          try { await player.hook('onSelfDeath', this, killer || null); } catch (e) { /* 忽略 */ }
+        }
+        const willEnd = this.identityMode
+          ? !!(SGS.Junzheng && typeof SGS.Junzheng.evaluateWinner === 'function' &&
+              SGS.Junzheng.evaluateWinner(list.length ? list : [player]))
+          : this.teamMode
+            ? (typeof this.wipedTeam === 'function' && !!this.wipedTeam())
+            : (list.filter((x) => x && !x.dead).length <= 1);
+        if (!willEnd) {
+          for (const q of list) {
+            if (!q || q === player || q.dead) continue;
+            if (!q.skill || typeof q.skill.onOtherDeath !== 'function') continue;
+            try { await q.hook('onOtherDeath', this, player, killer || null); }
+            catch (e) { /* 忽略 */ }
+          }
         }
       }
       // 展示区入场动画约 350ms；播完后再等 1 秒才结算胜负

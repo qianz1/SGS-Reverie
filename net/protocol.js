@@ -121,7 +121,10 @@
       mark: c.mark || null,
       // ★ 转化牌（【国色】♦ 当【乐不思蜀】进判定区）：客机要按当作的牌显示
       //   判定区标记与「当【X】」小字，实体牌面仍是 original
-      asType: c.asType || null, asName: c.asName || null
+      asType: c.asType || null, asName: c.asName || null,
+      // ★ 初始手牌「炁」（【魔吕布·夺炁】）：归属座位号；客机手牌角标 /
+      //   角色技能判断「上一张牌是否为炁」都靠它
+      qi: (c.qi != null) ? c.qi : null
     };
   }
   P.plainCard = plainCard;
@@ -487,6 +490,11 @@
       // ★【先辅】：标记挂在哪名角色身上 + 是谁的技能目标（客机不结算，
       //   只用于显示 / 角色信息）
       xianfuSeat: (p.xianfuSeat != null) ? p.xianfuSeat : null,
+      // ★【魔吕布】：入魔状态 / 「狂」搭档座位 / 上一张使用的牌是否为「炁」
+      //   （客机技能按钮置灰与罡拳转化判定需要）
+      kuangActive: !!p.kuangActive,
+      kuangSeat: (p.kuangSeat != null) ? p.kuangSeat : null,
+      lastUsedWasQi: !!p.lastUsedWasQi,
       // ★【穿屋】：技能顺序 + 本回合失掉的技能（客机的剑合按钮要靠它置灰）
       zhanghua: p.zhanghuaState ? {
         order: (p.zhanghuaState.order || []).slice(),
@@ -651,6 +659,10 @@
       });
       p.marks = Object.assign({}, d.marks || {});
       p.xianfuSeat = (d.xianfuSeat != null) ? d.xianfuSeat : null;
+      // ★【魔吕布】：客机 UI 的技能按钮状态
+      p.kuangActive = !!d.kuangActive;
+      p.kuangSeat = (d.kuangSeat != null) ? d.kuangSeat : null;
+      p.lastUsedWasQi = !!d.lastUsedWasQi;
       p.zhanghuaState = d.zhanghua ? {
         order: (d.zhanghua.order || []).slice(),
         off: Object.assign({}, d.zhanghua.off || {})

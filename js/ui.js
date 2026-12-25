@@ -192,6 +192,8 @@
       .filter((name) => !isSkillLost(player, name))
       .map((name) => {
       const convs = skillConversionsFor(player, scene, need, name);
+      // ★ 场景过滤后 convs 为空 = 这个技能在该场景没有可用转化（如【罡拳】
+      //   火杀仅 scenes:['play']：响应借刀杀人 / 南蛮入侵 / 决斗时按钮直接置灰）。
       const canConvert = convs.some((c) =>
         conversionUsable(player, c, scene, noShaCount) &&
         pool.some((h) => SGS.Cards.matchesFrom(h, c.from) &&
@@ -212,7 +214,8 @@
    */
   function pushSkillButtons(list, ui, pd, scene, need, opts) {
     opts = opts || {};
-    const states = skillButtonStates(pd.player, scene, need, opts.noShaCount, pd.game);
+    const states = skillButtonStates(pd.player, scene, need, opts.noShaCount,
+      pd.game);
     states.forEach((st) => {
       if (st.enabled && !opts.forceDisabled) {
         // 「可以」类主动技 → 选牌转化；一次性主动技（涅槃）→ 直接发动
@@ -1436,12 +1439,82 @@
       probe.src = url;
     }
 
-    /** 三张氛围底图：主界面 1 / 选将界面 2 / 战斗界面 3。
+    /**
+     * ★ 主界面底图轮换：先在 background1a.webp / background1b.webp 中随机选一张
+     *   展示，随后两张定时交叉淡入淡出轮换（先预加载另一张，避免切换闪烁）。
+     *   两张都加载失败 → 保持纯 CSS 水墨远山回退。定时器 unref（Node 自测退出）。
+     */
+    startModeBgRotation() {
+      const MODE_BG_ROTATE_MS = 7000;
+      const MODE_BG_FADE_MS = 580;
+      const wrap = $('mode-bg-wrap');
+      const img = $('mode-bg');
+      if (this._modeBgTimer && typeof clearTimeout === 'function') {
+        clearTimeout(this._modeBgTimer);
+        this._modeBgTimer = null;
+      }
+      if (!wrap || !img || typeof Image === 'undefined') return;
+      const urls = [
+        'assets/backgrounds/background1a.webp',
+        'assets/backgrounds/background1b.webp'
+      ];
+      const first = Math.random() < 0.5 ? 0 : 1;
+      const order = [urls[first], urls[1 - first]];
+      const probe = (url, cb) => {
+        const p = new Image();
+        p.onload = () => cb(true);
+        p.onerror = () => cb(false);
+        p.src = url;
+      };
+      let cur = 0;
+      let shown = false;
+      const show = (idx, instant) => {
+        if (instant || !shown) {
+          img.src = order[idx];
+          if (wrap.classList) wrap.classList.add('has-art');
+          if (img.classList) img.classList.remove('bg-switching');
+          shown = true;
+          return;
+        }
+        if (img.classList) img.classList.add('bg-switching');
+        const swap = () => {
+          img.src = order[idx];
+          if (img.classList) img.classList.remove('bg-switching');
+        };
+        if (typeof setTimeout === 'function') setTimeout(swap, MODE_BG_FADE_MS);
+        else swap();
+      };
+      const scheduleTick = () => {
+        if (typeof setTimeout !== 'function') return;
+        this._modeBgTimer = setTimeout(() => {
+          cur = 1 - cur;
+          show(cur, false);
+          scheduleTick();
+        }, MODE_BG_ROTATE_MS);
+        if (this._modeBgTimer && typeof this._modeBgTimer.unref === 'function') {
+          this._modeBgTimer.unref();
+        }
+      };
+      probe(order[0], (ok0) => {
+        if (ok0) {
+          show(0, true);
+          probe(order[1], (ok1) => { if (ok1) scheduleTick(); });
+          return;
+        }
+        // 随机到的第一张加载失败：尝试另一张，能显示就显示（不轮换）
+        probe(order[1], (ok1) => {
+          if (!ok1) return;
+          cur = 1;
+          show(1, true);
+        });
+      });
+    }
+
+    /** 三张氛围底图：主界面 1a/1b 随机+轮换 / 选将界面 2 / 战斗界面 3。
      *  战斗底图额外给 #app 打 .battle-art-on，用来隐藏原 CSS 远山 / 水纹，
      *  避免纹理叠在照片上发脏；加载失败则保持原来的纯 CSS 远景。 */
     probeStartBackground() {
-      this.probeBackground('mode-bg-wrap', 'mode-bg',
-        'assets/backgrounds/background1.webp');
+      this.startModeBgRotation();
       this.probeBackground('start-bg-wrap', 'start-bg',
         'assets/backgrounds/background2.webp');
       this.probeBackground('battle-bg-wrap', 'battle-bg',
@@ -3252,8 +3325,13 @@
       const names = marks ? Object.keys(marks) : [];
       if (!names.length) return '';
       const e = esc || ((s) => String(s == null ? '' : s));
-      return '<div class="hi-marks">标记：' + names.map((n) =>
-        e((marks[n] && marks[n].suit) || '') + e(n)).join(' · ') + '</div>';
+      return '<div class="hi-marks">标记：' + names.map((n) => {
+        const suit = String((marks[n] && marks[n].suit) || '');
+        // ★ 标记字符已是名称的一部分时不再重复（如「狂」/「辅」→「狂」「先辅」，
+        //   不再显示成「狂狂」「辅先辅」）；花色 / 其它独立符号（♠紫微）照旧保留。
+        const glyph = (suit && String(n).indexOf(suit) < 0) ? e(suit) : '';
+        return glyph + e(n);
+      }).join(' · ') + '</div>';
     }
 
     /**
@@ -3672,7 +3750,7 @@
       box.innerHTML = names.map((n) => {
         const m = marks[n] || {};
         return '<span class="hm-token" data-tone="' + escText(m.tone || '') + '"' +
-          ' title="法箓·' + escText(n) + '（' + escText(m.suit || '') + '）' +
+          ' title="' + escText(m.prefix || '法箓') + '·' + escText(n) + '（' + escText(m.suit || '') + '）' +
           (m.desc ? '：' + escText(m.desc) : '') + '">' +
           '<i class="hm-suit">' + escText(m.suit || '') + '</i></span>';
       }).join('');
@@ -4021,12 +4099,18 @@
       //   flipInsertIntoHand 会临时置 suppress（它自己已做让位，避免叠加）。
       const handFlipBefore = this._handFlipSuppress ? null : this.captureHandRects();
       // ★ 角色技能可给手牌牌面加提示角标（【荀攸·百出】：新组合）
+      // ★【魔吕布·夺炁】初始手牌「炁」：所有角色的初始手牌都有归属标记
+      //   `card.qi`，与「新组合」同款手牌牌面角标（只显示在自己的手牌区）。
       const handBadgeOf = (c) => {
         const sk = me && me.skill;
+        let skillBadge = null;
         if (sk && typeof sk.handBadge === 'function') {
-          try { return sk.handBadge(me, c) || null; } catch (e) { return null; }
+          try { skillBadge = sk.handBadge(me, c) || null; } catch (e) { skillBadge = null; }
         }
-        return null;
+        const qi = !!(c && c.qi != null);
+        if (qi && skillBadge) return skillBadge + '·炁';
+        if (qi) return '炁';
+        return skillBadge;
       };
       const handOpts = (c) => {
         if (choiceCardsMode) {
@@ -5589,8 +5673,12 @@
 
       } else if (pd.mode === 'target') {
         // ★ 选目标期间技能不能中途发动，但全部技能按钮仍完整展示（灰色占位）
-        const list = [{ label: pd.cancelLabel ||
-          '取消选择目标', onClick: () => this.finish(null) }];
+        //   ★ noCancel：强制选择（如【狂魔】「狂」角色死亡后必须重新指定）不显示取消
+        const list = [];
+        if (!pd.noCancel) {
+          list.push({ label: pd.cancelLabel ||
+            '取消选择目标', onClick: () => this.finish(null) });
+        }
         pushSkillButtons(list, this, pd, 'play', null, { forceDisabled: true });
         this.setActions(list, { noSkillPlaceholder: true });
 
@@ -5632,9 +5720,9 @@
             cls: 'primary',
             disabled: n < (pd.min || 1),
             onClick: () => this.confirmChainTargets()
-          },
-          { label: '取消', onClick: () => this.finish(null) }
+          }
         ];
+        if (!pd.noCancel) list.push({ label: '取消', onClick: () => this.finish(null) });
         pushSkillButtons(list, this, pd, 'play', null, { forceDisabled: true });
         this.setActions(list, { noSkillPlaceholder: true });
 
@@ -7135,7 +7223,9 @@
       return new Promise((resolve) => {
         this.pending = {
           mode: 'target', player: user, card, targets, game, resolve,
-          cancelLabel: opts.cancelLabel || null
+          cancelLabel: opts.cancelLabel || null,
+          // ★ noCancel：强制选择（如【狂魔】重新指定「狂」角色），隐藏取消按钮
+          noCancel: !!opts.noCancel
         };
         this.setHint(opts.hint || ('【' + card.name +
           '】请选择目标：点击高亮的角色卡（1v1 也需选择），或取消。'));
@@ -7842,6 +7932,8 @@
         this.pending = {
           mode: 'chainTargets', player: user, card, targets, game, resolve,
           min: min, max: max, picked: [],
+          // ★ noCancel：强制选择（如【狂魔】「狂」角色死亡后必须重新指定），不显示取消按钮
+          noCancel: !!(opts && opts.noCancel),
           // ★ pickSpec：可序列化的「候选怎么算」描述（联机也能传过去）。
           //   { kind: 'borrow' } → 选完第一人后，候选换成其【杀】的攻击范围；
           //   { kind: 'male' }   → 候选恒为男性角色（离间）。

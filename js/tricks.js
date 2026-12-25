@@ -187,6 +187,11 @@
     if (SGS.Cards.defs[card.type] && SGS.Cards.defs[card.type].responseOnly) {
       return { ok: false, reason: '【无懈可击】只能在锦囊生效前作为响应打出。' };
     }
+    // ★【魔吕布·夺炁】开局前额外出牌阶段：不能使用延时锦囊牌（含转化当延时锦囊）
+    if (game && game.forbidDelayedTrick &&
+        SGS.Cards.isDelayed(SGS.Cards.effType(card) || card.type)) {
+      return { ok: false, reason: '当前不能使用延时锦囊牌。' };
+    }
     const mode = SGS.Cards.targetOf(card.type).mode;
     const targets = targetsFor(game, user, card);
     if (mode === 'self') {
@@ -736,11 +741,21 @@
     }
     // ★ 把「借刀使用者 / 被指定出杀的目标」交给响应层：AI 判断
     //   「被迫对队友出杀」时需要——队友没【闪】就不出杀（宁可交武器）。
-    const res = await game.askRespond(target, 'sha', '借刀杀人', {
+    let res = await game.askRespond(target, 'sha', '借刀杀人', {
       borrow: { user: user, other: other }
     });
+    // ★ 规则层复核：借刀杀人只要求对指定的**一名**角色使用【杀】；
+    //   转化出的【杀】若固定以相邻角色为目标（【罡拳】火杀），与借刀指定的
+    //   单一目标不符 → 不能这样出杀，视为未使用【杀】（【罡拳】本身也只在
+    //   出牌阶段 scenes:['play'] 可用，响应场景不会提供该转化）。
+    if (res && res.conversion && res.conversion.adjacentOnly) {
+      res = null;
+    }
     if (halted(game)) return;
     if (res) {
+      const conv = res.conversion || null;
+      const convertTo = conv && conv.asType ? conv.asType : null;
+      const useName = convertTo ? SGS.Cards.nameOf(convertTo) : '杀';
       // ★ 目标真的使用【杀】：把黄线从目标角色再拉到另一名角色
       //   （与借刀使用阶段那条同轨，走 lane 1 便于和第一条区分）
       if (game.ui && typeof game.ui.showTargetLine === 'function') {
@@ -758,18 +773,30 @@
       } else {
         usedShaCard = sha;
         await game.presentCard(sha, target, {
-          dest: 'showcase', asName: res.viaSkill ? '杀' : null
+          dest: 'showcase', asName: res.viaSkill ? useName : null
         });
         await game.discardConsumed(target, sha);
         // ★【涯角】：回合外被【借刀杀人】迫使使用【杀】后触发
         await game.noteCardPlayed(target, sha, 'use');
+        // ★「使用结算前」：借刀迫使使用【杀】同样是一次「使用」（【罡拳】
+        //   记「上一张使用的牌」等通用使用前钩子需要收到通知）。
+        if (typeof game.beforeUseCardSettle === 'function') {
+          await game.beforeUseCardSettle(target, sha, {
+            suit: sha.suit || '', asType: 'sha', targets: [other],
+            cards: [sha], skillName: conv && conv.skill ? conv.skill : null
+          });
+        }
       }
-      log(target.name + ' 对 ' + other.name + ' 使用【杀】（【借刀杀人】）。', 'sha');
+      log(target.name + ' 对 ' + other.name + ' 使用【' + useName + '】（【借刀杀人】）。', 'sha');
       // ★ AI 优化：被迫对**队友**出杀 → friendly 标记。AI 侧据此跳过破军 /
       //   青龙偃月刀 / 贯石斧 / 玉清增伤等有害或干扰选项（真人有自己的面板）。
       const friendly = !!(!SGS.isDecider(target) && game.teamMode &&
         typeof SGS.aiAlly === 'function' && SGS.aiAlly(game, target, other));
-      await game.useSha(target, sha, false, other, { consumed: true, friendly });
+      const shaOpts = { consumed: true, friendly: friendly };
+      if (convertTo) shaOpts.convertTo = convertTo;
+      if (conv && conv.skill) shaOpts.skillName = conv.skill;
+      if (conv && conv.adjacentOnly) shaOpts.adjacentOnly = true;
+      await game.useSha(target, sha, !!res.viaSkill, other, shaOpts);
       // ★「使用后」：借刀杀人的强制出杀同样走「使用牌完整结算完毕」通知
       //   （useSha 的 consumed 分支不会再重复调用，这里补一次）。
       if (usedShaCard && typeof game.settleUsedCard === 'function') {
