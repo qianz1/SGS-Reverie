@@ -9,6 +9,25 @@
 
   const $ = (id) => document.getElementById(id);
 
+  /** 立绘 / 素材地址是否为视频文件（mp4 / webm / ogv / mov） */
+  function isVideoArt(url) {
+    return /\.(mp4|webm|ogv|mov)(?:[?#].*)?$/i.test(String(url || ''));
+  }
+
+  /**
+   * 角色立绘标签：图片输出 <img>，视频文件输出静音循环自动播放的 <video>。
+   * 两者共用 .hero-art 类名，尺寸 / 圆角 / 覆盖与图片版式完全一致。
+   */
+  function heroArtTag(url, cls, extra) {
+    const c = escText(cls || 'hero-art');
+    const u = escText(url);
+    if (isVideoArt(url)) {
+      return '<video class="' + c + '" src="' + u + '" autoplay muted loop ' +
+        'playsinline preload="auto"' + (extra || '') + '></video>';
+    }
+    return '<img class="' + c + '" src="' + u + '" alt=""' + (extra || '') + '>';
+  }
+
   /**
    * 「可以」类主动技能：
    * 技能描述含「可以」（或显式 active:true）且声明了 conversions 时，
@@ -910,7 +929,40 @@
       }
       Object.keys(SGS.Characters).forEach((id) => {
         const file = SGS.characterImageFile(SGS.Characters[id]);
-        if (file) probe('assets/characters/' + file, this.art.characters, id);
+        if (!file) return;
+        const url = 'assets/characters/' + file;
+        if (isVideoArt(file)) {
+          // ★ 视频立绘（如 .mp4）：用 <video> 预加载首帧，成功才登记进 art，
+          //   失败保持 CSS 卡面回退（与图片 onerror 同口径）。
+          if (typeof document === 'undefined' ||
+              typeof document.createElement !== 'function') return;
+          const v = document.createElement('video');
+          v.muted = true;
+          v.loop = true;
+          v.playsInline = true;
+          v.preload = 'auto';
+          let done = false;
+          const ok = () => {
+            if (done) return;
+            done = true;
+            self.art.characters[id] = url;
+            if (self.game) self.render(self.game);
+            if (typeof self.renderCharPicker === 'function') self.renderCharPicker();
+            try {
+              if (SGS.Net && SGS.Net.RoomUI && SGS.Net.RoomUI._pick &&
+                  typeof SGS.Net.RoomUI.renderPick === 'function') {
+                SGS.Net.RoomUI.renderPick();
+              }
+            } catch (e) { /* 未进入房间 */ }
+          };
+          if (typeof v.addEventListener === 'function') {
+            v.addEventListener('loadeddata', ok);
+            v.addEventListener('error', () => {});
+          }
+          v.src = url;
+          return;
+        }
+        probe(url, this.art.characters, id);
       });
     }
 
@@ -1789,7 +1841,7 @@
           ' data-id="' + escText(c.id) + '"' +
           ' style="--name-scale:' + (1 / len).toFixed(4) +
           ';--hp-pips:' + Math.max(1, c.maxHp || 1) + '">' +
-          (artUrl ? '<img class="hero-art" src="' + escText(artUrl) + '" alt="">' : '') +
+          (artUrl ? heroArtTag(artUrl, 'hero-art') : '') +
           '<div class="hero-faction" data-faction="' + escText(faction) + '">' +
             escText(faction) + '</div>' +
           '<div class="hero-name">' + escText(shown) + '</div>' +
@@ -3695,7 +3747,7 @@
       // 角色图片：探测成功才设置 src 并启用 has-art；失败保持 CSS 绘制。
       // 只在 src 变化时重设，避免每次 render 都重新加载 / 闪烁。
       const hero = $(prefix + '-area');
-      const artEl = $(prefix + '-art');
+      let artEl = $(prefix + '-art');
       if (!hero || !artEl) return;
       const artUrl = (this.art.characters[p.char.id]) || '';
       // ★ 名字竖排在左侧、紧接势力图标下方，字号固定与势力一致。
@@ -3705,11 +3757,45 @@
         hero.style.setProperty('--name-scale', (1 / len).toFixed(4));
         hero.style.setProperty('--hp-pips', String(Math.max(1, p.maxHp || 1)));
       }
+      // ★ 立绘支持图片（<img>）与视频（<video>，mp4/webm…）：按当前素材类型
+      //   就地替换标签（保留 id / class / 在角色框里的位置），CSS 版式不变。
+      const wantVideo = isVideoArt(artUrl);
+      const curTag = String(artEl.tagName || '').toLowerCase();
+      if ((wantVideo && curTag !== 'video') || (!wantVideo && curTag === 'video')) {
+        if (typeof document !== 'undefined' &&
+            typeof document.createElement === 'function' && artEl.parentNode) {
+          const next = document.createElement(wantVideo ? 'video' : 'img');
+          next.id = artEl.id || (prefix + '-art');
+          next.className = artEl.className || 'hero-art';
+          if (wantVideo) {
+            next.muted = true;
+            next.loop = true;
+            next.playsInline = true;
+            next.autoplay = true;
+            next.setAttribute('muted', '');
+            next.setAttribute('loop', '');
+            next.setAttribute('playsinline', '');
+            next.setAttribute('autoplay', '');
+          } else {
+            next.setAttribute('alt', '');
+          }
+          artEl.parentNode.replaceChild(next, artEl);
+          artEl = next;
+        }
+      }
       if (artEl.dataset.art !== artUrl) {
         artEl.dataset.art = artUrl;
         artEl.style.display = '';
         hero.classList.remove('has-art');
-        if (artUrl) artEl.src = artUrl;
+        if (artUrl) {
+          artEl.src = artUrl;
+          if (isVideoArt(artUrl) && typeof artEl.play === 'function') {
+            try {
+              const pr = artEl.play();
+              if (pr && typeof pr.catch === 'function') pr.catch(() => {});
+            } catch (e) { /* 自动播放受限时忽略 */ }
+          }
+        }
       }
       if (artUrl) hero.classList.add('has-art');
       else hero.classList.remove('has-art');
@@ -6191,6 +6277,11 @@
       if (pd.mode === 'pick' && pd.allowEquip && pd.player === pd.game.human) {
         const card = pd.player.equips && pd.player.equips[slotKey];
         if (!card) return;
+        // ★ 通用选牌过滤器对装备栏同样生效（如【锦织】本次弃牌须同色）
+        if (pd.pickFilter && !pd.pickFilter(card, pd)) {
+          this.log(pd.rejectHint || '这张牌不能用于当前选择。', 'warn');
+          return;
+        }
         const arr = Array.isArray(pd.equipSelected) ? pd.equipSelected : [];
         const i = arr.indexOf(card.id);
         const total = pd.selected.length + arr.length;

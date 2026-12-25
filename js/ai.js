@@ -62,6 +62,28 @@
     }
 
     /**
+     * ★（AI 优化）【荀攸·百出】「新组合」：这张手牌的花色 + 类型（基本 / 装备）
+     *   组合本局尚未使用过（与手牌区「新组合」角标同源：skill.handBadge）。
+     *   AI 优先用这类基本牌 / 装备牌，结算时即可记录一张新的锦囊牌。
+     */
+    baichuNewCombo(player, card) {
+      if (!player || !card) return false;
+      const sk = player.skill;
+      if (!sk || typeof sk.handBadge !== 'function') return false;
+      if (SGS.Cards.isTrick(card.type || '')) return false;  // 只认基本牌 / 装备牌
+      let badge = null;
+      try { badge = sk.handBadge(player, card); } catch (e) { badge = null; }
+      return badge === '新组合';
+    }
+
+    /** 候选牌里优先取「新组合」的那张（没有就按原顺序取第一张） */
+    pickNewComboFirst(player, list) {
+      const arr = (list || []).filter(Boolean);
+      if (!arr.length) return null;
+      return arr.find((c) => this.baichuNewCombo(player, c)) || arr[0] || null;
+    }
+
+    /**
      * ★ 拆顺类（【顺手牵羊】/【过河拆桥】）此刻有没有「该拆的牌」的目标：
      *   · 敌人 → 只认手牌区 / 装备区（绝不替他拆判定区里的乐 / 兵 / 闪电）；
      *   · 队友 → 只认判定区（帮他解控），能改判的队友（【鬼才】）不用帮。
@@ -716,7 +738,8 @@
       // 1) 受伤就吃桃（满血不吃）；★【龙魂】没有真【桃】时可用 ♥ 当【桃】
       let guard = 0;
       while (player.hp < player.maxHp && guard++ < 10) {
-        const tao = player.findByType('tao')[0];
+        // ★【百出】新组合的【桃】优先吃
+        const tao = this.pickNewComboFirst(player, player.findByType('tao'));
         const converted = tao ? null : this.pickConverted(player, 'play', 'tao');
         if (!tao && !converted) break;
         if (tao) {
@@ -807,7 +830,7 @@
       //        所以不会违背角色自己的出牌策略（♥ 冻结、连弩优先等）。
       guard = 0;
       while (guard++ < 6 && player.hp < player.maxHp) {
-        const tao = player.findByType('tao')[0];
+        const tao = this.pickNewComboFirst(player, player.findByType('tao'));
         if (!tao) break;
         await g.useTao(player, tao);
         await SGS.sleep(300);
@@ -1280,7 +1303,19 @@
           return armors.find((c) => c.type !== 'baiyinshizi') || armors[0];
         }
       }
-      return own.find((c) => !equips[SGS.Equipment.slotOf(c.type)]) || null;
+      const slotOf = SGS.Equipment.slotOf;
+      const empty = own.filter((c) => !equips[slotOf(c.type)]);
+      if (empty.length) return this.pickNewComboFirst(player, empty);
+      // ★（AI 优化）【百出】新组合装备牌：装备槽已满也优先顶掉一件来触发
+      //   【百出】记录新组合（本回合还要用的【诸葛连弩】不让位）。
+      const crossbowNeeded = !!(equipped && equipped.type === 'zhugeliannu' &&
+        (((player.hand || []).filter((c) => c && SGS.Cards.isSha(c.type) &&
+          !this.heartBlocked(player, c)).length >= 2) ||
+          (SGS.Equipment && SGS.Equipment.wantsCrossbow &&
+            SGS.Equipment.wantsCrossbow(player))));
+      const fresh = own.filter((c) => this.baichuNewCombo(player, c) &&
+        !(crossbowNeeded && slotOf(c.type) === 'weapon'));
+      return fresh[0] || null;
     }
 
     /**
@@ -1470,7 +1505,9 @@
     pickJiu(player) {
       const list = (player && typeof player.findByType === 'function')
         ? player.findByType('jiu') : [];
-      return (list || []).find((c) => !this.heartBlocked(player, c)) || null;
+      const ok = (list || []).filter((c) => !this.heartBlocked(player, c));
+      // ★【百出】新组合的【酒】优先喝
+      return this.pickNewComboFirst(player, ok);
     }
 
     /**
@@ -1516,8 +1553,11 @@
         .filter((c) => !this.heartBlocked(player, c))
         .filter((c) => targets.some((t) => this.shaLandsOn(player, t, c)));
       const score = (c) => (SGS.Cards.isSha(c.type) ? 0 : 1);
-      // ★【渐营】：能接上上一张牌花色 / 点数的【杀】优先
+      // ★【百出】新组合的【杀】优先；其次【渐营】接花色 / 点数；再其后真杀优先
       usable.sort((a, b) => {
+        const fa = this.baichuNewCombo(player, a) ? 0 : 1;
+        const fb = this.baichuNewCombo(player, b) ? 0 : 1;
+        if (fa !== fb) return fa - fb;
         const ja = this.jianyingHit(player, a) ? 0 : 1;
         const jb = this.jianyingHit(player, b) ? 0 : 1;
         if (ja !== jb) return ja - jb;
@@ -1601,7 +1641,13 @@
         list = other;
       }
       const score = (c) => (c.type === 'shan' ? 0 : 1);
-      list.sort((a, b) => score(a) - score(b));
+      // ★【百出】新组合的【闪】优先用（响应【杀】使用【闪】同样触发百出）
+      list.sort((a, b) => {
+        const fa = this.baichuNewCombo(target, a) ? 0 : 1;
+        const fb = this.baichuNewCombo(target, b) ? 0 : 1;
+        if (fa !== fb) return fa - fb;
+        return score(a) - score(b);
+      });
       return list[0] || null;
     }
 
@@ -1880,7 +1926,9 @@
      *   Game.brink() 会校验花色 / 技能钩子后按【桃】结算。
      */
     async brink(player) {
-      const real = player.findByType('tao')[0] || player.findByType('jiu')[0];
+      // ★【百出】新组合的【桃】/【酒】优先（濒死使用同样触发百出）
+      const real = this.pickNewComboFirst(player, player.findByType('tao')) ||
+        this.pickNewComboFirst(player, player.findByType('jiu'));
       if (real) return real;
       const converted = this.pickConverted(player, 'brink', 'tao');
       if (converted) {

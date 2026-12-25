@@ -22,6 +22,10 @@
  *       但仍可触发 ③。
  *     · 真人选择记录哪张锦囊时，选项以卡牌形式显示在手牌区（隐藏真手牌、
  *       不显示花色点数；asCards，UI.choice）；奇策转化同理。
+ *     · ★ AI：① 优先记录**自己当前手牌里就有**的锦囊牌名（之后再用同名牌
+ *       可触发 ③ 摸牌 / 回血）；②【奇策】优先变为**已记录**的锦囊牌
+ *       （同样能触发 ③）；③ 优先使用「新组合」的基本牌 / 装备牌
+ *       （AI 侧 js/ai.js 的 baichuNewCombo）。
  *     · 手牌区牌面提示：UI 读 skill.handBadge(player, card) —— 手牌中
  *       「花色 + 类型」尚未记录过的手牌显示「新组合」角标（data-badge）。
  *
@@ -111,6 +115,17 @@
       });
       return (pick && pool.indexOf(pick) >= 0) ? pick : null;
     }
+    // ★（AI 优化）优先记录「自己当前手牌里拥有」的锦囊牌名：
+    //   之后用同名牌即可触发【百出】③（摸一张牌或回复 1 点体力）。
+    const inHand = {};
+    (player.hand || []).forEach((c) => {
+      if (c && SGS.Cards.isTrick(c.type)) inHand[c.type] = true;
+    });
+    const owned = pool.filter((t) => inHand[t]);
+    for (const t of AI_RECORD_PRIORITY) {
+      if (owned.indexOf(t) >= 0) return t;
+    }
+    if (owned.length) return owned[0];
     for (const t of AI_RECORD_PRIORITY) {
       if (pool.indexOf(t) >= 0) return t;
     }
@@ -251,13 +266,30 @@
     }));
   }
 
-  /** AI 选奇策要变的锦囊：残血先桃园，否则无中生有 */
+  /**
+   * AI 选奇策要变的锦囊：
+   *   ① 优先用【百出】已记录过的锦囊牌名（结算时再触发「摸一张牌或回复体力」）；
+   *   ② 没有已记录的可用锦囊才退回旧口径：残血先桃园，其次无中生有。
+   */
   function pickAiQiceTrick(game, player) {
+    const usable = normalTrickTypes().filter((t) => canQiceUse(game, player, t));
+    if (!usable.length) return null;
+    const preferOrder = (list) => {
+      const head = AI_RECORD_PRIORITY.filter((t) => list.indexOf(t) >= 0);
+      return head.concat(list.filter((t) => AI_RECORD_PRIORITY.indexOf(t) < 0));
+    };
+    const records = (player && player.baichuRecords) || [];
+    const recorded = usable.filter((t) => records.indexOf(t) >= 0);
+    if (recorded.length) {
+      const list = preferOrder(recorded);
+      if (player.hp < player.maxHp && player.hp <= 2 &&
+          list.indexOf('taoyuan') >= 0) return 'taoyuan';
+      return list[0];
+    }
     if (player.hp < player.maxHp && player.hp <= 2 &&
-        canQiceUse(game, player, 'taoyuan')) return 'taoyuan';
-    if (canQiceUse(game, player, 'wuzhong')) return 'wuzhong';
-    const list = normalTrickTypes().filter((t) => canQiceUse(game, player, t));
-    return list.length ? list[0] : null;
+        usable.indexOf('taoyuan') >= 0) return 'taoyuan';
+    if (usable.indexOf('wuzhong') >= 0) return 'wuzhong';
+    return usable[0];
   }
 
   async function runQice(game, player) {

@@ -17,6 +17,10 @@
  *       自己）；自己三项都不能执行 → 技能按钮置灰。被指定的角色若剩余
  *       两项都不能执行 → 无事发生。
  *     · ★ 第一次选择的面板带「取消」，点了等于没发动（尚未结算任何一项）。
+ *     · ★ AI（aiAfterCards：牌用到无可用时才发动）：
+ *       满足「自己与至少一名敌方连环 + 体力不小于 1 或有桃 / 酒」→ 选第一项
+ *       （废除判定区 + 自伤引火，沿铁索烧到被连的敌人）；否则选第二 / 三项
+ *       （弃闪 / 弃杀，优先少弃自己的牌）；然后令**手牌最多的敌方**选另一项。
  *     · 「废除判定区」= 整局：已有判定牌直接置入弃牌堆（不算弃置），
  *       之后不能再成为延时锦囊牌的目标（Game.listTargets 源头排除）；
  *       判定区位置显示一个「禁」字印记（judgeMarkHTML）。
@@ -151,6 +155,69 @@
     return usable.length ? usable[0].value : null;
   }
 
+  /* ── 烈誓 AI ─────────────────────────────────────────────── */
+
+  /** 存活敌方（阵营口径与 AI 的 isEnemy 一致） */
+  function aliveEnemies(game, player) {
+    const list = (game.players || []).filter((p) => p && p !== player &&
+      (typeof p.isDead === 'function' ? !p.isDead() : !p.dead));
+    return list.filter((p) => (game.ai && typeof game.ai.isEnemy === 'function')
+      ? game.ai.isEnemy(player, p)
+      : !(game.teamMode && typeof game.isTeammate === 'function' &&
+        game.isTeammate(player, p)));
+  }
+
+  /** 令「手牌最多的敌方」选择另一项（并列时优先体力更低者） */
+  function aiPickTarget(game, player) {
+    const foes = aliveEnemies(game, player);
+    if (!foes.length) return null;
+    return foes.slice().sort((a, b) =>
+      (((b.hand || []).length - (a.hand || []).length) ||
+        ((a.hp || 0) - (b.hp || 0))))[0];
+  }
+
+  function hasTaoOrJiu(player) {
+    return !!(player && (player.hand || []).some((c) => c &&
+      (c.type === 'tao' || c.type === 'jiu')));
+  }
+
+  /** AI 选第一项（废除判定区＋自伤引火）的条件：
+   *  自己处于连环状态、至少一名敌方处于连环状态、体力不小于 1 或有桃 / 酒。 */
+  function aiWantBan(game, player) {
+    if (!player || player.delayedBanned) return false;
+    if (!player.chained) return false;
+    if (!aliveEnemies(game, player).some((p) => p.chained)) return false;
+    return (player.hp || 0) >= 1 || hasTaoOrJiu(player);
+  }
+
+  /** AI 不选第一项时从第二项（弃闪）/ 第三项（弃杀）里挑：先少弃自己的牌，
+   *  一样多时把敌人手里更多的那种留给他弃。 */
+  function aiPickDiscard(game, player, usable) {
+    const shan = usable.find((c) => c.value === SHAN);
+    const sha = usable.find((c) => c.value === 'sha');
+    if (!shan && !sha) return null;
+    if (!shan) return 'sha';
+    if (!sha) return SHAN;
+    const hand = player.hand || [];
+    const nShan = hand.filter((c) => c && c.type === SHAN).length;
+    const nSha = hand.filter((c) => c && SGS.Cards.isSha(c.type)).length;
+    if (nShan !== nSha) return nShan < nSha ? SHAN : 'sha';
+    const foe = aiPickTarget(game, player);
+    const fh = (foe && foe.hand) || [];
+    const fShan = fh.filter((c) => c && c.type === SHAN).length;
+    const fSha = fh.filter((c) => c && SGS.Cards.isSha(c.type)).length;
+    return fSha >= fShan ? SHAN : 'sha';   // 选「弃闪」→ 对方只能选「弃杀」
+  }
+
+  /** AI 本次发动【烈誓】自己选的第一项；null = 不该发动 */
+  function aiPickFirst(game, player) {
+    const usable = pickChoices(player).filter((c) => !c.disabled);
+    if (!usable.length) return null;
+    const canBan = usable.some((c) => c.value === 'ban');
+    if (canBan && aiWantBan(game, player)) return 'ban';
+    return aiPickDiscard(game, player, usable);
+  }
+
   async function runLieShi(game, player) {
     if (!player || player.dead || game.over) return false;
     if (!canPickAny(player)) {
@@ -158,12 +225,18 @@
       return false;
     }
     // ① 自己先选一项（发动前的第一面板可以取消：此时还没有结算任何一项）
-    const first = await game.askChoice(player, {
-      name: '烈誓',
-      desc: '【烈誓】：请选择一项（随后令一名角色选择另一项）。',
-      choices: pickChoices(player),
-      cancelLabel: '取消'
-    });
+    //    ★ AI 不走 askChoice：按 aiPickFirst 的口径选（第一项有条件才选）
+    let first = null;
+    if (SGS.isDecider(player)) {
+      first = await game.askChoice(player, {
+        name: '烈誓',
+        desc: '【烈誓】：请选择一项（随后令一名角色选择另一项）。',
+        choices: pickChoices(player),
+        cancelLabel: '取消'
+      });
+    } else {
+      first = aiPickFirst(game, player);
+    }
     if (!first) return false;
     if (typeof game.announceSkill === 'function') game.announceSkill(player, '烈誓');
     log(player.name + ' 发动【烈誓】，选择：' + pickLabel(first) + '。', 'sys');
@@ -180,11 +253,8 @@
         cancelLabel: '取消'
       });
     } else {
-      target = pool.find((p) => p !== player &&
-        ((game.ai && typeof game.ai.isEnemy === 'function')
-          ? game.ai.isEnemy(player, p)
-          : !(game.teamMode && typeof game.isTeammate === 'function' &&
-            game.isTeammate(player, p)))) || null;
+      // ★ AI：令「手牌最多的敌方」选择另一项
+      target = aiPickTarget(game, player);
     }
     if (!target) return true;
 
@@ -356,13 +426,16 @@
         scenes: ['play'],
         once: false,          // 不限次数（用户口径）
         announce: false,      // 选完第一项再播技能大字
+        aiAfterCards: true,   // AI 等牌用到无可用时再发动（第 11 步）
         usable(player, scene, game) {
           if (!player || player.dead || !game) return false;
           // ★ 三项都付不出代价（判定区已废除 + 没有闪 + 没有杀）→ 按钮置灰
-          if (!canPickAny(player)) return false;
-          // AI 不主动发动：会自我残血 / 废掉判定区，收益交给真人判断
-          if (!SGS.isDecider(player)) return false;
-          return true;
+          return canPickAny(player);
+        },
+        aiChoice(game, player, scene) {
+          if (!game || !player || player.dead) return null;
+          if (!SGS.canUseSkillAction(player, '烈誓', scene || 'play', game)) return null;
+          return aiPickFirst(game, player) ? '烈誓' : null;
         },
         async run(game, player) {
           return await runLieShi(game, player);

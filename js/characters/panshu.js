@@ -28,6 +28,8 @@
  *            【杀】走 Game.useSha（consumed 模式）/ 虚拟【桃】直接回血 /
  *            虚拟【酒】置 jiuBuff。
  *     · X 由 Game.advanceTurn() 在轮次递增时对所有角色 resetRound() 清零。
+ *     · ★ 颜色约束只针对「本次发动」：每次发动各自独立选色，与上一次发动
+ *       无关；本轮第一次发动 X=0，不弃置任何牌，也不存在定颜色。
  *
  * 立绘 assets/characters/WU-PanShu.webp；语音 WU-PanShu_WeiYi0 / _JinZhi0
  * （文件后补，Audio.probeVoice 探测失败会静默跳过）。
@@ -130,37 +132,62 @@
 
   /**
    * 支付【锦织】的代价：弃 X 张同色牌 → 摸一张牌 → 本轮发动次数 +1。
-   * 真人在选牌面板里点（第一张定颜色，之后只放行同色），AI 取最不值钱的。
+   * ★ 颜色只约束「本次发动」：每次发动独立，与上一次发动弃了什么颜色无关。
+   *   X = 0（本轮第一次发动）不弃牌、不选牌、也无需定颜色；X ≥ 1 时真人点选
+   *   任意 X 张，所选牌彼此同色即可（本次第一张牌定本次的颜色，选完第一张后
+   *   仅放行同色牌；取消后重选可换颜色 / 取消则本次不发动）。AI 每次独立选
+   *   一个付得起的颜色取最不值钱的牌。
    * @returns {Promise<boolean>} 是否支付成功
    */
   async function payJinzhi(game, player, x) {
     if (!canPayCost(player, x)) return false;
     if (x > 0) {
-      const color = chooseColor(player, x);
-      if (!color) return false;
-      const pool = colorPool(player, color);
+      let color = '';
       let chosen = null;
       if (SGS.isDecider(player) && game.ui &&
           typeof game.ui.waitPick === 'function') {
+        // 本次可选的素材 = 手牌 + 装备区的全部牌（两种颜色都先放行，
+        // 由本次点选的第一张牌决定本次颜色，不继承上一次的选色）
+        const all = allCards(player);
         const byId = {};
-        pool.forEach((c) => { byId[String(c.id)] = c; });
+        all.forEach((c) => { if (c && c.id != null) byId[String(c.id)] = c; });
+        const pickedColor = (pd) => {
+          if (!pd) return '';
+          const sel = Array.isArray(pd.selected) ? pd.selected : [];
+          const eq = Array.isArray(pd.equipSelected) ? pd.equipSelected : [];
+          const firstId = sel.length ? sel[0] : (eq.length ? eq[0] : null);
+          const first = firstId != null ? byId[String(firstId)] : null;
+          return first ? colorOf(first) : '';
+        };
         const ids = await game.ui.waitPick(player, game, {
           minPick: x, maxPick: x, allowEquip: true,
           confirmLabel: '发动', cancelLabel: '取消',
+          rejectHint: '【锦织】：本次弃置的牌必须颜色相同。',
           filter: (c, pd) => {
-            const sel = (pd && pd.selected) || [];
-            const first = sel.length ? byId[String(sel[0])] : null;
-            return colorOf(c) === (first ? colorOf(first) : color);
+            if (!c) return false;
+            const col = colorOf(c);
+            if (col !== 'red' && col !== 'black') return false;
+            // X=1 时任意一张都满足「颜色相同」，无需锁定颜色（可直接换选）
+            if (x <= 1) return true;
+            const fixed = pickedColor(pd);
+            return fixed ? col === fixed : true;
           },
-          hint: '【锦织】：请点选 ' + x + ' 张' +
-            (color === 'red' ? '红色' : '黑色') + '牌弃置（第一张定颜色）。'
+          hint: x === 1
+            ? '【锦织】：请点选 1 张牌弃置。'
+            : '【锦织】：请点选 ' + x + ' 张颜色相同的牌弃置' +
+              '（第一张定本次颜色）。'
         });
         if (!ids || !ids.length) return false;
         chosen = (Array.isArray(ids) ? ids : [ids])
           .map((id) => byId[String(id)]).filter(Boolean);
         if (chosen.length !== x) return false;
+        color = colorOf(chosen[0]);
+        if (!color || chosen.some((c) => colorOf(c) !== color)) return false;
       } else {
-        // AI：按 value 从小到大取最不值钱的
+        // AI：每次独立选一个付得起的颜色，按 value 从小到大取最不值钱的
+        color = chooseColor(player, x);
+        if (!color) return false;
+        const pool = colorPool(player, color);
         chosen = pool.slice().sort((a, b) => {
           const rank = (c) => {
             const t = c && c.type;

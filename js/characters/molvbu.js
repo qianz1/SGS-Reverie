@@ -49,7 +49,7 @@
  *       借刀杀人（借刀只指定一名被杀目标，与火杀固定以相邻角色为目标不符）。
  *       决斗分支同样仅出牌阶段可用。
  *
- * 立绘 assets/characters/QUN-MO-LvBu.webp；
+ * 立绘 assets/characters/QUN-MO-LvBu.mp4（视频立绘：静音循环自动播放）；
  * 语音预设 QUN-MO-LvBu_DuoQi0 / _KuangMo0 / _GangQuan0 / _ZhenWang（素材后补自动生效）。
  */
 (function (global) {
@@ -309,7 +309,7 @@
     displayName: '魔吕布',
     title: '荡宇的捷拳',
     faction: '群',
-    image: 'QUN-MO-LvBu.webp',    // 立绘 / 语音统一前缀 QUN-MO-LvBu
+    image: 'QUN-MO-LvBu.mp4',     // 视频立绘；语音统一前缀仍为 QUN-MO-LvBu
     maxHp: 4,
     avatar: '魔',
     gender: 'male'
