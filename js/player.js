@@ -179,6 +179,21 @@
       return undefined;
     },
     /**
+     * ★「回合开始时」（【吴苋·穆荫】等）：Game.runTurn 在翻面跳过判断之后、
+     *   六个阶段遍历之前对当前回合角色调用（p.hook('onTurnStart', this)）。
+     */
+    async onTurnStart(player, game) {
+      return undefined;
+    },
+    /**
+     * ★ 阶段序号替换（【吴苋·贵相】）：Game.runTurn 每进入一个阶段前询问，
+     *   参数为 (game, 原阶段 key, 0 基序号 index)，返回要执行的阶段 key
+     *   （如返回 'play' 则本序号直接执行出牌阶段）。默认原样返回。
+     */
+    replacePhaseKey(player, game, key, index) {
+      return key;
+    },
+    /**
      * ★【杀】是否无视距离限制（【诈降】：本阶段使用红色【杀】无距离限制）。
      * 由 Game.listTargets() 计算【杀】的合法距离时询问；
      * 返回 true → 这张【杀】可以指定全场任意角色。
@@ -293,6 +308,17 @@
      */
     async onJudgeCard(player, game, card, ctx) {
       return false;
+    },
+    /**
+     * ★「其他角色的判定牌生效后」（【颂威】）：Judge.run() 在判定牌生效后、
+     *   弃置之前对其他存活角色逐个调用（与是否 keepCard 无关 —— 【洛神】
+     *   这类保留判定牌的判定同样会触发）。是否限定势力 / 颜色由技能自己判。
+     * @param {object} judged 进行判定的角色
+     * @param {object} card   最终判定牌
+     * @param {object} ctx    { reason, effective, color }
+     */
+    async onOtherJudgeCard(player, game, judged, card, ctx) {
+      return undefined;
     },
     /**
      * ★「其他角色受到伤害后」（【先辅】）：Game.damage() 在目标这一下**完全
@@ -528,6 +554,8 @@
       this.hp = character.maxHp;
       this.gender = character.gender || 'male';  // 【雌雄双股剑】异性判定
       this.hand = [];
+      this.handLimitExtra = 0;  // 永久手牌上限修正（【移荣】±1 /【穆荫】+1 累加）
+      this.yirongCount = 0;     // 【移荣】本出牌阶段已发动次数（上限 2）
       this.shaUsed = 0;      // 本回合已使用的【杀】次数
       this.jiuUsed = false;  // 本回合是否已用【酒】（出牌阶段每回合限一次）
       this.jiuBuff = false;  // 本回合下一张【杀】伤害 +1（用酒后置位，出杀后消耗）
@@ -890,7 +918,7 @@
      */
     get handLimit() {
       const bonus = this.hook('handLimitBonus', 0) || 0;
-      return Math.max(0, this.hp + bonus);
+      return Math.max(0, this.hp + bonus + (this.handLimitExtra || 0));
     }
 
     isDead() {

@@ -129,6 +129,7 @@
         const cards = jzCards(plan.candidates[1]);
         const picked = await ui.waitJunzhengPick(cards, {
           role: 'lord',
+          seat: humanSeat,
           title: '你是主公 · 选择武将',
           sub: '主公候选 5 选 1 · 选毕即明置',
           info: '主公身份已明置；其余身份暗置，阵亡时亮出',
@@ -144,6 +145,7 @@
         const cards = jzCards(plan.candidates[humanSeat]);
         const picked = await ui.waitJunzhengPick(cards, {
           role: plan.roles[humanSeat - 1],
+          seat: humanSeat,
           title: '选择你的武将',
           sub: '你的候选 3 选 1 · 全员选毕后同时明置',
           // 主公已明置的武将以角色框展示（lordCharId），提示区只写自己的身份

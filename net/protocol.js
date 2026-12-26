@@ -457,6 +457,9 @@
       // ★【百出】（荀攸）：整局的花色+类型组合记录 / 已记录的普通锦囊牌名
       baichuCombos: Object.assign({}, p.baichuCombos || {}),
       baichuRecords: (p.baichuRecords || []).slice(),
+      // ★ 吴苋【移荣】本出牌阶段已用次数 /【移荣·穆荫】永久手牌上限修正（客机按钮与手牌上限显示）
+      yirongCount: p.yirongCount || 0,
+      handLimitExtra: p.handLimitExtra || 0,
       // ★ 荀采【蹈节】永久失去的锁定技 / 【烈誓】废除判定区：客机角色信息同步
       lostSkills: (p.lostSkills || []).slice(),
       delayedBanned: !!p.delayedBanned,
@@ -636,6 +639,8 @@
       p._skillView = null;
       p.baichuCombos = Object.assign({}, d.baichuCombos || {});
       p.baichuRecords = (d.baichuRecords || []).slice();
+      p.yirongCount = d.yirongCount || 0;
+      p.handLimitExtra = d.handLimitExtra || 0;
       // ★【蹈节】永久失去的锁定技 / 【烈誓】废除判定区
       p.lostSkills = (d.lostSkills || []).slice();
       p.delayedBanned = !!d.delayedBanned;

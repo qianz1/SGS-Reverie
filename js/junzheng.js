@@ -56,7 +56,7 @@
 
   /**
    * 是否「常备主公技武将」：技能描述含「主公技」或为带 pickLead 的主公领衔。
-   * 当前为 刘备 / 曹操 / 孙权 / 张角。
+   * 当前为 刘备 / 曹操 / 孙权 / 张角 / 曹丕。
    */
   function isLordChar(char) {
     if (!char) return false;

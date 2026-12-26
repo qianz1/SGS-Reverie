@@ -394,6 +394,8 @@
       this._jzLogOpen = false;
       // ★ 当前身份标记菜单针对的座位（null = 菜单未打开）
       this._jzMarkSeat = null;
+      // ★ 当前挂起中的军争设置面板取消函数（演武直接开局 / 重开时收尾用）
+      this._jzSetupCancel = null;
     }
 
     init() {
@@ -1341,8 +1343,10 @@
         '伤逝', '渐营', '闭月',
         // 洛神：勾选语义是「自动获得牌并重复此流程」（默认勾上）
         '洛神',
-        // 称象 / 涯角 / 利驭 / 反馈 / 鬼才 / 归心 / 张角雷击鬼道：默认不勾（到点询问是否发动）
-        '称象', '涯角', '利驭', '反馈', '鬼才', '归心', '雷击', '鬼道'
+        // 称象 / 涯角 / 利驭 / 反馈 / 鬼才 / 归心 / 张角雷击鬼道 / 曹丕行殇放逐：
+        // 默认不勾（到点询问是否发动）
+        '称象', '涯角', '利驭', '反馈', '鬼才', '归心', '雷击', '鬼道',
+        '行殇', '放逐'
       ];
       return all.filter((n) => titles.indexOf(n) >= 0);
     }
@@ -1622,9 +1626,18 @@
           if (enter) enter(mode);
           const hide = () => {
             // 若期间已通过「返回主界面」回到模式选择（leaving 被清掉），不要误隐藏
-            if (!screen.classList || screen.classList.contains('leaving')) {
-              if (screen.classList) screen.classList.add('hidden');
+            if (!screen.classList || !screen.classList.contains('leaving')) return;
+            // ★ 军争走异步设置流程（waitJunzhengSetup）：若 300ms 内 #jz-setup
+            //   没能打开（流程被残留状态挡住），保留模式主界面，不露出战场残影。
+            if (mode === 'junzheng') {
+              const jz = $('jz-setup');
+              if (!jz || !jz.classList ||
+                  jz.classList.contains('hidden')) {
+                screen.classList.remove('leaving');
+                return;
+              }
             }
+            screen.classList.add('hidden');
           };
           if (typeof setTimeout === 'function') setTimeout(hide, 300);
           else hide();
@@ -3492,6 +3505,32 @@
       return player.isHuman ? $('me-area') : null;
     }
 
+    /**
+     * ★ 某角色某个装备槽对应的 DOM（装备飞牌起点 / 落点 / 淡入用）：
+     *   · 本地真人 → 左侧装备区的 `#me-equip-<slot>`（找不到退回整个装备区）
+     *   · 其他角色 → **该角色自己的**角色框内迷你装备行
+     *     `#<uiKey>-equips .eq-mini-row[data-slot="<slot>"]`。
+     *   ★ 不能写死 `#ai-equips`：军争 5 / 8 人与 2v2 的每个对手各有自己的
+     *     uiKey（p2 / ai / p3…）；写死会导致非「ai」座位的装备牌（如麒麟弓
+     *     弃置八人局某名对手的坐骑）从别人的装备槽起飞，或找不到槽位退回框心。
+     */
+    equipSlotEl(player, slot) {
+      if (!player) return null;
+      if (player.isHuman) {
+        return $('me-equip-' + (slot || 'weapon')) || $('me-equip-area') || null;
+      }
+      if (typeof document === 'undefined' ||
+          typeof document.querySelector !== 'function') return null;
+      const hero = this.heroEl(player);
+      const prefix = player.uiKey ||
+        (hero && hero.id ? String(hero.id).replace(/-area$/, '') : '');
+      if (!prefix) return null;
+      try {
+        return document.querySelector(
+          '#' + prefix + '-equips .eq-mini-row[data-slot="' + (slot || 'weapon') + '"]');
+      } catch (e) { return null; }
+    }
+
     /** data-player 值 → 角色对象（点击角色框选目标用） */
     playerByUiKey(key, game) {
       const g = game || this.game || (this.pending && this.pending.game);
@@ -4679,19 +4718,8 @@
         src = R($('table-card')) || R(app);
       } else if (opts.from === 'equip') {
         const slot = opts.slot || 'weapon';
-        if (fromPlayer && fromPlayer.isHuman) {
-          src = R($('me-equip-' + slot)) || R($('me-equip-area')) || hero;
-        } else {
-          let mini = null;
-          try {
-            if (typeof document.querySelector === 'function') {
-              mini = R(document.querySelector(
-                '#ai-equips .eq-mini-row[data-slot="' + slot + '"]'
-              ));
-            }
-          } catch (e) { mini = null; }
-          src = mini || R(this.heroEl(fromPlayer)) || R($('ai-area')) || hero;
-        }
+        // ★ 按 fromPlayer 自己的 uiKey 找装备槽（军争 8 人里不能写死 #ai-equips）
+        src = R(this.equipSlotEl(fromPlayer, slot)) || hero;
       } else if (fromHand) {
         let handCard = null;
         try {
@@ -4962,13 +4990,9 @@
           if (dest === 'equip' && opts.slot) {
             try {
               const tp = opts.toPlayer;
-              let slotEl = null;
-              if (tp && tp.isHuman) {
-                slotEl = $('me-equip-' + opts.slot);
-              } else if (typeof document.querySelector === 'function') {
-                slotEl = document.querySelector(
-                  '#ai-equips .eq-mini-row[data-slot="' + opts.slot + '"]');
-              }
+              let slotEl = (tp && tp.isHuman)
+                ? $('me-equip-' + opts.slot)
+                : this.equipSlotEl(tp, opts.slot);
               if (slotEl && slotEl.classList) {
                 slotEl.classList.remove('just-mounted');
                 void slotEl.offsetWidth;   // 强制重排，连续装同一槽也能重播
@@ -5265,14 +5289,8 @@
             raw = R(elc) || R($('me-hand'));
           }
         } else if (entry.zone === 'equip' && entry.zoneKey) {
-          let mini = null;
-          try {
-            if (typeof document.querySelector === 'function') {
-              mini = document.querySelector(
-                '#ai-equips .eq-mini-row[data-slot="' + entry.zoneKey + '"]');
-            }
-          } catch (e) { mini = null; }
-          raw = R(mini);
+          // ★ 目标自己的装备槽（军争 8 人按 uiKey 定位，不能写死 #ai-equips）
+          raw = R(this.equipSlotEl(fromPlayer, entry.zoneKey));
         }
         let src;
         if (raw && raw.width) {
@@ -8214,10 +8232,31 @@
     }
 
     /**
+     * ★ 取消等待中的军争开局设置（例如从设置页直接进入「演武」开局）：
+     *   让 `waitJunzhengSetup()` 的 Promise 以 null 收尾，主流程随之退出并
+     *   释放 `jzBusy`，避免之后「重开 → 返回主界面 → 军争」被误判为仍在
+     *   流程中而无响应、露出底层战场残影。
+     */
+    cancelJunzhengSetup() {
+      const c = this._jzSetupCancel;
+      this._jzSetupCancel = null;
+      if (typeof c === 'function') {
+        try { c(); } catch (e) { /* 已收尾 */ }
+      }
+    }
+
+    /**
      * ★ 军争（单机）开局设置：选择人数（5 / 8）与自己的身份，返回
      *   { count, identity, playerRole }。无界面（极简 DOM / 自测）直接回默认。
      */
     waitJunzhengSetup() {
+      // ★ 同一时刻只保留一个等待中的设置面板：若上一次还悬着（重开 / 演武
+      //   绕过），先把它以 null 收尾，避免旧流程永远挂着、jzBusy 卡死。
+      if (typeof this._jzSetupCancel === 'function') {
+        const prev = this._jzSetupCancel;
+        this._jzSetupCancel = null;
+        try { prev(); } catch (e) { /* 忽略 */ }
+      }
       return new Promise((resolve) => {
         const box = $('jz-setup');
         if (!box || !box.classList) {
@@ -8278,13 +8317,19 @@
         const net = SGS.Net && SGS.Net.UI;
         // ★ 联机军争：与其他模式共用同一条折叠式联机面板（#net-bar，含中继服务器栏）。
         //   切到 junzheng 模式后 net-bar 被挪进 #jz-net-mount，由 NetUI 负责全部接线。
+        let settled = false;
+        const cancel = () => { closeSetup(null); };
         const closeSetup = (val) => {
+          if (settled) return;
+          settled = true;
+          if (this._jzSetupCancel === cancel) this._jzSetupCancel = null;
           if (backBtn) backBtn.onclick = null;
           if (startBtn) startBtn.onclick = null;
           if (net) net.onJzRoomStart = null;
           box.classList.add('hidden');
           resolve(val);
         };
+        this._jzSetupCancel = cancel;
         if (startBtn) {
           startBtn.onclick = () => closeSetup({
             count: state.count,
@@ -8313,7 +8358,8 @@
 
     /**
      * ★ 军争（单机）选将：从候选（主公 5 张 / 其余 3 张）里选一名，
-     *   返回角色 id。opts：{ title, sub, info, role, kicker }
+     *   返回角色 id。opts：{ title, sub, info, role, seat, kicker }
+     *   opts.seat 有值时第一行提示「你的局内号位：X号位」（与联机军争选将同款）。
      *   无界面时直接返回第一张候选。
      */
     waitJunzhengPick(cards, opts) {
@@ -8338,8 +8384,16 @@
         if (subEl) subEl.textContent = opts.sub || '从候选武将中选择一名';
         const infoEl = $('jz-pick-info');
         if (infoEl) {
-          infoEl.textContent = opts.info || '';
-          if (infoEl.classList) infoEl.classList.toggle('hidden', !opts.info);
+          // ★ 座位号提示（与联机军争选将 renderJzPick 同款）：第一行局内号位，
+          //   之后接身份信息；两项都没有时隐藏整行。
+          const seatNo = opts.seat != null
+            ? (SGS.seatLabel ? SGS.seatLabel(Number(opts.seat)) : opts.seat) : '';
+          const infoLines = [];
+          if (seatNo) infoLines.push('你的局内号位：' + seatNo + '号位');
+          if (opts.info) infoLines.push(opts.info);
+          const infoText = infoLines.join('\n');
+          infoEl.textContent = infoText;
+          if (infoEl.classList) infoEl.classList.toggle('hidden', !infoText);
         }
         // ★ 主公已明置武将：在提示下方用同款角色框展示（单机选将）
         const lordBox = $('jz-lord-pick');

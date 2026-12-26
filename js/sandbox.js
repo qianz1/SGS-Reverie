@@ -307,6 +307,12 @@
     const mode = s.mode;
     const roster = rosterOf(s);
     const human = roster.find((r) => r.isHuman) || roster[0];
+    // ★ 演武从军争设置页(#jz-setup)直接开局时，取消仍挂起的设置等待：
+    //   否则原 startJunzheng 流程的 Promise 永远悬着、jzBusy 一直是 true，
+    //   之后「重开 → 返回主界面 → 军争」点军争会被直接忽略并露出战场残影。
+    if (ui && typeof ui.cancelJunzhengSetup === 'function') {
+      try { ui.cancelJunzhengSetup(); } catch (e) { /* 忽略 */ }
+    }
     close(ui);
     ['start-screen', 'mode-screen', 'jz-setup', 'jz-pick'].forEach((id) => {
       const el = $(id);

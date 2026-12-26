@@ -894,7 +894,8 @@
             if (g.over) return;
           }
         }
-        await g.useSha(player, card);
+        await g.useSha(player, card, undefined, null,
+          this.bihunAiMode(player) ? { friendly: true } : undefined);
         await SGS.sleep(400);
         if (g.over) return;
       }
@@ -957,7 +958,7 @@
           //   一个都没有 → 这张牌没法用，收手（1v1 / 2v2 同一口径）。
           const ts = this.huogongTargets(g, player, asCard);
           if (!ts.length) break;
-          if (g.teamMode && !ts.some((t) => this.isEnemy(player, t))) break;
+          if (!this.bihunAiMode(player) && g.teamMode && !ts.some((t) => this.isEnemy(player, t))) break;
           // ★ 火攻的后续结算要先「展示目标一张手牌」再「弃置一张同色手牌」
           //   才能造成伤害：发动后若手里一张牌都不剩，等于白扔一张素材。
           //   所以按「付掉素材后还剩几张手牌」判：素材来自手牌就减 1，
@@ -1119,6 +1120,42 @@
       return false;
     }
 
+    /** 张华 AI【弼昏】限制期：剑合循环后仍持有【弼昏】（未被穿屋失去） */
+    bihunAiMode(player) {
+      const g = this.game;
+      return !!(g && typeof g.bihunAiRestrict === 'function' &&
+        g.bihunAiRestrict(player));
+    }
+
+    /**
+     * 【弼昏】限制期锦囊可用性过滤：
+     *   · 不使用 AOE（all / all-others：南蛮、万箭、桃园、五谷）；
+     *   · 其他锦囊必须有「队友或自己」合法目标（借刀需两名目标组合均非敌方），
+     *     绝不为打敌方而使用。
+     */
+    bihunTrickWorth(game, player, card) {
+      if (!game || !player || !card || !SGS.Cards) return false;
+      const mode = SGS.Cards.targetOf(card.type).mode;
+      if (mode === 'all' || mode === 'all-others') return false;
+      if (SGS.Tricks && typeof SGS.Tricks.canUse === 'function' &&
+          !SGS.Tricks.canUse(game, player, card).ok) return false;
+      if (mode === 'self') return true;
+      const list = (typeof game.listTargets === 'function')
+        ? game.listTargets(player, card) : [];
+      const nonFoe = (p) => (typeof game.bihunNonFoe === 'function'
+        ? game.bihunNonFoe(player, p)
+        : !!(p === player || (this.isTeammate(player, p) && !this.isEnemy(player, p))));
+      if (mode === 'borrow') {
+        for (const first of list) {
+          if (!nonFoe(first)) continue;
+          const secs = game.listTargets(first, { type: 'sha' }, 'sha').filter(nonFoe);
+          if (secs.length) return true;
+        }
+        return false;
+      }
+      return list.some((t) => t && nonFoe(t));
+    }
+
     /** 选一张此刻确实可用的锦囊（已过目标 / 距离校验） */
     pickTrick(game, player) {
       // ★ 数值越大越晚用。【借刀杀人】/【铁索连环】价值最低 —— 收益依赖
@@ -1131,14 +1168,18 @@
         jiedaosharen: 8, tiesuolianhuan: 8.5
       };
       const team = !!(game && game.teamMode);
+      const bihun = this.bihunAiMode(player);
       const list = player.hand
         .filter((c) => SGS.Cards.isTrick(c.type))
         // 规则上桃园结义全场满血也能用；AI 只是「自己满血时不白白送回血」
         // 的决策（会连对手一起治），不影响 canUse() 的合法性判定。
         // ★ 2v2：自己满血但队友受伤时仍可开（价值由 taoyuanWorthForTeam 判）。
-        .filter((c) => team || !(c.type === 'taoyuan' && player.hp >= player.maxHp))
-        // ★ 2v2：按阵营筛掉「会亏队友」的锦囊
-        .filter((c) => !team || this.trickWorthForTeam(game, player, c))
+        .filter((c) => bihun || team || !(c.type === 'taoyuan' && player.hp >= player.maxHp))
+        // ★ 张华【弼昏】限制期：不走常规打敌方价值判断，改走弼昏专用过滤
+        //   （不用 AOE；只挑有队友/自己合法目标的锦囊）。
+        .filter((c) => bihun
+          ? this.bihunTrickWorth(game, player, c)
+          : (!team || this.trickWorthForTeam(game, player, c)))
         // ★ 敌方有司马懿（【鬼才】可改判）时绝不使用【闪电】：
         //   判定牌能被改成 ♠2~9，电死的是自己。
         // ★ 己方（含自己）已被连了两人及以上时也不用：闪电判定造成的是
@@ -1148,11 +1189,11 @@
         .filter((c) => !this.heartBlocked(player, c))
         // ★ 拆顺类：目标身上没有「该拆的牌」时不用（1v1 同样适用）——
         //   敌人只有判定区的牌、队友只有非判定区的牌，都算没得拆。
-        .filter((c) => (c.type !== 'shunshou' && c.type !== 'guohe') ||
+        .filter((c) => bihun || (c.type !== 'shunshou' && c.type !== 'guohe') ||
           this.hasStealTarget(game, player, c))
         // ★【火攻】：没有合法目标（敌方全没手牌、自己又不能烧）时不用 ——
         //   1v1 同样适用，旧版会退化成「烧自己」。
-        .filter((c) => c.type !== 'huogong' ||
+        .filter((c) => bihun || c.type !== 'huogong' ||
           this.huogongTargets(game, player, c).length > 0)
         // ★【渐营】：能接上「上一张牌」花色 / 点数的锦囊优先，先把摸牌链跑起来
         .sort((a, b) => {
@@ -1261,6 +1302,12 @@
       const probe = card && card.type === 'huogong'
         ? card : { type: 'huogong', name: '火攻' };
       const list = game.listTargets(player, probe, 'huogong') || [];
+      if (this.bihunAiMode(player)) {
+        // 【弼昏】限制期火攻：只看非敌方目标（队友优先、其次自己由 selectTarget 排序）
+        return list.filter((t) => (typeof game.bihunNonFoe === 'function')
+          ? game.bihunNonFoe(player, t)
+          : (t === player || this.isTeammate(player, t)));
+      }
       return list.filter((t) => t !== player || this.canHuogongSelf(player));
     }
 
@@ -1328,6 +1375,11 @@
     shaTargets(game, player) {
       if (!game || typeof game.listTargets !== 'function') return [];
       const all = game.listTargets(player, { type: 'sha' }, 'sha');
+      // ★ 张华【弼昏】限制期：杀只以队友（非敌方）为目标，绝不指定敌方
+      if (this.bihunAiMode(player)) {
+        return all.filter((t) => t && t !== player &&
+          this.isTeammate(player, t) && !this.isEnemy(player, t));
+      }
       // ★ 2v2：只把敌人当作【杀】的合法目标 —— 打到队友等于自伤，
       //   距离内没有敌人时宁可不出杀（宁缺毋滥）。
       if (game.teamMode) return all.filter((t) => this.isEnemy(player, t));

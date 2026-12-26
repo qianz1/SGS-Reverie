@@ -16,7 +16,10 @@
  *       （用户确认）。虚拟牌走 useSha({consumed:true}) / healPlayer / 酒 记账。
  *     · 累计张数 / 已给目标 / 基本牌机会记在 player.rendeCount / rendeTargets /
  *       rendeBasicUsed，出牌阶段开始（resetPlayScoped）清空。
- *     · AI 不主动发动（给牌给敌人无收益；2v2 交给 AI 收益交给真人判断）。
+ *     · AI 主动发动（只在给 AI 视角的队友时）按优先级：①自身体力未满给队友
+ *       两张牌后视为使用【桃】；②自身没杀给队友两张牌后视为使用【杀】。
+ *       给牌优先级：队友有诸葛连弩且能杀到敌方 → 优先给杀；队友体力不满 →
+ *       优先给桃；优先给队友手牌里没有的牌（详见 aiRendePlan 注释）。
  *
  *   激将（主公技，**仅 SGS.isLord(player) 时可用**；目前无身份局）
  *     · 当你需要使用或打出【杀】时，可以令其他蜀势力角色选择是否打出一张
@@ -159,44 +162,148 @@
     return aliveOthers(game, player).filter((p) => !used[seatKey(p)]);
   }
 
+  /* ── 仁德 AI（用户口径） ──────────────────────────────────────
+   * 发动优先级（每出牌阶段因 rendeBasicUsed 自然只主动触发一次）：
+   *   1. 自身体力未满：给一名队友两张牌，然后视为使用【桃】；
+   *   2. 自身没【杀】（含转化杀，hasShaCard 口径）：给一名队友两张牌，
+   *      然后视为使用【杀】（须还有出杀次数且有合法目标）。
+   * 给牌内容优先级（对选中的队友，挑前 2 张）：
+   *   1. 队友装备【诸葛连弩】且攻击范围内有敌方角色 → 优先给【杀】；
+   *   2. 队友体力不满 → 优先给【桃】；
+   *   3. 优先给队友手牌里没有的牌名（兜底才给其余牌，同档给价值较低者）。
+   * 只在「给出去的对象是 AI 视角的队友」时发动，1v1 没有队友不主动给敌人。
+   */
+  function cardNameOf(card) {
+    if (!card) return '';
+    return (SGS.Cards && typeof SGS.Cards.effName === 'function')
+      ? SGS.Cards.effName(card) : (card.name || '');
+  }
+
+  function aiIsMate(game, player, p) {
+    if (!p || p === player || p.dead) return false;
+    if (game.ai && typeof game.ai.isTeammate === 'function') {
+      return !!game.ai.isTeammate(player, p) &&
+        !(typeof game.ai.isEnemy === 'function' && game.ai.isEnemy(player, p));
+    }
+    return !!(game.teamMode && typeof game.isTeammate === 'function' &&
+      game.isTeammate(player, p));
+  }
+
+  function aiIsFoeOf(game, observer, p) {
+    if (!p || p === observer) return false;
+    if (game.ai && typeof game.ai.isEnemy === 'function') {
+      return !!game.ai.isEnemy(observer, p);
+    }
+    return !(game.teamMode && typeof game.isTeammate === 'function' &&
+      game.isTeammate(observer, p));
+  }
+
+  /** 队友装备了诸葛连弩，且其【杀】攻击范围内有敌方角色 */
+  function mateNuCanSha(game, mate) {
+    if (!mate || !mate.equips || !mate.equips.weapon ||
+        mate.equips.weapon.type !== 'zhugeliannu') return false;
+    if (typeof game.listTargets !== 'function') return false;
+    const targets = game.listTargets(mate, { type: 'sha' }, 'sha') || [];
+    return targets.some((e) => aiIsFoeOf(game, mate, e));
+  }
+
+  function aiRendePlan(game, player) {
+    if (!game || !player || player.dead || game.over) return null;
+    if (player.rendeBasicUsed) return null;
+    const hand = (player.hand || []).slice();
+    if (hand.length < 2) return null;
+
+    // 发动优先级：①未满血给牌出桃 → ②自身没杀给牌出杀（后者要求虚拟杀可执行）
+    let type = null;
+    if ((player.hp || 0) < (player.maxHp || 0)) {
+      type = 'tao';
+    } else if (!hasShaCard(player) && typeof player.canPlaySha === 'function' &&
+               player.canPlaySha() &&
+               typeof game.listTargets === 'function' &&
+               game.listTargets(player, { type: 'sha' }, 'sha').length > 0) {
+      type = 'sha';
+    }
+    if (!type) return null;
+
+    // 只在队友里挑；逐个评估「最贴合给牌优先级的两张牌」，选最契合的队友
+    const mates = rendeTargets(game, player).filter((p) => aiIsMate(game, player, p));
+    if (!mates.length) return null;
+    const discIds = (game.ai && typeof game.ai.pickDiscards === 'function')
+      ? (game.ai.pickDiscards(player, hand.length) || []) : [];
+    const discRank = (c) => {
+      const i = discIds.indexOf(c.id);
+      return i >= 0 ? i : 999;
+    };
+    const WEIGHT = [16, 8, 4, 1];   // 档位 0/1/2/3 的匹配权重（越大越贴合前三条）
+    let best = null;
+    mates.forEach((mate) => {
+      const mateNames = (mate.hand || []).map(cardNameOf);
+      const nuReady = mateNuCanSha(game, mate);
+      const tierOf = (c) => {
+        if (nuReady && SGS.Cards.isSha(c.type)) return 0;
+        if ((mate.hp || 0) < (mate.maxHp || 0) && c.type === 'tao') return 1;
+        if (mateNames.indexOf(cardNameOf(c)) < 0) return 2;
+        return 3;
+      };
+      const sorted = hand.slice().sort((a, b) => {
+        const ta = tierOf(a), tb = tierOf(b);
+        return (ta - tb) || (discRank(a) - discRank(b));
+      });
+      const chosen = sorted.slice(0, 2);
+      if (chosen.length < 2) return;
+      const score = WEIGHT[tierOf(chosen[0])] + WEIGHT[tierOf(chosen[1])];
+      if (!best || score > best.score) {
+        best = { target: mate, cards: chosen, type: type, score: score };
+      }
+    });
+    return best ? { target: best.target, cards: best.cards, type: best.type } : null;
+  }
+
   async function runRende(game, player) {
     if (!player || player.dead || game.over) return false;
     if (!(player.hand || []).length) return false;
     const pool = rendeTargets(game, player);
     if (!pool.length) return false;
 
-    const probe = { name: '仁德', type: 'skill', id: SGS.uid('rende') };
-    const target = await game.selectTarget(player, probe, pool, {
-      hint: '【仁德】：请选择一名其他角色，将手牌交给其。',
-      cancelLabel: '取消'
-    });
+    let target = null;
+    let cards = [];
+    let aiBasicPref = null;
+    if (!SGS.isDecider(player)) {
+      const plan = aiRendePlan(game, player);
+      if (!plan) return false;
+      target = plan.target;
+      cards = plan.cards.slice();
+      aiBasicPref = plan.type;
+    } else {
+      const probe = { name: '仁德', type: 'skill', id: SGS.uid('rende') };
+      target = await game.selectTarget(player, probe, pool, {
+        hint: '【仁德】：请选择一名其他角色，将手牌交给其。',
+        cancelLabel: '取消'
+      });
+      if (!target || target.dead || game.over) return false;
+      if ((player.rendeTargets || {})[seatKey(target)]) return false;
+      if (!(player.hand || []).length) return false;
+
+      // 选要交出的手牌（至少 1 张、至多全部手牌；可取消）
+      let ids = null;
+      if (game.ui && typeof game.ui.waitPick === 'function') {
+        const res = await game.ui.waitPick(player, game, {
+          need: 1,
+          minPick: 1, maxPick: player.hand.length,
+          confirmLabel: '交给',
+          cancelLabel: '取消',
+          hint: '【仁德】：请点选要交给 ' + target.name + ' 的手牌（至少 1 张，最多 ' +
+            player.hand.length + ' 张），再点【交给】。'
+        });
+        ids = Array.isArray(res) ? res.slice() : (res ? [res] : []);
+      }
+      (ids || []).forEach((id) => {
+        const c = (player.hand || []).find((x) => x && x.id === id);
+        if (c && cards.indexOf(c) < 0) cards.push(c);
+      });
+    }
     if (!target || target.dead || game.over) return false;
     if ((player.rendeTargets || {})[seatKey(target)]) return false;
-    if (!(player.hand || []).length) return false;
-
-    // 选要交出的手牌（至少 1 张、至多全部手牌；可取消）
-    let ids = null;
-    if (SGS.isDecider(player) && game.ui && typeof game.ui.waitPick === 'function') {
-      const res = await game.ui.waitPick(player, game, {
-        need: 1,
-        minPick: 1, maxPick: player.hand.length,
-        confirmLabel: '交给',
-        cancelLabel: '取消',
-        hint: '【仁德】：请点选要交给 ' + target.name + ' 的手牌（至少 1 张，最多 ' +
-          player.hand.length + ' 张），再点【交给】。'
-      });
-      ids = Array.isArray(res) ? res.slice() : (res ? [res] : []);
-    } else {
-      // AI / 无界面：交 1 张价值最低的手牌
-      const pick = (game.ai && typeof game.ai.pickDiscards === 'function')
-        ? game.ai.pickDiscards(player, 1) : [];
-      ids = Array.isArray(pick) ? pick.slice(0, 1) : [];
-    }
-    const cards = [];
-    (ids || []).forEach((id) => {
-      const c = (player.hand || []).find((x) => x && x.id === id);
-      if (c && cards.indexOf(c) < 0) cards.push(c);
-    });
     if (!cards.length) return false;          // 取消 / 没选牌：不发动
 
     if (typeof game.announceSkill === 'function') game.announceSkill(player, '仁德');
@@ -226,9 +333,10 @@
           cancelLabel: '不发动'
         });
       } else {
-        // AI：能出杀先出杀（敌方有藤甲的场合略），否则回复 / 酒
+        // AI：优先用 aiRendePlan 定好的虚拟牌（优先1桃 / 优先2杀），不可用时兜底
         const ok = (v) => choices.some((c) => c.value === v && !c.disabled);
-        type = ok('sha') ? 'sha' : (ok('tao') ? 'tao' : (ok('jiu') ? 'jiu' : null));
+        if (aiBasicPref && ok(aiBasicPref)) type = aiBasicPref;
+        else type = ok('tao') ? 'tao' : (ok('sha') ? 'sha' : (ok('jiu') ? 'jiu' : null));
       }
       if (type) await useVirtualBasic(game, player, type);
     }
@@ -352,9 +460,13 @@
         announce: false,       // 选完目标与牌后再播（取消不响）
         usable(player, scene, game) {
           if (!player || player.dead || !game) return false;
-          if (!SGS.isDecider(player)) return false;      // AI 不主动发动
           if (!(player.hand || []).length) return false;
-          return rendeTargets(game, player).length > 0;
+          if (!rendeTargets(game, player).length) return false;
+          if (!SGS.isDecider(player)) return !!aiRendePlan(game, player);
+          return true;
+        },
+        aiChoice(game, player) {
+          return aiRendePlan(game, player) ? '仁德' : null;
         },
         async run(game, player) {
           return await runRende(game, player);

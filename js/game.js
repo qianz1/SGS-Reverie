@@ -490,11 +490,39 @@
      * 动画自行播放不阻塞后续结算，因此可与【顺手牵羊】面板叠加显示。
      * @returns {Promise<object|null>} null = 玩家取消（牌不消耗）
      */
+    /** AI 张华【弼昏】限制期：剑合循环后仍持有（未被穿屋失去）【弼昏】的 AI 角色 */
+    bihunAiRestrict(user) {
+      if (!user || user.dead || SGS.isDecider(user)) return false;
+      if (typeof user.hasSkill !== 'function' || !user.hasSkill('弼昏')) return false;
+      return !(user.zhanghuaState && user.zhanghuaState.off &&
+        user.zhanghuaState.off['弼昏']);
+    }
+
+    /** 弼昏限制期「非敌方」判定：自己，或 AI 视角的同阵营队友（排除敌方） */
+    bihunNonFoe(user, p) {
+      if (!user || !p || p.dead) return false;
+      if (p === user) return true;
+      const foe = (this.ai && typeof this.ai.isEnemy === 'function')
+        ? this.ai.isEnemy(user, p) : !(this.teamMode && this.isTeammate(user, p));
+      if (foe) return false;
+      const mate = (this.ai && typeof this.ai.isTeammate === 'function')
+        ? this.ai.isTeammate(user, p) : (this.teamMode && this.isTeammate(user, p));
+      return !!mate;
+    }
+
     async selectTarget(user, card, targets, opts) {
       if (!targets || !targets.length) return null;
       let target;
       if (SGS.isDecider(user)) {
         target = await this.ui.waitTarget(user, card, targets, this, opts);
+      } else if (this.bihunAiRestrict(user) && !(card && card.type === 'skill')) {
+        // ★【弼昏】限制期（仅限制「用牌」选目标；剑合等 skill 探测牌不拦，
+        //   保证剑合循环先正常打完再进入用牌限制）：优先队友，其次自己；没有非敌方目标就直接取消
+        //   （宁可这张牌留手/不用直至进弃牌阶段，也不指定敌方目标）。
+        const mates = targets.filter((p) => p && p !== user && this.bihunNonFoe(user, p));
+        const selfs = targets.filter((p) => p === user);
+        target = mates[0] || selfs[0] || null;
+        if (!target) return null;
       } else {
         // AI 对「可选自己也可选别人」的牌（火攻）优先打对手；
         // ★ 2v2：绝不指向队友 —— 先在非队友里挑，都不可选时才退回原列表；
@@ -613,6 +641,15 @@
               { pickSpec: { kind: 'borrow' } });
           }
         } else if (targets.length) {
+          if (this.bihunAiRestrict(user)) {
+            // ★【弼昏】限制期借刀：借刀者与出杀对象都须是非敌方（队友/自己）
+            for (const f of targets) {
+              if (picks || !this.bihunNonFoe(user, f)) continue;
+              const secs = this.listTargets(f, { type: 'sha' }, 'sha')
+                .filter((p) => this.bihunNonFoe(user, p));
+              if (secs.length) picks = [f, secs[0]];
+            }
+          } else {
           // ★ 2v2：优先借敌人的刀；【杀】目标优先挑「被借刀者的队友」
           //   （让他们内耗），其次任何不是自己的角色，最后才轮到自己。
           let first = targets[0];
@@ -641,6 +678,7 @@
             second = seconds.find((p) => p === user) || seconds[0];
           }
           if (second) picks = [first, second];
+          }
         }
         if (!picks || picks.length < 2) return [];
         const [target, other] = picks;
@@ -673,7 +711,13 @@
             picks = await this.ui.waitChainTargets(user, card, targets, this, min, max);
           }
         } else if (targets.length) {
-          if (this.teamMode) {
+          if (this.bihunAiRestrict(user)) {
+            // ★【弼昏】限制期铁索：只连未连环的队友与自己（队友在前、自己在后）
+            const mates = targets.filter((p) => p && p !== user &&
+              this.bihunNonFoe(user, p) && !p.chained);
+            const selfs = targets.filter((p) => p === user && !p.chained);
+            picks = mates.concat(selfs).slice(0, max);
+          } else if (this.teamMode) {
             // ★ 2v2：只连敌人，绝不自连 / 连队友（属性伤害会溅到自己人）；
             //   ★ 已处于连环状态的敌人不再重复指定 —— 再连一次没有任何收益，
             //     只会浪费一张【铁索连环】和一次多目标名额。
@@ -711,6 +755,7 @@
         return picks;
       }
       if (mode === 'all' || mode === 'all-others') {
+        if (this.bihunAiRestrict(user)) return [];   // 弼昏限制期不用 AOE 锦囊
         if (!targets || !targets.length) return [];
         // ★ 一对多：向每个其他目标各画一条黄线（1v1 只有一条，多人局自动散开）
         if (this.ui && typeof this.ui.showTargetLines === 'function') {
@@ -1639,11 +1684,27 @@
         return;
       }
 
-      for (const ph of SGS.PHASES) {
-        this.phase = ph.key;
-        this.ui.setPhase(ph.key);
+      // ★「回合开始时」钩子（【吴苋·穆荫】）：翻面跳过回合不触发；
+      //   在六个阶段遍历之前执行，故第 1 阶段即使被【贵相】改为出牌阶段也不影响。
+      if (p && !p.dead && typeof p.hook === 'function') {
+        await p.hook('onTurnStart', this);
+      }
+
+      for (let phaseIdx = 0; phaseIdx < SGS.PHASES.length; phaseIdx++) {
+        const ph = SGS.PHASES[phaseIdx];
+        // ★ 阶段序号替换扩展点（【吴苋·贵相】实时按当前手牌上限判断）：
+        //   返回 'play' 则本序号直接执行出牌阶段，原阶段完全不进入。
+        let phaseKey = ph.key;
+        if (p && typeof p.hook === 'function') {
+          try {
+            const r = await p.hook('replacePhaseKey', this, ph.key, phaseIdx);
+            if (r) phaseKey = r;
+          } catch (e) { phaseKey = ph.key; }
+        }
+        this.phase = phaseKey;
+        this.ui.setPhase(phaseKey);
         this.ui.render(this);
-        await this.runPhase(ph.key, p);
+        await this.runPhase(phaseKey, p);
         // ★【和衷】插入结算：阶段结束后先把「手牌数变为 1」的询问 / 结算
         //   跑完，才进入下一阶段（或推进到下一个回合）—— 否则和衷面板会
         //   悬到玩家自己的回合才被点，等于在自己回合发动。
@@ -3629,8 +3690,10 @@
           const main = await this.selectTarget(attacker, asCard, targets);
           if (!main) return false;
           const pool = targets.filter((p) => p !== main &&
-            !(this.teamMode && ((this.ai && typeof this.ai.isEnemy === 'function')
-              ? !this.ai.isEnemy(attacker, p) : this.isTeammate(attacker, p))));
+            (this.bihunAiRestrict(attacker)
+              ? this.bihunNonFoe(attacker, p)
+              : !(this.teamMode && ((this.ai && typeof this.ai.isEnemy === 'function')
+              ? !this.ai.isEnemy(attacker, p) : this.isTeammate(attacker, p)))));
           picks = [main].concat(pool.slice(0, 2));   // AI 尽量连上所有敌人
         }
         if (!picks || !picks.length) return false;
@@ -5445,7 +5508,13 @@
             SGS.Junzheng.roleName(player.identity) + '。', 'turn');
         }
       }
-      const cards = SGS.Zones.list(player).map((e) => e.card).filter(Boolean);
+      const zoneEntries = SGS.Zones.list(player);
+      const cards = zoneEntries.map((e) => e.card).filter(Boolean);
+      // ★【行殇】：阵亡角色**手牌 + 装备区**的牌（不含判定区）记在
+      //   dead.deathCards —— 阵亡弃置后由其他角色的 onOtherDeath 认领。
+      player.deathCards = zoneEntries
+        .filter((e) => e.zone === 'hand' || e.zone === 'equip')
+        .map((e) => e.card).filter(Boolean);
       player.hand = [];
       player.delayed = [];
       if (player.equips && SGS.EQUIP_SLOTS) {

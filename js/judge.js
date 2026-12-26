@@ -383,6 +383,19 @@
         reason: reason, effective: effective, color: color
       }));
     }
+    // ★「其他角色的黑色判定牌生效后」（【曹丕·颂威】）：生效后向其他存活
+    //   角色广播 onOtherJudgeCard；与 keepCard 无关（【洛神】等保留判定牌的
+    //   判定同样触发）。势力 / 黑色 / 主公技等条件由技能自己判断。
+    if (!card.virtual && !game.over && !game.aborted &&
+        Array.isArray(game.players)) {
+      const jctx = { reason: reason, effective: effective, color: color };
+      for (const q of game.players) {
+        if (!q || q === player || q.dead) continue;
+        if (!q.skill || typeof q.skill.onOtherJudgeCard !== 'function') continue;
+        try { await q.hook('onOtherJudgeCard', game, player, card, jctx); }
+        catch (e) { /* 忽略 */ }
+      }
+    }
     // ★ card.virtual：技能凭空造出的判定结果（历史实现的兼容分支）——
     //   没有实体牌，绝不能塞进弃牌堆（否则牌堆里会多出一张假牌）。
     // ★ 改判牌（鬼才 / 鬼道）在判定位阶已由技能弃置进弃牌堆，不要重复入堆
