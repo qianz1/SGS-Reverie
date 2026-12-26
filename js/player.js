@@ -186,9 +186,11 @@
       return undefined;
     },
     /**
-     * ★ 阶段序号替换（【吴苋·贵相】）：Game.runTurn 每进入一个阶段前询问，
-     *   参数为 (game, 原阶段 key, 0 基序号 index)，返回要执行的阶段 key
-     *   （如返回 'play' 则本序号直接执行出牌阶段）。默认原样返回。
+     * ★ 阶段替换（【吴苋·贵相】）：Game.runTurn 每进入一个阶段前询问，
+     *   参数为 (game, 原阶段 key, index)，index = 本阶段之前**实际进行**的
+     *   阶段数（0 基；被跳过的阶段不计入、额外阶段计入，本阶段实际序号 =
+     *   index + 1）。返回要执行的阶段 key（如返回 'play' 则本阶段直接执行
+     *   出牌阶段；被跳过的阶段不会调用本钩子）。默认原样返回。
      */
     replacePhaseKey(player, game, key, index) {
       return key;

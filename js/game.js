@@ -187,6 +187,11 @@
       this.current = 0;   // 0 = 一号位（先手），不再恒为玩家
       this.round = 1;
       this.phase = null;
+      // ★ 阶段位置（【吴苋·贵相】的范围口径 / 其 AI 规划用）：当前阶段在
+      //   SGS.PHASES 里的槽位（-1 = 不在标准六阶段中，如【夺炁】的额外出牌
+      //   阶段）与「本回合在本阶段之前实际进行的阶段数」（被跳过的不计）。
+      this.turnPhaseSlot = -1;
+      this.turnPhaseOrdinal = 0;
       this.over = false;
 
       this.dealStartHands();
@@ -1621,11 +1626,24 @@
       this.extraPlayTurnFlag = true;
       this.forbidDelayedTrick = !!opts.noDelayed;
       if (SGS.log) SGS.log('── ' + p.name + ' 的额外出牌阶段 ──', 'turn');
-      this.phase = 'play';
-      if (this.ui && typeof this.ui.setPhase === 'function') this.ui.setPhase('play');
+      // ★ 额外阶段计入「回合内实际依次出现、进行的阶段」：这个额外出牌阶段
+      //   就是该回合的第 1 个阶段（也是唯一阶段，没有后续阶段），同样交给
+      //   replacePhaseKey 询问（index = 0 = 之前已进行 0 个阶段）；原阶段已是
+      //   出牌阶段，【贵相】不会改动它。
+      let extraKey = 'play';
+      if (typeof p.hook === 'function') {
+        try {
+          const r = await p.hook('replacePhaseKey', this, 'play', 0);
+          if (r) extraKey = r;
+        } catch (e) { extraKey = 'play'; }
+      }
+      this.turnPhaseSlot = -1;
+      this.turnPhaseOrdinal = 0;
+      this.phase = extraKey;
+      if (this.ui && typeof this.ui.setPhase === 'function') this.ui.setPhase(extraKey);
       if (this.ui && typeof this.ui.render === 'function') this.ui.render(this);
       try {
-        await this.phasePlay(p);
+        await this.runPhase(extraKey, p);
         if (!this.over && !this.aborted && typeof this.settleHandBelowX === 'function') {
           await this.settleHandBelowX();
         }
@@ -1645,6 +1663,8 @@
         this.forbidDelayedTrick = prevForbid;
         this.current = prevCurrent;
         this.phase = null;
+        this.turnPhaseSlot = -1;
+        this.turnPhaseOrdinal = 0;
         if (this.ui && typeof this.ui.setPhase === 'function') this.ui.setPhase(null);
         if (this.ui && typeof this.ui.render === 'function') this.ui.render(this);
       }
@@ -1690,21 +1710,37 @@
         await p.hook('onTurnStart', this);
       }
 
+      // ★ 回合内「实际依次出现、进行的阶段」计数（【贵相】的「第 X 个阶段」）：
+      //   被跳过的阶段不计入、额外阶段计入。标准六阶段里会被整段跳过的是
+      //   兵粮寸断（skipDraw 跳摸牌）/ 乐不思蜀（skipPlay 跳出牌）：跳过的
+      //   阶段既不占序号、也不交给 replacePhaseKey 替换（标记在执行该阶段时
+      //   消费并记日志）；替换后命中跳过标记的（乐不思蜀吃掉被改成出牌阶段的
+      //   阶段）同样不计序。
+      let actualPhase = 0;   // 本回合已实际进行的阶段数
       for (let phaseIdx = 0; phaseIdx < SGS.PHASES.length; phaseIdx++) {
         const ph = SGS.PHASES[phaseIdx];
-        // ★ 阶段序号替换扩展点（【吴苋·贵相】实时按当前手牌上限判断）：
-        //   返回 'play' 则本序号直接执行出牌阶段，原阶段完全不进入。
+        const preSkip = (ph.key === 'draw' && p.skipDraw) ||
+          (ph.key === 'play' && p.skipPlay);
+        // ★ 阶段替换扩展点（【吴苋·贵相】实时按当前手牌上限判断）：
+        //   参数 index = 本阶段之前「实际进行」的阶段数（0 基），即本阶段
+        //   实际序号 = index + 1；返回 'play' 则本阶段直接执行出牌阶段，
+        //   原阶段完全不进入。被跳过的阶段不参与替换。
         let phaseKey = ph.key;
-        if (p && typeof p.hook === 'function') {
+        if (!preSkip && p && typeof p.hook === 'function') {
           try {
-            const r = await p.hook('replacePhaseKey', this, ph.key, phaseIdx);
+            const r = await p.hook('replacePhaseKey', this, ph.key, actualPhase);
             if (r) phaseKey = r;
           } catch (e) { phaseKey = ph.key; }
         }
+        const willSkip = preSkip || (phaseKey === 'draw' && p.skipDraw) ||
+          (phaseKey === 'play' && p.skipPlay);
+        this.turnPhaseSlot = phaseIdx;
+        this.turnPhaseOrdinal = actualPhase;
         this.phase = phaseKey;
         this.ui.setPhase(phaseKey);
         this.ui.render(this);
         await this.runPhase(phaseKey, p);
+        if (!willSkip) actualPhase++;
         // ★【和衷】插入结算：阶段结束后先把「手牌数变为 1」的询问 / 结算
         //   跑完，才进入下一阶段（或推进到下一个回合）—— 否则和衷面板会
         //   悬到玩家自己的回合才被点，等于在自己回合发动。
@@ -1718,6 +1754,8 @@
         }
         await SGS.sleep(280);
       }
+      this.turnPhaseSlot = -1;
+      this.turnPhaseOrdinal = 0;
 
       // ★「直到回合结束」的效果在这里解除（张华【穿屋】失掉的技能）；
       //   所有角色都收，因为伤害可能发生在任何人的回合里。

@@ -12,6 +12,12 @@
  *     Player.handLimit 统一计算并钳制最低为 0）。
  *   · 选择权：真人（SGS.isDecider）先弹目标选择，可取消（取消 = 不发动）；
  *     AI 自己未达全场最大时优先给自己，否则给候选中手牌上限最低的同族。
+ *     ★【吴苋·贵相】例外（aiPickTarget）：自己的手牌上限已达 5 时不再给
+ *       自己 +1（5→6 会把贵相的「弃牌阶段改出牌」挪成「结束阶段改出牌」，
+ *       ≥6 更会离开 1~6 的替换档位）；自己的上限是 2 且全场最大上限 ≤3
+ *       时也不给自己（升到 3 会落进「摸牌阶段被改成出牌阶段」的无摸牌陷阱，
+ *       又没有更高的上限能再抬）—— 有别的同族候选就给上限最低的同族，
+ *       没有就放弃发动。
  *   · 文案：所有同族角色共用同一套提示 / 日志文案；语音播持有者自己的
  *     「穆荫」语音（SKILL_PINYIN 已登记 MuYin，缺失时静默跳过）。
  *
@@ -43,6 +49,33 @@
   }
 
   /**
+   * ★ AI 目标选择（见头注释）：默认自己未达全场最大时给自己；但【贵相】
+   *   持有者：上限已达 5 避开自己（5→6 离开弃牌替换档 / ≥6 脱离 1~6 档位）；
+   *   上限是 2 且全场最大上限 ≤3 也避开自己（升 3 卡进无摸牌陷阱）。
+   *   有别的同族候选就给上限最低的，没有就返回 null（本次不发动）。
+   */
+  function aiPickTarget(player, pool, game) {
+    if (!Array.isArray(pool) || !pool.length) return null;
+    const guixiang = typeof player.hasSkill === 'function' &&
+      player.hasSkill('贵相');
+    if (pool.indexOf(player) >= 0) {
+      const selfLimit = player.handLimit;
+      let maxLimit = selfLimit;
+      if (game && Array.isArray(game.players)) {
+        for (const q of game.players) {
+          if (q && !q.dead && (q.handLimit || 0) > maxLimit) maxLimit = q.handLimit;
+        }
+      }
+      const selfBlocked = guixiang &&
+        (selfLimit >= 5 || (selfLimit === 2 && maxLimit <= 3));
+      if (!selfBlocked) return player;
+    }
+    const others = pool.filter((q) => q && q !== player);
+    if (!others.length) return null;
+    return others.slice().sort((a, b) => a.handLimit - b.handLimit)[0];
+  }
+
+  /**
    * 完整执行一次【穆荫】（在持有者回合开始时调用）。
    * @returns {Promise<boolean>} true = 已实际发动并加成了上限
    */
@@ -61,11 +94,7 @@
       });
     } else {
       // AI：自己未达全场最大上限时优先给自己，否则给手牌上限最低的候选同族
-      if (pool.indexOf(player) >= 0) {
-        target = player;
-      } else {
-        target = pool.slice().sort((a, b) => a.handLimit - b.handLimit)[0];
-      }
+      target = aiPickTarget(player, pool, game);
     }
     if (!target || target.dead || pool.indexOf(target) < 0) return false;
 

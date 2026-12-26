@@ -699,6 +699,13 @@
       //       「牌用到无可用 → 发动技能 → 再打一轮牌」，见第 11 步。
       await this.useCards(player);
 
+      // 9.6) ★（AI 优化）【吴苋·移荣】：牌打到无可用之后再评估一次 ——
+      //      手牌降下来就摸回上限（摸 → 上限-1）、有溢出就弃掉最没用的
+      //      抬上限（弃 → 上限+1），为【贵相】瞄准 5/6 档；发动后重跑
+      //      useCards 把新摸到的牌用掉，再评估（每出牌阶段限两次）。
+      await this.useWuxianYirong(player);
+      if (g.over || player.dead) return;
+
       // 10) 末尾一次性主动技（【涅槃】）：牌都打完了再弃光重来，
       //     否则刚摸到的三张会跟着被弃掉。
       if (deferredAction && !g.over && !player.dead &&
@@ -727,6 +734,69 @@
     }
 
     /**
+     * ★（AI 优化）【吴苋·移荣】：出牌阶段的补牌 / 滤牌 / 手牌上限规划。
+     *   出牌前由通用 step 0 主动技循环经 aiChoice 触发；用牌后由这里接手
+     *   （牌打完手牌变少 → 移荣摸回上限；有溢出 → 弃掉最没用的抬上限）。
+     *   每次发动后重跑 useCards 把新摸到的牌用掉，再重新评估（每出牌阶段
+     *   最多两次，yirongCount 由 skill.onPlayPhaseStart 复位）。
+     *   决策口径全在角色文件 wuxian-zu.js（aiChoice → aiWantYirong：枚举本
+     *   阶段剩余次数内连用的终态，按「贵相替换收益 + 弃牌阶段损失 + 摸/弃
+     *   即时得失」取最优，最优第一步是发动才发动）。
+     *   ★ 弃牌方向（手牌 > 上限）：step 0 先不发动，useCards 按 aiHandFloor
+     *     的保留线（手牌上限+1）把牌用到只剩这么多就收手，再由这里带
+     *     `{afterCards:true}` 发动 —— 只弃 1 张最没用的牌就抬上限。
+     *   ★ 成对补牌 / 换牌（同一出牌阶段连发两发，见 planYirong）：第二发紧跟
+     *     第一发打完（内层循环），整组完成后才回到 useCards。
+     */
+    async useWuxianYirong(player) {
+      const g = this.game;
+      if (!g || !player || player.dead || g.over) return;
+      if (typeof player.hasSkill !== 'function' || !player.hasSkill('移荣')) return;
+      for (let guard = 0; guard < 4; guard++) {
+        if (g.over || player.dead) return;
+        if (!SGS.canUseSkillAction(player, '移荣', 'play', g)) return;
+        const action = SGS.findSkillAction(player, '移荣', 'play', g);
+        if (!action || typeof action.aiChoice !== 'function') return;
+        // ★ afterCards：本次在 useCards 之后问 → 所有档位照常判断
+        if (!action.aiChoice(g, player, 'play', { afterCards: true })) return;
+        // ★ 成对连发要原子完成：发完一发先别再问一次，还要连发就立刻打第二发
+        //   （不插 useCards —— 否则手牌一变就凑不成对，上限会停在半路）。
+        //   整组（1~2 发）打完再接着用牌。
+        for (let round = 0; round < 3; round++) {
+          const done = await g.useSkillAction(player, '移荣', 'play');
+          if (g.over || player.dead || done === false) return;
+          await SGS.sleep(200);
+          if (g.over || player.dead) return;
+          if (SGS.canUseSkillAction(player, '移荣', 'play', g) &&
+              action.aiChoice(g, player, 'play', { afterCards: true })) continue;
+          break;
+        }
+        await this.useCards(player);
+      }
+    }
+
+    /**
+     * ★（AI 优化）用牌保留线：角色技能可在 action 上声明
+     *   `aiHandFloor(game, player)` → 返回手牌数下限（0 = 不保留）。
+     *   AI.useCards 用牌时若「再用掉 n 张手牌会跌破下限」就收手，把牌留给
+     *   技能（吴苋【移荣】弃牌方向：把牌用到手牌上限+1 张就停，再弃 1 张
+     *   抬上限，而不是提前把还能用的牌一起弃掉）。
+     */
+    aiHandFloor(player) {
+      const g = this.game;
+      if (!g || !player || player.dead) return 0;
+      if (typeof SGS.availableSkillActions !== 'function') return 0;
+      let floor = 0;
+      const acts = SGS.availableSkillActions(player, 'play', g) || [];
+      for (const a of acts) {
+        if (!a || typeof a.aiHandFloor !== 'function') continue;
+        const f = Number(a.aiHandFloor(g, player)) || 0;
+        if (f > floor) floor = f;
+      }
+      return floor;
+    }
+
+    /**
      * 出牌阶段的「用牌」部分（原第 1~9 步）：吃桃 / 装备（含 2.5 步的
      * aiAfterEquip 主动技）/ 锦囊 / 各种转化 / 出杀。
      * ★ 抽成独立方法是为了让 aiAfterCards 类技能（【晏如】）能反复调用它：
@@ -735,7 +805,16 @@
     async useCards(player) {
       const g = this.game;
 
+      // ★（AI 优化）用牌保留线：角色技能可在 action 上声明 aiHandFloor
+      //   （吴苋【移荣】弃牌方向：手牌用到上限+1 就收手，留给移荣只弃 1 张
+      //   抬上限）。hold = 0 无限制；canUse(n) = 再主动用掉 n 张手牌后
+      //   手牌数仍不低于保留线才允许用。
+      const hold = this.aiHandFloor(player);
+      const canUse = (n) => hold <= 0 ||
+        ((player.hand || []).length - (n || 1)) >= hold;
+
       // 1) 受伤就吃桃（满血不吃）；★【龙魂】没有真【桃】时可用 ♥ 当【桃】
+      //    ★ 吃桃不受用牌保留线（canUse）限制：回血优先于存牌升上限
       let guard = 0;
       while (player.hp < player.maxHp && guard++ < 10) {
         // ★【百出】新组合的【桃】优先吃
@@ -760,7 +839,7 @@
       guard = 0;
       while (guard++ < 6) {
         const card = this.pickEquipCard(player);
-        if (!card) break;
+        if (!card || !canUse(1)) break;
         await g.useEquip(player, card);
         await SGS.sleep(280);
         if (g.over) return;
@@ -770,6 +849,7 @@
       //      先把可以穿的装备都穿上（当回合立刻生效），再把装备区里
       //      「队友缺的那一件」置入队友装备区（自己还能靠【枭姬】摸两张）。
       for (let step = 0; step < 2; step++) {
+        if (!canUse(1)) break;
         const action = SGS.availableSkillActions(player, 'play', g).find((a) => {
           if (!a.aiAfterEquip) return false;
           const name = typeof a.aiChoice === 'function'
@@ -787,7 +867,7 @@
         let reequip = 0;
         while (reequip++ < 4) {
           const eq = this.pickEquipCard(player);
-          if (!eq) break;
+          if (!eq || !canUse(1)) break;
           await g.useEquip(player, eq);
           await SGS.sleep(240);
           if (g.over) return;
@@ -814,7 +894,7 @@
       guard = 0;
       while (guard++ < 12) {
         const card = this.pickTrick(g, player);
-        if (!card) break;
+        if (!card || !canUse(1)) break;
         const ok = await SGS.Tricks.use(g, player, card);
         if (!ok) break;
         await SGS.sleep(350);
@@ -839,14 +919,14 @@
       guard = 0;
       while (guard++ < 6) {
         const card = this.pickEquipCard(player);
-        if (!card) break;
+        if (!card || !canUse(1)) break;
         await g.useEquip(player, card);
         await SGS.sleep(280);
         if (g.over) return;
       }
 
       // 3.5)【连环】：♣ 牌（含装备区）当【铁索连环】使用，走真锦囊同一个入口
-      if ((player.skill.conversions || []).some((c) => c.to === 'tiesuolianhuan')) {
+      if (canUse(1) && (player.skill.conversions || []).some((c) => c.to === 'tiesuolianhuan')) {
         const conv = this.pickConverted(player, 'play', 'tiesuolianhuan');
         if (conv) {
           const asCard = Object.assign({}, conv.card, {
@@ -869,7 +949,7 @@
       //      回合重置时被清空，白白浪费一张【酒】。
       //    ★ 多刀 + 多杀时酒要留给**最后一张**（见 shouldJiuBeforeSha）：这里
       //      只处理「现在就喝」的情况，留给最后一张的那次由第 5 步循环补。
-      if (this.shouldJiuBeforeSha(g, player)) {
+      if (canUse(1) && this.shouldJiuBeforeSha(g, player)) {
         const jiu = this.pickJiu(player);
         if (jiu) {
           await g.useJiu(player, jiu);
@@ -882,11 +962,12 @@
       //    每次循环重新预检：出掉一张杀后，剩下的牌可能全被防具挡下，
       //    或目标已阵亡，此时应立刻收手而不是空转 guard 次。
       guard = 0;
-      while (guard++ < 20) {
+      while (guard++ < 20 && canUse(1)) {
         const card = this.pickUsableSha(g, player);
         if (!card) break;
         // ★ 酒留给最后一张：轮到「打完这张之后再没有能落地的【杀】」时补喝
-        if (this.shouldJiuBeforeSha(g, player)) {
+        //   （酒 + 杀共吃掉 2 张手牌，保留线要放得下两张）
+        if (canUse(2) && this.shouldJiuBeforeSha(g, player)) {
           const jiu = this.pickJiu(player);
           if (jiu) {
             await g.useJiu(player, jiu);
@@ -907,7 +988,7 @@
       //    AI 不需要点武器栏，直接调用与玩家同一个 Game.useZhangbaSha() 入口。
       guard = 0;
       while (guard++ < 8 && SGS.Equipment && SGS.Equipment.hasZhangba(player) &&
-             player.canPlaySha() && player.hand.length >= 2 &&
+             player.canPlaySha() && player.hand.length >= 2 && canUse(2) &&
              this.shaTargets(g, player).length > 0) {
         if (this.pickUsableSha(g, player)) break;   // 真杀能打 → 先打真杀
         const pair = this.pickZhangbaCards(g, player);
@@ -921,7 +1002,7 @@
       //    有 ♦ 牌时补一刀。转化杀带火焰伤害，能破【藤甲】并按火焰结算，
       //    因此预检时用「火杀」的属性去查目标防具。
       guard = 0;
-      while (guard++ < 8 && player.canPlaySha() &&
+      while (guard++ < 8 && canUse(1) && player.canPlaySha() &&
              this.shaTargets(g, player).length > 0) {
         const converted = this.pickConverted(player, 'play', 'sha');
         if (!converted || !converted.conversion.asType ||
@@ -947,7 +1028,7 @@
       if (SGS.Tricks && typeof SGS.Tricks.use === 'function' &&
           (player.skill.conversions || []).some((c) => c.to === 'huogong')) {
         guard = 0;
-        while (guard++ < 4 && !g.over) {
+        while (guard++ < 4 && !g.over && canUse(2)) {
           const conv = this.pickConverted(player, 'play', 'huogong');
           if (!conv) break;
           const asCard = Object.assign({}, conv.card, {
@@ -978,7 +1059,7 @@
       // 9)【渐营】出牌阶段限一次，把一张牌当「任意一张基本牌」使用。
       //    由角色文件的 basicChoice() 挑牌型，走与玩家同一个入口；
       //    优先挑手里价值最低的一张当素材，不要把高价值锦囊 / 桃浪费掉。
-      if (!player.jianyingUsed && typeof g.useConvertedBasic === 'function' &&
+      if (!player.jianyingUsed && canUse(1) && typeof g.useConvertedBasic === 'function' &&
           player.skill && typeof player.skill.basicChoice === 'function' &&
           player.hand.length > 1) {
         const type = player.skill.basicChoice(g, player);
@@ -993,7 +1074,7 @@
 
       // 9.5)【罡拳】（魔吕布）：上一张使用牌为「炁」→ 装备牌当火【杀】打相邻敌人；
       //      否则 → 锦囊牌当【决斗】。每次只走一步，循环里按最新上一张牌切换分支。
-      if (!g.over && !player.dead) await this.useGangquan(player);
+      if (!g.over && !player.dead && canUse(1)) await this.useGangquan(player);
     }
 
     /**

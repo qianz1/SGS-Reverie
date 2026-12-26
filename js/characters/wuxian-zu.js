@@ -13,24 +13,40 @@
  *       出牌阶段同样走 Game.phasePlay → onPlayPhaseStart 清 yirongCount）。
  *     · 发动条件：本出牌阶段未用满 2 次，且**当前手牌数 ≠ 当前手牌上限**
  *       （恰好相等时不能发动）。
- *     · 方向按手牌多少自动定：手牌 < 上限 → 将手牌摸至**原**手牌上限；
- *       手牌 > 上限 → 将手牌弃至**原**手牌上限（玩家自选弃哪几张手牌）。
- *     · 再独立选「手牌上限-1」或「手牌上限+1」（方向自由组合，真人面板
- *       列组合项；上限已为 0 时 -1 选项置灰，手牌上限最低为 0）。
- *     · 先摸/弃至旧上限，再令上限 ±1；上限修正**永久保留**（跨回合有效，
- *       记在 player.handLimitExtra，与穆荫的 +1 同一池子叠加）。
+ *     · 方向按手牌多少自动定，方向与上限变化**一一对应**：
+ *         手牌 < 上限 → 将手牌摸至**原**手牌上限，然后你手牌上限 -1；
+ *         手牌 > 上限 → 将手牌弃至**原**手牌上限（真人自选弃哪几张手牌），
+ *                       然后你手牌上限 +1。
+ *     · 先摸/弃至旧上限，再改上限；上限修正**永久保留**（跨回合有效，
+ *       记在 player.handLimitExtra，与穆荫的 +1 同一池子叠加，最低 0）。
+ *     · 每用一次方向自然翻转：摸后手牌 = 旧上限、上限 -1（手牌比上限多 1 张）；
+ *       弃后手牌 = 旧上限、上限 +1（手牌比上限少 1 张）。同阶段连用两次上限
+ *       回到原位：「先摸后弃 1 张」净赚（上限-手牌-1）张；「先弃溢出再摸 1 张」
+ *       把溢出的牌滤成一张新牌。
+ *     · 角色介绍（desc）保持原稿不变。
  *
  *   贵相（锁定技）
  *     · 你回合内第 X 个阶段改为出牌阶段（X 为**进入该阶段前那一刻**的实时
- *       手牌上限）。只影响尚未进入的后续阶段：当前已进入的阶段不重判。
+ *       手牌上限）。
+ *     · 「第 X 个阶段」按**本回合实际依次出现、进行的阶段**计数（用户确认）：
+ *         被跳过的阶段**不计入**（兵粮寸断跳过的摸牌阶段、乐不思蜀跳过的
+ *         出牌阶段既不占序号、也不再被贵相替换）；
+ *         额外阶段**计入**（如魔吕布【夺炁】的额外出牌阶段就是其回合第 1 个
+ *         阶段，且那一回合只有这一个阶段）。
+ *       Game.runTurn 只在阶段真正执行时递增实际阶段计数；Game.extraPlayTurn
+ *       以「第 1 个阶段（出牌阶段）」参与 replacePhaseKey 询问。
  *     · X 在 1~6 内且该序号原阶段不是出牌阶段时：原阶段**完全不执行**
  *       （准备/判定/摸牌/弃牌/结束被替换则不触发其阶段钩子、不结算判定区、
  *       不摸牌、不弃牌、不结束），直接执行 Game.phasePlay（正常清出牌
  *       阶段限次、触发 onPlayPhaseStart，this.phase = 'play'）。
  *     · X < 1 或 X > 6 时不替换任何阶段（不额外追加第 7 个阶段）。
- *     · 乐 / 兵口径：判定阶段被替换 → 乐不思蜀 / 兵粮寸断不判定；兵粮寸断
- *       的 skipDraw 只作用于真正的 phaseDraw（被改成出牌阶段则照常出牌）；
- *       乐不思蜀的 skipPlay 跳过遇到的第一个出牌阶段并消耗。
+ *     · 常驻档位（无跳过时）：上限 1→准备 / 2→判定 / 3→摸牌 / 5→弃牌 /
+ *       6→结束 改为出牌阶段；上限 4（就是出牌阶段本身，或 0、≥7）不替换。
+ *     · 乐 / 兵口径：判定阶段被替换 → 乐不思蜀 / 兵粮寸断 / 闪电不判定；
+ *       兵粮寸断的 skipDraw 跳过的摸牌阶段不计序、也不被替换（上限等于其
+ *       序号时不会再把摸牌阶段改成出牌阶段）；乐不思蜀的 skipPlay 跳过遇到
+ *       的第一个出牌阶段并消耗（包括贵相改出的出牌阶段，被跳过的同样不计序）。
+ *     · 回合内移荣改上限只影响之后未进入的阶段。
  *
  *   穆荫（宗族技，独立模块 js/clanskills/muyin.js → SGS.MuYin）
  *     · 吴苋**自己回合开始时**（runTurn 翻面跳过判断之后、六个阶段之前，
@@ -40,6 +56,19 @@
  *       （char.clan 相同）存活角色，**含吴苋自己**；并列最大也算「为全场
  *       最大」不能选。没有合法目标时不询问。
  *     · 效果：目标手牌上限永久 +1（累加进 target.handLimitExtra）。
+ *
+ * 移荣 AI（与贵相联动的上限规划，详见下方 planYirong 注释）：
+ *     · 长期目标：把上限稳在 5（贵相把弃牌阶段改成出牌阶段：不弃牌 + 第二个
+ *       出牌阶段）；6 次之（结束阶段改出牌）；4 = 白板；3 = 摸牌阶段被改成
+ *       出牌的「无摸牌陷阱」；≥7 不再触发贵相。
+ *     · 成对引擎：连用两次上限回原位，手牌补到上限-1（或换掉最差 1 张）；
+ *       单次只用于爬向 5 / 离开坏档（6→5、4→5、3→4 或逃回 2、1→2、≥7 降档）。
+ *     · 用牌前（通用 step 0 主动技循环）只发单次改上限；弃牌方向手牌 > 上限+1
+ *       时先不发动，由 aiHandFloor 保留线（上限+1）交 AI.useCards 先把牌用到
+ *       上限+1 张，再弃 1 张；成对补牌留到用牌后（AI.useWuxianYirong 带
+ *       `{afterCards:true}`，两发连打不插用牌）。
+ *     · 穆荫 AI（SGS.MuYin.aiPickTarget）：上限 ≥5 不再给自己 +1；上限 2 且
+ *       全场最大上限 ≤3 也不给自己（升 3 会卡进无摸牌陷阱）；其余优先自己。
  *
  * 语音预设（assets/voices/，登记 SKILL_PINYIN 后放进文件即自动探测生效，
  * 编号从 0 连续，多段随机；当前未放素材，探测失败静默跳过）：
@@ -71,45 +100,19 @@
     if (!player || player.dead) return false;
     if (typeof player.hasSkill === 'function' && !player.hasSkill('移荣')) return false;
     if ((player.yirongCount || 0) >= 2) return false;
-    const limit = player.handLimit;
-    return (player.hand || []).length !== limit;
-  }
-
-  /** AI 挑选 ±1 方向：倾向把手牌上限调到 5/6（贵相落在弃牌/结束阶段收益最高） */
-  function aiPickDelta(player, limitBefore) {
-    if (limitBefore <= 0) return '+1';
-    return (limitBefore <= 5) ? '+1' : '-1';
+    return (player.hand || []).length !== player.handLimit;
   }
 
   async function runYirong(game, player) {
     if (!player || player.dead || game.over || !yirongUsable(player)) return false;
     const limitBefore = player.handLimit;
     const handBefore = (player.hand || []).length;
+    // ★ 一一对应：摸牌（手牌 < 上限）→ 上限 -1；弃牌（手牌 > 上限）→ 上限 +1
     const dir = handBefore < limitBefore ? 'draw' : 'discard';
-    const verb = dir === 'draw' ? '摸' : '弃';
+    const delta = dir === 'draw' ? -1 : 1;
     const moveN = Math.abs(handBefore - limitBefore);
-    const minusOk = limitBefore > 0;
 
-    // ① 先决定 -1 / +1（真人可取消，取消不扣次数、不播语音）
-    let deltaChoice = null;
-    if (SGS.isDecider(player) && typeof game.askChoice === 'function') {
-      deltaChoice = await game.askChoice(player, {
-        name: '移荣',
-        desc: '【移荣】：当前手牌 ' + handBefore + ' 张、手牌上限 ' + limitBefore +
-          ' 张。将手牌' + verb + '至手牌上限（' + (dir === 'draw' ? '摸 ' : '弃 ') +
-          moveN + ' 张），并令你手牌上限：',
-        choices: [
-          { label: verb + '至上限，手牌上限 -1', value: '-1', disabled: !minusOk },
-          { label: verb + '至上限，手牌上限 +1', value: '+1' }
-        ],
-        cancelLabel: '不发动'
-      });
-      if (deltaChoice !== '-1' && deltaChoice !== '+1') return false;
-    } else {
-      deltaChoice = aiPickDelta(player, limitBefore);
-    }
-
-    // ② 弃至上限时先选好要弃的手牌（取消同样视为未发动）
+    // ① 弃至上限：先选好要弃的手牌（真人取消 = 不发动、不扣次数、不播报）
     let discardCards = [];
     if (dir === 'discard') {
       const hand = (player.hand || []).slice();
@@ -142,7 +145,7 @@
       if (discardCards.length < moveN) return false;
     }
 
-    // ③ 正式发动：计次、播报、先摸/弃至旧上限
+    // ② 正式发动：计次、播报、先摸/弃至旧上限
     player.yirongCount = (player.yirongCount || 0) + 1;
     if (typeof game.announceSkill === 'function') game.announceSkill(player, '移荣');
 
@@ -168,9 +171,8 @@
       }
     }
 
-    // ④ 再改手牌上限 ±1（永久，最低 0 由 handLimit getter 统一钳制）
+    // ③ 再改上限：摸 → -1 / 弃 → +1（永久，最低 0 由 handLimit getter 统一钳制）
     if (!player.dead && !game.over) {
-      const delta = deltaChoice === '-1' ? -1 : 1;
       player.handLimitExtra = (player.handLimitExtra || 0) + delta;
       log('【移荣】：' + player.name + ' 的手牌上限 ' + (delta > 0 ? '+1' : '-1') +
         '，当前手牌上限为 ' + player.handLimit + '。', 'sys');
@@ -180,6 +182,139 @@
       }
     }
     return true;
+  }
+
+  /* ── 移荣 AI：手牌上限规划（与贵相联动）───────────────────────
+   * 长期目标：把上限稳定在 **5**（贵相把第 5 个阶段=弃牌阶段改成出牌阶段：
+   * 本回合不弃牌 + 多一个出牌阶段；6 次之=结束阶段改出牌；4=白板；≥7 不再
+   * 触发贵相；3 会把摸牌阶段改成出牌阶段=没有摸牌的陷阱）。
+   *
+   * ★ 成对引擎：同一出牌阶段连用两次【移荣】会回到原上限 L，只动 1 张牌：
+   *     h < L：① 摸到 L（上限 L-1） ② 手牌 L > L-1，弃 1 张回 L
+   *            → 净赚 (L-1-h) 张（上限不变）
+   *     h = L+1：① 弃 1 张回 L（上限 L+1） ② 摸 1 张回 L → 换掉最差 1 张
+   *   上限 5 每回合有两个出牌阶段（第 4、5 阶段）→ 每个阶段一次成对补回 4 张，
+   *   且 5 档没有弃牌阶段（手牌可无限累积）——这是 5 档强的原因。
+   *
+   * ★ 单次发动 = 上限 ±1，只用于「爬向 5 / 离开坏档」：
+   *     · 6→5：手牌 < 6 时单摸到 6 再令上限 -1（补满手牌还升级）；
+   *     · 4→5：手牌 > 4 时单弃到 4 再令上限 +1（这些牌弃牌阶段本来也要弃）；
+   *       手牌还 ≤4（弃不了牌）时「存牌」：保留线 3，出牌阶段至少留 3 张别
+   *       打空 —— 下回合摸 2 张到 5 张，就能弃 1 张（或先出牌用到 5 张）
+   *       稳稳升到 5 档；
+   *     · 3（无摸牌陷阱）：手牌 > 3 单弃 → 4；否则能靠【穆荫】下回合抬到 4
+   *       就留在 3（成对补到 2 张等穆荫）；不能（自己已是全场最大上限）
+   *       就单摸回 2 档换回摸牌阶段；
+   *     · 2：全场最大上限 ≥4（穆荫能接着往上抬）时手牌 > 2 单弃 → 3（省掉
+   *       一次 3 档无摸牌回合）；否则只成对换牌，原地攒着等穆荫；
+   *     · 1→2 / 0→1：手牌 > 上限就单弃 1 张升一档；
+   *     · ≥7：不再触发贵相 —— 手牌不满时单摸降回 6/5。
+   *
+   * ★ 时机（AI.playPhase）：
+   *     · 用牌前（通用 step 0 主动技循环，aiChoice 不带 opts.afterCards）：
+   *       只发「单次改上限 / 换牌」；弃牌方向手牌 > 上限+1 时先不发动，交给
+   *       aiHandFloor 保留线（上限+1）让 AI.useCards 先用到上限+1 张，再只
+   *       弃 1 张；成对补牌（第一步是摸牌、要连发两次）也留到用牌后。
+   *     · 用牌后（AI.useWuxianYirong，opts.afterCards = true）：所有档位照常
+   *       判断，成对补牌在这里把打空的手牌补回来（两发连打不插用牌）。
+   *
+   * ★【穆荫】AI（js/clanskills/muyin.js aiPickTarget）：上限 ≥5 不再给自己
+   *   +1（5→6 离开弃牌替换档 / ≥6 出 1~6 档）；上限 2 且全场最大上限 ≤3
+   *   也不给自己（升 3 会卡进无摸牌陷阱）；其余照旧（优先自己，其次给候选
+   *   里上限最低的同族）。
+   */
+
+  /** 下回合【穆荫】还能不能把自己往上抬（全场存活最大手牌上限 ≥ 4） */
+  function muyinLadder(game, player) {
+    if (!player || player.dead) return false;
+    if (typeof player.hasSkill === 'function' && !player.hasSkill('穆荫')) return false;
+    if (player.flipped) return false;   // 下回合翻面跳过，等不到穆荫
+    if (!game || !Array.isArray(game.players)) return false;
+    let maxL = 0;
+    for (const q of game.players) {
+      if (q && !q.dead && (q.handLimit || 0) > maxL) maxL = q.handLimit;
+    }
+    return maxL >= 4;
+  }
+
+  /**
+   * 【移荣】决策：按当前「上限 L / 手牌 h / 本阶段剩余次数 left」返回现在要
+   * 连发几次（0~2）；每次方向仍由当时的 h 与 L 自动决定（摸牌或弃牌）。
+   * 口径见上方头注释（5 档只成对、6/4/3/2/1 爬升、≥7 回落）。
+   */
+  function planYirong(game, player, L, h, left) {
+    if (!left || left <= 0 || h === L) return 0;
+    const pair = left >= 2;
+    if (L === 5) {
+      // 核心档位：只成对（补到 4 / 换 1 张）；手牌 ≥7 成对会净亏牌
+      return (pair && (h <= 4 || h === 6)) ? 2 : 0;
+    }
+    if (L === 6) return h < 6 ? 1 : 0;          // 单摸 → 5（升级）
+    if (L === 4) {
+      if (h > 4) return 1;                      // 单弃 1 张 → 5
+      return pair ? 2 : 0;                      // 成对补到 3
+    }
+    if (L === 3) {
+      if (h > 3) return 1;                      // 单弃 → 4
+      if (h < 3) {
+        if (muyinLadder(game, player)) return pair ? 2 : 0;   // 成对补到 2，等穆荫
+        return 1;                               // 不能抬：单摸逃回 2 档
+      }
+      return 0;
+    }
+    if (L === 2) {
+      if (h > 2 && muyinLadder(game, player)) return 1;   // 单弃 → 3（继续往上）
+      return pair ? 2 : 0;                      // 原地成对（补到 1 / 换 1 张）
+    }
+    if (L === 1) return h > 1 ? 1 : 0;          // 单弃 → 2
+    if (L === 0) return h > 0 ? 1 : 0;          // 单弃 → 1
+    if (L >= 7) return h < L ? 1 : 0;           // 单摸降回 6 / 5
+    return 0;
+  }
+
+  /**
+   * 【移荣】AI 是否发动（与 aiChoice 共用，每次调用重新规划）。
+   * opts.afterCards = true：由 AI.useWuxianYirong 在 useCards 之后调用。
+   * ★ 用牌前（没带 afterCards）的时机控制：
+   *   · 弃牌方向且手牌 > 上限+1：先不发动，让 AI.useCards 按 aiHandFloor
+   *     的保留线把牌用到上限+1 张，再只弃 1 张（用牌后才发）；
+   *   · 摸牌方向但要连发两次（成对补牌）：先出牌，打空了在 useCards 之后补。
+   */
+  function aiWantYirong(game, player, opts) {
+    if (!game || !player || player.dead || game.over) return false;
+    if (!yirongUsable(player)) return false;
+    const L = player.handLimit;
+    const h = (player.hand || []).length;
+    const left = Math.max(0, 2 - (player.yirongCount || 0));
+    const n = planYirong(game, player, L, h, left);
+    if (n <= 0) return false;
+    if (opts && opts.afterCards) return true;
+    if (h > L && h > L + 1) return false;
+    if (h < L && n >= 2) return false;
+    return true;
+  }
+
+  /**
+   * 【移荣】用牌保留线（AI.useCards 经 action.aiHandFloor 读取）：
+   *   · 4 档「存牌上 5」：手牌 ≤4（还弃不了牌）时至少留 3 张别打空 ——
+   *     下回合摸 2 张到 5 张就能弃 1 张升 5（5 档是长期引擎）；
+   *   · 弃牌方向、手牌 > 上限+1 且计划只弃 1 张（升一档）：返回「上限+1」，
+   *     useCards 用到只剩这么多就收手，留给移荣只弃 1 张；
+   *   · 其余返回 0（不保留，照常把牌用完）。
+   * ★ 吃【桃】不受保留线限制（AI.useCards 的第 1 / 3.2 步不吃 canUse）。
+   */
+  function yirongHandFloor(game, player) {
+    if (!game || !player || player.dead || game.over) return 0;
+    const L = player.handLimit;
+    const h = (player.hand || []).length;
+    const yirong = typeof player.hasSkill === 'function'
+      ? player.hasSkill('移荣') : false;
+    if (yirong && L === 4 && h <= 4) return 3;   // 存牌上 5
+    if (!yirongUsable(player)) return 0;
+    if (h <= L + 1 || h <= L) return 0;
+    const left = Math.max(0, 2 - (player.yirongCount || 0));
+    if (planYirong(game, player, L, h, left) <= 0) return 0;
+    return L + 1;
   }
 
   /* 穆荫（宗族技）：统一实现在 js/clanskills/muyin.js（SGS.MuYin） */
@@ -197,14 +332,22 @@
         name: '移荣',
         scenes: ['play'],
         once: false,            // 「出牌阶段限两次」由 player.yirongCount 管
-        announce: false,        // 确认选项与弃牌后再播（取消不响）
-        aiAfterCards: true,     // AI 先把能出的牌用掉，再移荣补牌/调上限
+        announce: false,        // 弃牌选完后再播（取消不响）
+        // ★ AI 时机：本项不带 aiAfterCards（出牌前由通用 step 0 主动技循环经
+        //   aiChoice 触发），用牌后由 AI.useWuxianYirong 再问一次；两次共用
+        //   aiWantYirong 决策，每阶段最多两次由 yirongCount 兜底。成对补牌
+        //   （连发两发）由 useWuxianYirong 连着打完，不插用牌。
         usable(player) {
           return yirongUsable(player);
         },
-        aiChoice(game, player, scene) {
-          if (!game || !SGS.canUseSkillAction(player, '移荣', scene, game)) return null;
-          return '移荣';
+        aiChoice(game, player, scene, opts) {
+          if (!game || !player) return null;
+          if (!SGS.canUseSkillAction(player, '移荣', scene || 'play', game)) return null;
+          return aiWantYirong(game, player, opts) ? '移荣' : null;
+        },
+        /** ★（AI）用牌保留线：弃牌方向先把牌用到手牌上限+1 张再发动移荣 */
+        aiHandFloor(game, player) {
+          return yirongHandFloor(game, player);
         },
         async run(game, player) {
           return await runYirong(game, player);
@@ -223,6 +366,7 @@
       if (typeof player.hasSkill === 'function' && !player.hasSkill('贵相')) return key;
       if (key === 'play') return key;           // 本来就是出牌阶段（如 X=4）
       const x = player.handLimit;              // 实时读当前手牌上限
+      // index = 本回合在本阶段之前「实际进行」的阶段数（被跳过的不计、额外阶段计入）
       if (x >= 1 && x <= 6 && (index + 1) === x) {
         log(player.name + ' 发动【贵相】：第 ' + (index + 1) + ' 个阶段改为出牌阶段。', 'sys');
         if (typeof game.announceSkill === 'function') game.announceSkill(player, '贵相');
