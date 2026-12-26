@@ -739,9 +739,9 @@
      *   （牌打完手牌变少 → 移荣摸回上限；有溢出 → 弃掉最没用的抬上限）。
      *   每次发动后重跑 useCards 把新摸到的牌用掉，再重新评估（每出牌阶段
      *   最多两次，yirongCount 由 skill.onPlayPhaseStart 复位）。
-     *   决策口径全在角色文件 wuxian-zu.js（aiChoice → aiWantYirong：枚举本
-     *   阶段剩余次数内连用的终态，按「贵相替换收益 + 弃牌阶段损失 + 摸/弃
-     *   即时得失」取最优，最优第一步是发动才发动）。
+     *   决策口径全在角色文件 wuxian-zu.js（aiChoice → aiWantYirong →
+     *   planYirong：长期档位规划 —— 5 档成对引擎、第 5 阶段（原弃牌）能升
+     *   6 就单弃升 6 解锁第 6 阶段出牌、6 档单摸回 5、L < 4 一律升档、≥7 降回）。
      *   ★ 弃牌方向（手牌 > 上限）：step 0 先不发动，useCards 按 aiHandFloor
      *     的保留线（手牌上限+1）把牌用到只剩这么多就收手，再由这里带
      *     `{afterCards:true}` 发动 —— 只弃 1 张最没用的牌就抬上限。
