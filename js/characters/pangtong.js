@@ -15,8 +15,7 @@
  *     · scenes:['play','brink']，actions[0] 由 Game.useSkillAction() 调度；
  *       每局一次（usedSkillActions['涅槃']），出牌阶段随时可点，濒死时
  *       在 waitBrink 的技能位可点（Game.brink() 识别 skillAction 回传）。
- *     · 结算顺序：弃置三个区域（手牌 / 装备 / 判定）的所有牌 → 复原武将牌
- *       （当前只清连环状态）→ 摸四张 → 体力回复至体力上限 → 三选一获得派生技能。
+ *     · 结算顺序：弃置三个区域（手牌 / 装备 / 判定）的所有牌 → 复原武将牌 → 摸四张 → 体力回复至体力上限 → 三选一获得派生技能。
  *   派生技能（fragments，由 Player.acquireSkill() 合并进该玩家自己的 skill）：
  *     · 火计：红牌当【火攻】+ huogongRule（看目标手牌、弃同色手牌）；
  *     · 看破：黑牌当【无懈可击】+ wuXieUnrespondable；

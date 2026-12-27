@@ -450,6 +450,7 @@
     id: 'xunyou-zu',
     name: '荀攸',
     displayName: '荀攸',
+    form: '族',              // ★ 形态名：角色框内写在「荀攸」前面
     title: '慨然入幕',
     faction: '魏',
     clan: '颍川荀氏',

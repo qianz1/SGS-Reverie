@@ -192,6 +192,15 @@
       //   阶段）与「本回合在本阶段之前实际进行的阶段数」（被跳过的不计）。
       this.turnPhaseSlot = -1;
       this.turnPhaseOrdinal = 0;
+      // ★ 回合级全局记账（都属于「本回合」口径，每个回合开始时清空）：
+      //   · turnNameUse：本回合每种**牌名**被使用了多少次（荀彧【定安】的
+      //     「一个牌名的牌每回合第二次被使用后」直接读这个计数）；
+      //   · turnBrink：本回合是否有角色进入过濒死状态（【定安】的附加条件）；
+      //   · turnDamagedSeats：本回合受到过伤害的角色座位（【抚宁】的
+      //     「数量大于本回合受到过伤害的角色数」）。
+      this.turnNameUse = Object.create(null);
+      this.turnBrink = false;
+      this.turnDamagedSeats = new Set();
       this.over = false;
 
       this.dealStartHands();
@@ -517,6 +526,7 @@
 
     async selectTarget(user, card, targets, opts) {
       if (!targets || !targets.length) return null;
+      await this.waitHandBelowXSettled();   // ★ 和衷结算期间别的角色等候
       let target;
       if (SGS.isDecider(user)) {
         target = await this.ui.waitTarget(user, card, targets, this, opts);
@@ -631,6 +641,7 @@
     }
 
     async selectTargets(user, card, targets) {
+      await this.waitHandBelowXSettled();   // ★ 和衷结算期间别的角色等候
       const mode = SGS.Cards.targetOf(card.type).mode;
       if (mode === 'self') return targets && targets.length ? targets : [user];
       if (mode === 'borrow') {
@@ -840,6 +851,7 @@
       if (this.aborted) return 0;    // 旧局已中止：不再改体力 / 播加血音效
       if (!player) return 0;
       amount = amount || 1;
+      await this.waitHandBelowXSettled();   // ★ 和衷结算期间别的角色等候
       // ★「回复体力改为…」钩子（孙权主公技【救援】）：在真正加血之前询问
       //   **其他角色**的技能；返回 true = 本次回复已被改写成别的效果
       //   （通常由钩子自己完成：令主公回复体力 + 回复者摸牌），这里不再加血、
@@ -878,7 +890,36 @@
           try { await q.hook('onOtherHealed', this, player, gained); } catch (e) { /* 忽略 */ }
         }
       }
+      // ★「体力值变化后」（荀彧【抚宁】）：回复同样算一次变化
+      if (gained > 0) await this.noteHpChanged(player, gained, 'heal');
       return gained;
+    }
+
+    /**
+     * ★「体力值变化后」的统一通知（荀彧【抚宁】：「每轮你的体力值首次变化后」）。
+     * 三个改体力的入口各自在结算完之后调一次：
+     *   · Game.damage（受到伤害）→ delta 为负；
+     *   · Game.loseHp（失去体力，含【绝情】）→ delta 为负；
+     *   · Game.healPlayer（回复体力）→ delta 为正。
+     * ★ 只在「真正变化了」且本人还活着、且体力 > 0（不在濒死抢救流程里）时通知 ——
+     *   濒死时弹技能面板会和求桃面板抢同一个 pending，规则上也不该在
+     *   被救活之前插入别的结算。
+     * @param {object} player 体力变化的角色
+     * @param {number} delta  变化量（负 = 减少）
+     * @param {string} reason 'damage' | 'loseHp' | 'heal' | 技能名
+     */
+    async noteHpChanged(player, delta, reason) {
+      if (!player || player.dead || !delta) return;
+      if (this.over || this.aborted) return;
+      if (typeof player.hp !== 'number' || player.hp <= 0) return;
+      if (typeof player.hook !== 'function') return;
+      try {
+        await player.hook('onHpChanged', this, player, delta, reason || '');
+      } catch (e) {
+        if (typeof console !== 'undefined' && console.warn) {
+          try { console.warn('[hp] 体力变化后钩子异常', e); } catch (e2) { /* 忽略 */ }
+        }
+      }
     }
 
     /**
@@ -921,6 +962,8 @@
         await target.skill.onHpLost(this, target, amount,
           { reason: opts.reason || null, source: opts.source || null });
       }
+      // ★「体力值变化后」（荀彧【抚宁】）：失去体力同样算一次变化
+      await this.noteHpChanged(target, -lost, 'loseHp');
       if (target.hp <= 0) await this.brink(target);
       if (target.hp <= 0 && !this.over) {
         await this.onDeath(target, opts.source || null);
@@ -1007,8 +1050,9 @@
       //   弃置（使用 / 打出 / 转化素材不传 discard，不算弃置）。
       if (opts && opts.discard) await this.noteDiscards(player, [real]);
       // ★ 牌离手 → 手牌数可能变为 1：【和衷】的询问属于「插入结算」，
-      //   当前效果必须停在这里等它问完并结算完（详见 settleHandBelowX）。
-      await this.settleHandBelowX();
+      //   当前效果必须停在这里等它问完并结算完。用强制闸门（waitHandBelowXSettled）：
+      //   队列此刻正在跑（和衷的面板已弹出）也照等，别的角色不能先操作。
+      await this.waitHandBelowXSettled();
       return entry;
     }
 
@@ -1087,6 +1131,73 @@
           : opts;
         return this.presentCard(c, fromPlayer, o);
       }));
+    }
+
+    /**
+     * ★ 一次性把「若干张手牌」交给另一名角色（背面朝上、多张部分重叠的模板，
+     *   与曹冲【称象】收牌同一套观感）：
+     *   · 所有牌**同时起飞、同时落地**，每张只露 1/3、后一张盖住前一张 2/3；
+     *   · 正反面由 ui.flyCard 统一判：提供者 / 获得者本机真人才看正面，
+     *     其余人（含单机里的 AI 对阵 AI）只看牌背；
+     *   · 落地时逐张「离开提供者手牌 → 进入获得者手牌」，全部落地后统一重绘一次
+     *     （opts.deferRender 由调用方自己收尾，如【缔盟】两个方向同时飞）。
+     *   · 获得者是本机真人时改走 ui.flipInsertIntoHand 一次性插入手牌
+     *     （旧牌 FLIP 让位 + 多张错峰飞入最终格子），比逐张更稳。
+     * 无动画能力（假界面 / 无 flyCard）时同步完成落地，规则不受影响。
+     */
+    async presentHandBatch(from, to, cards, opts) {
+      opts = opts || {};
+      const list = (cards || []).filter(Boolean);
+      if (!list.length || this.aborted) return;
+      const move = () => {
+        list.forEach((c) => {
+          if (from && typeof from.removeCard === 'function') from.removeCard(c.id);
+          if (to && Array.isArray(to.hand) && to.hand.indexOf(c) < 0) to.hand.push(c);
+        });
+      };
+      const render = () => {
+        if (this.ui && typeof this.ui.render === 'function') this.ui.render(this);
+      };
+      // ① 本机真人接收：一次「插入手牌」动画
+      if (to && to.isHuman && this.ui &&
+          typeof this.ui.flipInsertIntoHand === 'function' &&
+          typeof document !== 'undefined' && document.querySelectorAll) {
+        // 起飞点尽量取「提供者」的角色框，看上去才是从他那里递过来的
+        let sourceRect = opts.sourceRect;
+        if (!sourceRect && from && typeof this.ui.heroEl === 'function') {
+          try {
+            const el = this.ui.heroEl(from);
+            const r = el && typeof el.getBoundingClientRect === 'function'
+              ? el.getBoundingClientRect() : null;
+            if (r && r.width) {
+              sourceRect = { left: r.left, top: r.top, width: r.width, height: r.height };
+            }
+          } catch (e) { /* 无 DOM 忽略 */ }
+        }
+        const ok = await this.ui.flipInsertIntoHand(list, to, this, {
+          commit: move,
+          sourceRect: sourceRect
+        });
+        if (ok) { if (!opts.deferRender) render(); return; }
+        move();
+        if (!opts.deferRender) render();
+        return;
+      }
+      // ② 其他角色：背面朝上、多张部分重叠，同时起飞同时落地
+      const n = list.length;
+      await Promise.all(list.map((card, i) => this.presentCard(card, from, {
+        dest: 'ai-hero',
+        toPlayer: to,
+        faceDown: true,
+        stackIndex: i,
+        stackCount: n,
+        delay: opts.delay || 0,
+        onArrive: () => {
+          if (from && typeof from.removeCard === 'function') from.removeCard(card.id);
+          if (to && Array.isArray(to.hand) && to.hand.indexOf(card) < 0) to.hand.push(card);
+        }
+      })));
+      if (!opts.deferRender) render();
     }
 
     /**
@@ -1218,6 +1329,33 @@
       await this.handBelowXSettled();
     }
 
+    /**
+     * ★【和衷】全局闸门：「手牌数变为 1」的延后队列（伤逝复查 → 和衷询问 /
+     *   展示 / 摸牌 / 记账）**全部**结算完才返回 —— 与 settleHandBelowX()
+     *   不同，队列此刻正在跑（典型：和衷的面板正等着费祎选「大于 / 小于」）
+     *   也照等，绝不放行。
+     *
+     * 为什么需要：费祎触发【和衷】的那一刻可能发生在任何「牌离手 / 涨到 1 张」
+     * 的流程中间（杀 → 闪、万箭 / 决斗响应、雌雄双股剑弃牌、涯角拆牌、装备
+     * 离手、给牌 / 被拿牌…）。延后队列是微任务，外层流程不会自动停下；
+     * 只要「别的角色要行动 / 要被询问 / 要推进结算」的入口先调这里，和衷
+     * 结算期间其他角色就一律等候，直到和衷结算结束。
+     * 调用点：askOptional / askChoice / askRespond / askWuXie / askWuXieOnce /
+     *   selectTarget / selectTargets / pickDisposables / askBrinkRescue /
+     *   askOthersForTao / damage / healPlayer，以及各「手牌变 1 却没走
+     *   discardConsumed / drawCards」的收尾（装备 / 给牌 / 雌雄 / 涯角…）。
+     * ★ 和衷 / 伤逝自己在队列内部弹出的询问带 opts.handBelowX = true 直通，
+     *   否则会等自己而死锁；drawCards 里的 settleHandBelowX() 保持原样
+     *   （_handBelowXBusy 时直接返回）以免和衷摸牌时自锁。
+     */
+    async waitHandBelowXSettled() {
+      for (let i = 0; i < 4; i++) {
+        const cur = this._handBelowXFlush;
+        if (!cur) return;
+        try { await cur; } catch (e) { /* 队列自身已有 catch，这里兜底 */ }
+      }
+    }
+
     /** 是否有排队中的「手牌数 < X」复查（可能正在弹【伤逝】询问） */
     handBelowXPending() {
       return !!(this._handBelowXFlush ||
@@ -1306,6 +1444,8 @@
         });
         if (this.ui && typeof this.ui.render === 'function') this.ui.render(this);
       }
+      // ★ 手牌「涨到 1 张」（0 → 1 也算变为 1）：先结算和衷再返回
+      await this.waitHandBelowXSettled();
       return cards;
     }
 
@@ -1419,6 +1559,36 @@
         // 技能异常绝不影响牌的正常结算（与其它「使用后」钩子同口径）
         if (typeof console !== 'undefined' && console.warn) {
           try { console.warn('[used] 使用后钩子异常', e); } catch (e2) { /* 忽略 */ }
+        }
+      }
+
+      // ★「本回合某个牌名的牌被使用了多少次」+ 向**全场**广播「有牌使用后」
+      //   （荀彧【定安】：「一个牌名的牌每回合第二次被使用后」）——
+      //   与 onUseCardSettled 的分工：那个只发给使用者自己，这个发给所有存活角色，
+      //   并且带上本回合该牌名的累计次数（count）与牌名（name）。
+      //   ★ 只统计「使用」：settleUsedCard 的调用方全部是使用链路，
+      //     打出（响应南蛮 / 决斗的杀、闪）走 noteCardPlayed，不会进来。
+      const nameKey = (SGS.Cards && typeof SGS.Cards.nameOf === 'function')
+        ? (SGS.Cards.nameOf(info.asType || card.type || '') || '')
+        : (card.name || '');
+      let usedCount = 0;
+      if (nameKey) {
+        if (!this.turnNameUse) this.turnNameUse = Object.create(null);
+        usedCount = (this.turnNameUse[nameKey] || 0) + 1;
+        this.turnNameUse[nameKey] = usedCount;
+      }
+      for (const q of (this.players || [])) {
+        if (!q || q.dead || typeof q.hook !== 'function') continue;
+        try {
+          await q.hook('onAnyUseCardSettled', this, player, card, {
+            suit: info.suit, asType: info.asType, targets: info.targets,
+            cards: info.cards, skillName: info.skillName,
+            name: nameKey, count: usedCount
+          });
+        } catch (e) {
+          if (typeof console !== 'undefined' && console.warn) {
+            try { console.warn('[used] 全场使用后钩子异常', e); } catch (e2) { /* 忽略 */ }
+          }
         }
       }
     }
@@ -1618,6 +1788,7 @@
       this.current = idx;
       p.resetTurn();
       this.turnDiscardSuits = new Set();
+      this.resetTurnGlobals();
       this.players.forEach((q) => {
         q.turnDamageCount = 0;
         q.shibeiHealed = false;
@@ -1644,8 +1815,8 @@
       if (this.ui && typeof this.ui.render === 'function') this.ui.render(this);
       try {
         await this.runPhase(extraKey, p);
-        if (!this.over && !this.aborted && typeof this.settleHandBelowX === 'function') {
-          await this.settleHandBelowX();
+        if (!this.over && !this.aborted && typeof this.waitHandBelowXSettled === 'function') {
+          await this.waitHandBelowXSettled();
         }
       } finally {
         // 回合结束清理（无结束阶段 / 弃牌阶段）：直到回合结束的效果 / 移出牌 / 展示区
@@ -1671,6 +1842,19 @@
     }
 
     /** 单个回合：依次执行六个阶段 */
+    /**
+     * ★ 回合级全局记账复位（runTurn 与 extraPlayTurn 的回合初始化里各调一次）：
+     *   · turnNameUse     本回合每种牌名被使用了几次（荀彧【定安】）；
+     *   · turnBrink       本回合是否有角色进入过濒死状态（【定安】附加条件）；
+     *   · turnDamagedSeats 本回合受到过伤害的角色座位（【抚宁】的比较基准）。
+     * 三者都是「本回合」口径，且不只统计行动方，所以放在 Game 上而不是玩家身上。
+     */
+    resetTurnGlobals() {
+      this.turnNameUse = Object.create(null);
+      this.turnBrink = false;
+      this.turnDamagedSeats = new Set();
+    }
+
     async runTurn() {
       if (this.aborted) return;         // 旧局已中止：不再推进任何阶段
       const p = this.actor;
@@ -1680,6 +1864,7 @@
       // ★【博图】（吕蒙）：本回合「置入弃牌堆的牌」的花色统计，每回合重新开始
       //   （含额外回合 —— 额外回合是一个新回合，统计同样从空开始）。
       this.turnDiscardSuits = new Set();
+      this.resetTurnGlobals();
       // ★【矢北】「每回合第一次回血，此后每次失去体力」：每个回合开始时，
       //   所有角色的受伤计数都清零（不只行动方），对手回合里挨打也要计数。
       // ★同理【和衷】的「每回合各限一次」也不限在自己回合：手牌在别人的
@@ -1744,7 +1929,7 @@
         // ★【和衷】插入结算：阶段结束后先把「手牌数变为 1」的询问 / 结算
         //   跑完，才进入下一阶段（或推进到下一个回合）—— 否则和衷面板会
         //   悬到玩家自己的回合才被点，等于在自己回合发动。
-        await this.settleHandBelowX();
+        await this.waitHandBelowXSettled();
         if (this.over) return;          // 有人在阶段中阵亡，立即结束
         // ★ 2v2：行动方在本回合内阵亡（闪电 / 决斗反伤等），
         //   后续阶段不再执行 —— 死人不能继续摸牌出牌。
@@ -2107,8 +2292,22 @@
       //   只判「本轮 = 第 1 轮且座位 1」，之后的回合恢复正常的 2 张。
       //   斗地主没有这条补偿（地主靠【跋扈】额外摸牌拉开差距）。
       const firstSeatShort = this.mode === '2v2' && p.seat === 1 && this.round === 1;
-      const need = firstSeatShort ? 1 : 2;
+      const baseNeed = firstSeatShort ? 1 : 2;
+      // ★【好施】（鲁肃）：「摸牌阶段，你可以多摸两张牌」。
+      //   角色钩子返回**本阶段实际要摸的张数**（Game 直接调 skill.onDrawPhase，
+      //   与 onPrepare 同一口径：参数 (game, player, ...)）。
+      let need = baseNeed;
+      const hookDraw = p.skill && p.skill.onDrawPhase;
+      if (typeof hookDraw === 'function') {
+        const n = await hookDraw(this, p, baseNeed);
+        if (typeof n === 'number' && n >= 0) need = n;
+      }
       const cards = await this.drawCards(p, need);
+      // ★【好施】后段：摸完牌后若手牌 > 5 → 交出一半（同样 Game 直接调）
+      const hookDrawn = p.skill && p.skill.onDrawPhaseEnd;
+      if (typeof hookDrawn === 'function' && !this.aborted) {
+        await hookDrawn(this, p, cards);
+      }
       if (SGS.log) {
         SGS.log(p.name + '【摸牌阶段】摸了 ' + cards.length + ' 张牌' +
           (firstSeatShort ? '（一号位首回合少摸一张）' : '') + '。');
@@ -2118,7 +2317,35 @@
     }
 
     // ④ 出牌阶段：玩家手动 / AI 自动
+    /**
+     * ★「出牌阶段结束时」的收尾统一入口（任何出口都走这里）：
+     *   包一层 try/finally，主动结束 / 阵亡 / 托管 / 乐不思蜀跳过 都会经过
+     *   finishPlayPhase。角色技能在自己的 onPlayPhaseEnd 里做阶段末结算
+     *   （当前只有鲁肃【缔盟】的「弃置 X 张牌」）。
+     */
     async phasePlay(p) {
+      try {
+        return await this.phasePlayInner(p);
+      } finally {
+        await this.finishPlayPhase(p);
+      }
+    }
+
+    async finishPlayPhase(p) {
+      if (!p || this.aborted || this.over || p.dead) return;
+      const hook = p.skill && p.skill.onPlayPhaseEnd;
+      if (typeof hook !== 'function') return;
+      try {
+        await hook(this, p);
+      } catch (e) {
+        /* 技能异常不影响回合推进 */
+        if (typeof console !== 'undefined' && console.warn) {
+          console.warn('[onPlayPhaseEnd]', e);
+        }
+      }
+    }
+
+    async phasePlayInner(p) {
       if (p.skipPlay) {
         p.skipPlay = false;
         if (SGS.log) SGS.log(p.name + '【出牌阶段】被【乐不思蜀】跳过。', 'warn');
@@ -2641,6 +2868,7 @@
           await this.onEquipmentLost(player, card);
         }
       }
+      await this.waitHandBelowXSettled();   // ★ 被清空到 1 张触发【和衷】：先结算完
       this.ui.render(this);
       return entries;
     }
@@ -2678,6 +2906,8 @@
       });
       // 假界面 / 没有 onArrive 回调的 presentCard：只要牌确实已落到装备区，补播一次
       if (p.equips && p.equips[slot] === card) playEquipSfx();
+      // ★ 装备牌离手（手牌数可能变为 1）：先把【和衷】结算完再继续
+      await this.waitHandBelowXSettled();
       // ★「使用结算前」：装备已落到装备区，旧装备替换 / 失去结算之前
       await this.beforeUseCardSettle(p, card, {
         asType: card.type, targets: [p]
@@ -3227,6 +3457,7 @@
         if (card) {
           target.removeCard(card.id);
           await this.presentCard(card, target, { dest: 'showcase', note: '雌雄双股剑弃置' });
+          await this.waitHandBelowXSettled();   // ★ 弃到 1 张触发【和衷】：先结算完再继续
           this.deck.discard(card);
           if (SGS.log) {
             SGS.log(target.name + ' 选择弃置一张手牌【' + card.name + '】（【雌雄双股剑】）。', 'sys');
@@ -3251,6 +3482,7 @@
      */
     async pickDisposables(user, target, n, opts) {
       opts = opts || {};
+      await this.waitHandBelowXSettled();   // ★ 和衷结算期间别的角色等候
       const name = opts.name || '寒冰剑';
       let ids = null;
       const useHandPick = !!opts.useHandPick && SGS.isDecider(target) &&
@@ -3334,6 +3566,8 @@
         if (!taken) break;
         entries.push(taken);
       }
+      // ★ 从别人手里拿走牌可能让他的手牌数变为 1（【和衷】）：先结算完再返回
+      await this.waitHandBelowXSettled();
       return entries;
     }
 
@@ -3377,6 +3611,8 @@
           '）超过手牌上限，取消【' + card.name + '】，此牌交给 ' + target.name + '。', 'sys');
       }
       if (typeof this.noteHandGained === 'function') this.noteHandGained(target);
+      // ★ 交出方手牌离手 / 获得方手牌涨到 1：先把【和衷】结算完再返回
+      await this.waitHandBelowXSettled();
       this.ui.render(this);
     }
 
@@ -3452,6 +3688,8 @@
         from.removeCard(card.id);
         target.equip(card);
       }
+      // ★ 装备离手让手牌数变为 1 时先结算【和衷】
+      await this.waitHandBelowXSettled();
       if (old && old.id !== card.id) {
         await this.presentCard(old, target, {
           from: 'equip', slot: slot, dest: 'showcase', note: '替换弃置'
@@ -3947,6 +4185,23 @@
         }
       }
 
+      // ★「成为【杀】的目标后」：目标侧技能（鲁肃【好施】后段）。
+      //   时机 = 目标已最终确定（含【流离】转移之后）、防具判定 / 询问【闪】之前；
+      //   流离走了就不再是目标，自然不触发。方天画戟的额外目标在各自的
+      //   useSha 递归里同样会走到这里。
+      if (target && !target.dead && typeof target.hook === 'function') {
+        try {
+          await target.hook('onBecomeTarget', this, attacker, card, {
+            asType: 'sha', cardName: displayName, mode: 'other'
+          });
+        } catch (e) {
+          if (typeof console !== 'undefined' && console.warn) {
+            try { console.warn('[onBecomeTarget] 技能异常', e); } catch (e2) { /* 忽略 */ }
+          }
+        }
+        if (this.aborted || this.over) return false;
+      }
+
       // ★【杀】指定目标后（【徐盛·破军】）：目标已确定（含【流离】转移后的
       //   最终目标）、尚未进入防具判定 / 询问【闪】之前。每个目标各触发一次
       //   （方天画戟的额外目标在各自的 useSha 递归里同样会走到这里）。
@@ -4371,6 +4626,7 @@
     /** 询问单个角色；玩家走 ui.waitWuXie，AI 走 ai.askWuXie */
     async askWuXieOnce(ctx, player, target, againstPlayer, meta) {
       meta = meta || {};
+      await this.waitHandBelowXSettled();   // ★ 和衷结算期间别的角色等候
       const opts = {
         card: ctx.card, target: target, source: againstPlayer,
         // ★ 牌名兜底（AI 判断有害 / 有益用）：转化锦囊的 card 可能是素材牌副本
@@ -4445,6 +4701,7 @@
      */
     async askWuXie(ctx, target, startPlayer) {
       if (this.aborted) return false;   // 旧局已中止：不再询问无懈
+      await this.waitHandBelowXSettled();   // ★ 和衷结算期间别的角色等候
       if (!ctx || !target || ctx.negated.has(target)) return true;
       let negated = false;
       let start = startPlayer || ctx.user;
@@ -4607,6 +4864,7 @@
       opts = opts || {};
       // ★ 旧局已中止：残留流程不许再弹「是否发动」面板盖到新局上（重开场景）
       if (this.aborted) return false;
+      if (!opts.handBelowX) await this.waitHandBelowXSettled();
       if (SGS.isDecider(player)) {
         if (this.ui && typeof this.ui.waitOptional === 'function') {
           return !!(await this.ui.waitOptional(player, this, opts));
@@ -4625,6 +4883,7 @@
      */
     async askChoice(player, opts) {
       opts = opts || {};
+      if (!opts.handBelowX) await this.waitHandBelowXSettled();
       if (SGS.isDecider(player)) {
         if (this.ui && typeof this.ui.waitChoice === 'function') {
           return await this.ui.waitChoice(player, this, opts);
@@ -4647,6 +4906,9 @@
       //   决斗 / 万箭齐发 / 南蛮入侵 / 借刀 这些循环都靠这一句收尾 ——
       //   否则重开后旧局仍在替两边 AI 反复出【杀】，日志与语音一起漏到新局。
       if (this.aborted) return null;
+      // ★【和衷】结算期间其他角色不能响应：先等和衷结算完再索要【闪】/【杀】
+      //   （typeof 兜底：有些专项自测把本方法 call 到没有原型的普通对象上）
+      if (typeof this.waitHandBelowXSettled === 'function') await this.waitHandBelowXSettled();
       // ★ 有些专项自测会把本方法单独 call 到普通对象上（没有原型链），
       //   所以内部实现与播报都显式走 SGS.Game.prototype，保证这类用法照常工作。
       const res = await SGS.Game.prototype._askRespondInner.call(
@@ -4816,6 +5078,7 @@
       // ★ 旧局已中止：绝不再扣血 / 写日志 / 播受击音效。
       //   残留的决斗 / AOE 循环即使多跑一轮，也只会是「什么都不做」。
       if (this.aborted) return;
+      await this.waitHandBelowXSettled();   // ★ 和衷结算期间别的角色等候
       amount = amount || 1;
       dmgType = dmgType || 'normal';
       opts = opts || {};
@@ -4887,6 +5150,12 @@
       const total = before > cap ? cap : before;
       const capped = before > cap;
       target.hp -= total;
+      // ★ 本回合「受到过伤害的角色」记账（荀彧【抚宁】的数量比较基准）：
+      //   按座位去重，绝情（asLoss = 失去体力）不算受到伤害；阵亡者也算过。
+      if (!asLoss) {
+        if (!this.turnDamagedSeats) this.turnDamagedSeats = new Set();
+        this.turnDamagedSeats.add(target.seat);
+      }
       // ★ 作用音效：按最终实际点数（已含藤甲加伤 / 白银狮子减伤）与来源选文件。
       //   与受击抖动动画同帧开始，不参与规则结算。
       //   ★ 失去体力统一走 08【体失】：绝情（asLoss）整次伤害视为失去体力；
@@ -5045,6 +5314,10 @@
           if (this.over) return;
         }
       }
+
+      // ★「体力值变化后」（荀彧【抚宁】）：濒死 / 阵亡 / 传导都结算完之后再通知；
+      //   目标已阵亡、还在濒死、或对局已结束时 noteHpChanged 内部会跳过。
+      await this.noteHpChanged(target, -total, 'damage');
     }
 
     /**
@@ -5087,6 +5360,7 @@
      */
     async askBrinkRescue(target) {
       if (!target || target.hp > 0 || !this.players) return;
+      await this.waitHandBelowXSettled();   // ★ 和衷结算期间别的角色等候
       for (const p of this.players) {
         if (target.hp > 0 || this.over) return;
         if (!p || p === target || p.dead) continue;
@@ -5104,6 +5378,9 @@
 
     async brink(target) {
       if (SGS.log) SGS.log(target.name + ' 濒死！', 'dmg');
+      // ★ 本回合「有角色进入过濒死」记账（荀彧【定安】：「若本回合未有角色
+      //   进入过濒死状态」）。只在本回合内有意义，resetTurnGlobals 每回合清。
+      this.turnBrink = true;
       // ★「进入濒死状态时」的锁定技（【还阴】：摸至四张）必须**先于**
       //   询问救援结算 —— 摸到的牌可能就是那张【桃】。
       const passive = (target.skill && typeof target.skill.onBrinkState === 'function')
@@ -5247,6 +5524,7 @@
     async askOthersForTao(target) {
       if (!target || target.hp > 0 || this.over) return;
       if (!this.players || this.players.length <= 2) return;
+      await this.waitHandBelowXSettled();   // ★ 和衷结算期间别的角色等候
       const order = this.turnOrderFrom(this.actor || target, true)
         .filter((p) => p && p !== target && !p.dead && !p.isDead());
       if (SGS.log) SGS.log('向其他角色求【桃】（自 ' +

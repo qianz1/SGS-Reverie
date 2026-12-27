@@ -1,6 +1,8 @@
 /**
- * characters/molvbu.js
+ * characters/lvbu-mo.js
  * 【群】魔吕布 —— 体力 4，男，称号「荡宇的捷拳」。三技能：夺炁 / 狂魔 / 罡拳。
+ * 文件名与族角色同款「名字-形态」写法（`lvbu-mo` = 吕布·魔）；`char.id` 仍是
+ * 'molvbu'（联机 / 快照 / 立绘语音前缀都不动），`char.name` 是唯一名「魔吕布」。
  *
  * 技能契约（角色文件内聚实现，主循环 / UI / AI 只认统一钩子）：
  *
@@ -305,8 +307,9 @@
 
   const data = {
     id: 'molvbu',
-    name: '魔吕布',
-    displayName: '魔吕布',
+    name: '魔吕布',          // 规则层 / 日志 / 技能文案用的完整名（与群·吕布区分）
+    displayName: '吕布',     // ★ 角色框里写的名字：「魔」是形态，名字仍是吕布
+    form: '魔',              // ★ 形态名，写在角色框内名字前面（汉仪魏碑字体）
     title: '荡宇的捷拳',
     faction: '群',
     image: 'QUN-MO-LvBu.mp4',     // 视频立绘；语音统一前缀仍为 QUN-MO-LvBu

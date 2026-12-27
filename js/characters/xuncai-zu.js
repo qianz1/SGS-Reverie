@@ -65,6 +65,7 @@
     id: 'xuncai-zu',
     name: '荀采',
     displayName: '荀采',
+    form: '族',              // ★ 形态名：角色框内写在「荀采」前面
     title: '怀刃自誓',
     faction: '群',
     clan: '颍川荀氏',        // 「族」形态（同族判定用）

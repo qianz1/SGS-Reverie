@@ -158,8 +158,8 @@
         //   伤逝的面板会和后面清判定区 / 无懈 / 摸牌的面板抢同一个 pending，
         //   被覆盖的那条 Promise 永远悬着，延后队列卡死，之后所有选牌 / 弃牌
         //   都停在「等待中」（地主点了【飞扬】就卡住的根因）。
-        if (typeof game.settleHandBelowX === 'function') {
-          await game.settleHandBelowX();
+        if (typeof game.waitHandBelowXSettled === 'function') {
+          await game.waitHandBelowXSettled();
         } else if (typeof game.handBelowXSettled === 'function') {
           await game.handBelowXSettled();
         }

@@ -91,6 +91,7 @@
     id: 'wuxian-zu',
     name: '吴苋',
     displayName: '吴苋',
+    form: '族',               // ★ 形态名：角色框内写在「吴苋」前面
     title: '庄姝晏晏',
     faction: '蜀',
     clan: '陈留吴氏',

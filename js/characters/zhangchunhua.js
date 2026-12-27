@@ -73,6 +73,8 @@
         game.deck.discard(removed);
       }
     }
+    // ★ 弃到只剩 1 张触发【和衷】：先结算完再返回（其他角色等候）
+    if (typeof game.waitHandBelowXSettled === 'function') await game.waitHandBelowXSettled();
     if (game.ui && typeof game.ui.render === 'function') game.ui.render(game);
     return cards.length;
   }
@@ -131,6 +133,9 @@
         if (!uiBusy && (!deferred || player.hp > 0)) {
           const ok = await game.askOptional(player, {
             name: '伤逝', context: 'shangshi',
+            // ★ handBelowX：伤逝的问询同样由「手牌数延后队列」内部弹出，
+            //   Game 的和衷闸门对带这个标记的询问直通（不会等自己）
+            handBelowX: true,
             desc: '【伤逝】：你的手牌数小于 ' + X + '，是否将手牌摸至 ' + X + ' 张？',
             yes: '发动', no: '不发动'
           });

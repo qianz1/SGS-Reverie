@@ -1695,7 +1695,13 @@
     if (aiArea && aiArea.style) aiArea.style.display = 'none';
 
     // ② 右下角角色框换成自己选的角色（与局内 render 完全同一套字段）
-    if ($('me-name')) $('me-name').textContent = shown;
+    //   ★ 形态名（【魔】/【族】）同样写在名字前面，复用 ui 的同一个渲染入口
+    if ($('me-name')) {
+      const form = c.form || '';
+      $('me-name').innerHTML = (ui && typeof ui.heroNameHTMLOf === 'function')
+        ? ui.heroNameHTMLOf(c)
+        : (form ? '<span class="hero-form">' + form + '</span>' : '') + shown;
+    }
     const ff = $('me-faction');
     if (ff) { ff.textContent = faction; if (ff.dataset) ff.dataset.faction = faction; }
     if ($('me-hp') && ui && typeof ui.hpHTML === 'function') {
@@ -1705,7 +1711,9 @@
     if ($('ai-count')) $('ai-count').textContent = '';
     const meArea = $('me-area'), meArt = $('me-art');
     if (meArea && meArea.style && typeof meArea.style.setProperty === 'function') {
-      meArea.style.setProperty('--name-scale', (1 / Math.max(1, shown.length)).toFixed(4));
+      const nameLen = (ui && typeof ui.heroNameLenOf === 'function')
+        ? ui.heroNameLenOf(c) : Math.max(1, shown.length);
+      meArea.style.setProperty('--name-scale', (1 / Math.max(1, nameLen)).toFixed(4));
       meArea.style.setProperty('--hp-pips', String(hp));
     }
     if (meArt && meArea) {

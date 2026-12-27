@@ -101,6 +101,8 @@
       dest: 'showcase', note: '涯角弃置'
     });
     game.deck.discard(card);
+    // ★ 弃到只剩 1 张触发【和衷】：先结算完再继续（其他角色等候）
+    if (typeof game.waitHandBelowXSettled === 'function') await game.waitHandBelowXSettled();
     if (SGS.log) {
       SGS.log('【涯角】弃置了 ' + victim.name + ' 的' +
         (SGS.Zones.zoneText(entry) || '一张牌') + '【' + card.name + '】。', 'sys');

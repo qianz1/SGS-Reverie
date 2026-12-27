@@ -238,6 +238,14 @@
         !SGS.Zones.list(target).length) {
       return null;
     }
+    // ★ 取走目标的牌可能让他的手牌数变为 1（【和衷】）：取到牌后先等和衷
+    //   结算完再返回 —— 和衷结算期间其他角色（含锦囊后续结算）一律等候。
+    const gate = async (entry) => {
+      if (entry && game && typeof game.waitHandBelowXSettled === 'function') {
+        await game.waitHandBelowXSettled();
+      }
+      return entry;
+    };
     let id = null;
     if (game.ui && typeof game.ui.waitTrickCard === 'function') {
       id = await game.ui.waitTrickCard(game, user, target, card,
@@ -245,7 +253,7 @@
     }
     if (id) {
       const entry = SGS.Zones.take(target, id);
-      if (entry) return entry;
+      if (entry) return await gate(entry);
     }
     // ★ AI / 自动演示（面板没有给出有效 id）：按「拆顺口径」收窄后再取 ——
     //   队友只拆判定区，敌人只拆手牌 / 装备区；没有符合条件的牌就不拆
@@ -260,10 +268,10 @@
           game.isTeammate(user, target));
       const pool = SGS.Zones.stealPool(target, ally, allowDelayed);
       if (!pool.length) return null;
-      return SGS.Zones.take(target, pool[Math.floor(Math.random() * pool.length)].id);
+      return await gate(SGS.Zones.take(target, pool[Math.floor(Math.random() * pool.length)].id));
     }
     // 界面未返回有效 id 时随机兜底（优先暗手牌，其次明牌）
-    return SGS.Zones.takeRandom(target);
+    return await gate(SGS.Zones.takeRandom(target));
   }
 
   /**
@@ -1112,10 +1120,32 @@
     //   结算之前」，也让这张牌自己吃到刚拿到的「点数大于 / 小于」加成
     //   （下面 extraTrickResolve 才判定）。顺带避免和衷的询问面板与
     //   后面的无懈 / 目标面板互相覆盖（那会让延后队列永远悬着）。
-    if (typeof game.settleHandBelowX === 'function') {
-      await game.settleHandBelowX();
+    //   ★ 用强制闸门（waitHandBelowXSettled）：队列正在跑（和衷面板已弹出）也照等。
+    if (typeof game.waitHandBelowXSettled === 'function') {
+      await game.waitHandBelowXSettled();
     } else if (typeof game.handBelowXSettled === 'function') {
       await game.handBelowXSettled();
+    }
+
+    // ★「成为普通锦囊牌的目标后」：目标侧技能（鲁肃【好施】后段）。
+    //   时机 = 牌已离手、目标已确定，晚于「使用结算前」、早于【无懈可击】询问
+    //   与效果结算。延时锦囊（乐 / 兵 / 闪电）进判定区，不算「普通锦囊」。
+    if (!isDelayed && SGS.Cards.isTrick(card.type) && chosen && chosen.length) {
+      for (const t of chosen) {
+        if (!t || t.dead || typeof t.hook !== 'function') continue;
+        try {
+          await t.hook('onBecomeTarget', game, user, real, {
+            asType: opts.asType || card.type,
+            cardName: card.name,
+            mode: mode
+          });
+        } catch (e) {
+          if (typeof console !== 'undefined' && console.warn) {
+            try { console.warn('[onBecomeTarget] 技能异常', e); } catch (e2) { /* 忽略 */ }
+          }
+        }
+        if (halted(game)) return false;
+      }
     }
 
     // ★「本回合使用的下一张普通锦囊牌多结算几次」（【和衷】）：
@@ -1317,7 +1347,9 @@
     // ★ 整张锦囊结算完再放行「手牌数变为 1」的复查：拆顺 / 五谷 / 借刀
     //   这类效果是直接取牌 / 给牌（不走 discardConsumed），目标手牌可能
     //   刚好剩 1 张 —— 和衷同样要插入到这一步之后再往下跑。
-    if (typeof game.settleHandBelowX === 'function') {
+    if (typeof game.waitHandBelowXSettled === 'function') {
+      await game.waitHandBelowXSettled();
+    } else if (typeof game.settleHandBelowX === 'function') {
       await game.settleHandBelowX();
     }
     // ★「使用后」通知（结算完毕）：【点盏】按花色 / 唯一目标触发；

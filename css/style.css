@@ -810,6 +810,20 @@ body input, body textarea, body [contenteditable="true"] {
   border: 0; background: none;
   z-index: 3;
 }
+/* ★ 形态名（【魔】吕布的「魔」、【族】吴苋的「族」）：竖排写在角色名上方，
+   用 assets/fonts 里的汉仪魏碑（@font-face → SGSHanYiWeiBei）显示 ——
+   与名字的正文黑体形成「形态 / 名字」两层，字号略小、淡金色、底部留白。 */
+.hero-name .hero-form {
+  font-family: "SGSHanYiWeiBei", "STKaiti", "KaiTi", "PingFang SC", serif;
+  font-weight: 400;
+  font-size: .94em;
+  line-height: 1;
+  /* ★ 只留 1px：竖排名额按「形态 1 字 + 名字 N 字」算（--name-scale），
+     再多留白就会把最后一个名字字挤到「x/y」体力文字上。 */
+  margin-bottom: 1px;
+  color: var(--gold);
+  letter-spacing: 0;
+}
 .hero-hp {
   position: absolute; left: 5px; bottom: var(--hp-bottom);
   display: flex; flex-direction: column; gap: var(--pip-gap);
@@ -999,6 +1013,8 @@ body input, body textarea, body [contenteditable="true"] {
 .hm-token[data-tone="yuqing"]  { background: linear-gradient(160deg, #cf7180, #4b1d24); border-color: rgba(255,192,192,.8); }
 .hm-token[data-tone="gouchen"] { background: linear-gradient(160deg, #62b6ae, #17393a); border-color: rgba(184,242,236,.8); }
 .hm-token[data-tone="kuang"]   { background: linear-gradient(160deg, #e06a5a, #4a1218); border-color: rgba(255,172,150,.85); }
+/* 【好施】受保护者（水蓝）：与四象 / 狂魔区分开 */
+.hm-token[data-tone="haoshi"]  { background: linear-gradient(160deg, #6fb7e0, #17324a); border-color: rgba(180,225,255,.85); }
 
 .hero-hand-count {
   position: absolute; left: 5px; bottom: 3px;

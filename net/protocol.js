@@ -390,7 +390,9 @@
     // ★【黄天】（张角主公技）：其他群势力角色出牌阶段限一次
     'huangtianUsed',
     // ★【灭计】（李儒）/【奇策】（荀攸）：出牌阶段限一次
-    'miejiUsed', 'qiceUsed'
+    'miejiUsed', 'qiceUsed',
+    // ★【缔盟】（鲁肃）：出牌阶段限一次
+    'dimengUsed'
   ];
 
   /** 打包上述状态（只发布尔，不发牌面信息） */
@@ -493,6 +495,8 @@
       // ★【先辅】：标记挂在哪名角色身上 + 是谁的技能目标（客机不结算，
       //   只用于显示 / 角色信息）
       xianfuSeat: (p.xianfuSeat != null) ? p.xianfuSeat : null,
+      // ★【好施】（鲁肃）：受保护者的座位（客机不结算，只用于角色信息 / 标记核对）
+      haoshiSeat: (p.haoshiSeat != null) ? p.haoshiSeat : null,
       // ★【魔吕布】：入魔状态 / 「狂」搭档座位 / 上一张使用的牌是否为「炁」
       //   （客机技能按钮置灰与罡拳转化判定需要）
       kuangActive: !!p.kuangActive,
@@ -664,6 +668,8 @@
       });
       p.marks = Object.assign({}, d.marks || {});
       p.xianfuSeat = (d.xianfuSeat != null) ? d.xianfuSeat : null;
+      // ★【好施】（鲁肃）：受保护者座位
+      p.haoshiSeat = (d.haoshiSeat != null) ? d.haoshiSeat : null;
       // ★【魔吕布】：客机 UI 的技能按钮状态
       p.kuangActive = !!d.kuangActive;
       p.kuangSeat = (d.kuangSeat != null) ? d.kuangSeat : null;

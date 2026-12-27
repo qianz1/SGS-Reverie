@@ -101,6 +101,34 @@
   }
 
   /**
+   * ★ 形态名（【魔】吕布的「魔」、【族】吴苋的「族」）。
+   *   形态不是名字的一部分：char.name 仍是「魔吕布」/「吴苋」（日志、联机、
+   *   技能文案都用完整名），char.displayName 才是框里写的名字，
+   *   char.form 只负责「写在名字前面的那一个字」。
+   */
+  function formOfChar(p) {
+    const ch = p && p.char ? p.char : (p || {});
+    return ch.form || '';
+  }
+
+  /** 角色框名字占的「字数」（形态字也算 1 字）—— 供 --name-scale 保护系数用 */
+  function heroNameLenOf(p) {
+    const n = String(displayNameOf(p) || '').length;
+    return Math.max(1, n + (formOfChar(p) ? 1 : 0));
+  }
+
+  /**
+   * 角色框名字的 HTML：形态名写在名字**前面**（竖排即名字上方），
+   * 用 assets/fonts 里的汉仪魏碑（CSS 类 .hero-form → SGSHanYiWeiBei）。
+   * 选将卡 / 局内角色框 / 联机等候界面三处共用，保证观感一致。
+   */
+  function heroNameHTMLOf(p) {
+    const form = formOfChar(p);
+    return (form ? '<span class="hero-form">' + escText(form) + '</span>' : '') +
+      escText(displayNameOf(p));
+  }
+
+  /**
    * 技能按钮在当前场景显示的短名。多技能角色可覆盖 buttonName(scene)：
    * 【诸葛亮】出牌阶段是「火计」，无懈响应时是「看破」。
    */
@@ -1345,8 +1373,9 @@
         '洛神',
         // 称象 / 涯角 / 利驭 / 反馈 / 鬼才 / 归心 / 张角雷击鬼道 / 曹丕行殇放逐：
         // 默认不勾（到点询问是否发动）
+        // 鲁肃【好施】：每个摸牌阶段都问一次「要不要多摸两张」
         '称象', '涯角', '利驭', '反馈', '鬼才', '归心', '雷击', '鬼道',
-        '行殇', '放逐'
+        '行殇', '放逐', '好施'
       ];
       return all.filter((n) => titles.indexOf(n) >= 0);
     }
@@ -1823,6 +1852,19 @@
     }
 
     /**
+     * 角色框名字的「字数」（形态字也算 1 字），供外部（联机等候界面）算
+     * --name-scale 保护系数；方法名与模块级同名函数不冲突（方法名不是绑定）。
+     */
+    heroNameLenOf(p) {
+      return heroNameLenOf(p);
+    }
+
+    /** 角色框名字的 HTML（形态名 + 名字）：选将卡 / 局内框 / 客机等候界面共用 */
+    heroNameHTMLOf(p) {
+      return heroNameHTMLOf(p);
+    }
+
+    /**
      * ★ 单个「选将角色框」的 HTML：与局内 .hero-card 完全同款
      *   （立绘 / 势力纯文字 / 竖排名字 / 体力圆点 + x/y / 角色信息浮层）。
      *   单机选将与 2v2 队伍选将共用这一个生成器，保证两处外观一模一样，
@@ -1844,7 +1886,7 @@
         if (file) artUrl = 'assets/characters/' + file;
       }
       const shown = displayNameOf(c);
-      const len = Math.max(1, shown.length);
+      const len = heroNameLenOf(c);
       const faction = c.faction || '群';
       // 伪 player：满体力 / 空手牌，供 hpHTML 与 heroInfoHTML 复用局内渲染
       const pseudo = { char: c, name: c.name, hp: c.maxHp,
@@ -1857,7 +1899,7 @@
           (artUrl ? heroArtTag(artUrl, 'hero-art') : '') +
           '<div class="hero-faction" data-faction="' + escText(faction) + '">' +
             escText(faction) + '</div>' +
-          '<div class="hero-name">' + escText(shown) + '</div>' +
+          '<div class="hero-name">' + heroNameHTMLOf(c) + '</div>' +
           '<div class="hero-hp">' + this.hpHTML(pseudo) + '</div>' +
           // ★ opts.noInfo：只要卡面、不要角色介绍浮层（演武面板用 —— 那里
           //   只挑武将，不展示技能介绍，也就无需为浮层留位置）。
@@ -3684,7 +3726,15 @@
       const faction = p.char.faction || '群';
       const shownName = displayNameOf(p);
       const nameEl = $(prefix + '-name');
-      if (nameEl) nameEl.textContent = shownName;       // ★ 只写名字，不叠势力
+      if (nameEl) {
+        // ★ 形态名（【魔】/【族】）写在名字前面，用字体文件的字体显示；
+        //   内容变了才重写 innerHTML，避免每帧重建节点。
+        const sig = formOfChar(p) + '|' + shownName;
+        if (nameEl._sgsNameSig !== sig) {
+          nameEl._sgsNameSig = sig;
+          nameEl.innerHTML = heroNameHTMLOf(p);
+        }
+      }
       const hpEl = $(prefix + '-hp');
       if (hpEl) hpEl.innerHTML = this.hpHTML(p);        // 体力点竖排（自上而下扣除）
       // 对手：角色卡左下角只写手牌张数数字；玩家：底部手牌区显示文字
@@ -3792,7 +3842,7 @@
       // ★ 名字竖排在左侧、紧接势力图标下方，字号固定与势力一致。
       //   只把名字字数（换算成 1/字数 保护系数）与体力圆点数交给 CSS。
       if (hero.style && typeof hero.style.setProperty === 'function') {
-        const len = Math.max(1, shownName.length);
+        const len = heroNameLenOf(p);
         hero.style.setProperty('--name-scale', (1 / len).toFixed(4));
         hero.style.setProperty('--hp-pips', String(Math.max(1, p.maxHp || 1)));
       }

@@ -45,7 +45,7 @@
    *   顶栏勾选框默认不勾，到点先问「是否发动」。
    */
   SGS.SKILL_AUTO_DEFAULT_OFF = ['称象', '涯角', '利驭', '反馈', '鬼才', '归心',
-    '天妒', '筹策', '雷击', '鬼道', '行殇', '放逐'];
+    '天妒', '筹策', '雷击', '鬼道', '行殇', '放逐', '好施'];
 
   /** 该技能是否处于「自动发动」状态（未设置过按技能自己的默认值） */
   SGS.skillAutoEnabled = function (name) {
@@ -301,7 +301,7 @@
     const q = String(query == null ? '' : query).trim().toLowerCase();
     if (!q) return true;
     const skills = c.skills || (c.skill ? [c.skill] : []);
-    const hay = [c.displayName, c.name, c.introName, c.title, c.clan, c.avatar, c.faction]
+    const hay = [c.displayName, c.name, c.introName, c.title, c.clan, c.form, c.avatar, c.faction]
       .concat(skills.map((sk) => (sk ? [sk.name, sk.titles, sk.desc].filter(Boolean).join(' ') : '')))
       .filter(Boolean).join(' ').toLowerCase();
     return hay.indexOf(q) >= 0;

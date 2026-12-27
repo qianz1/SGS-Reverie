@@ -138,20 +138,28 @@
   }
 
   /**
-   * 交给目标若干手牌（逐张飞向目标手牌区；离开自己的手牌区、目标手牌数 +）。
+   * 交给目标若干手牌（一次性：背面朝上、多张部分重叠，同时起飞同时落地；
+   * 离开自己的手牌区、目标手牌数 +）。没有批量能力时退回逐张飞。
    */
   async function giveHandCards(game, player, target, cards) {
-    for (const card of cards) {
-      await game.presentCard(card, player, {
-        dest: target.isHuman ? 'hand' : 'ai-hero',
-        toPlayer: target,
-        faceDown: !target.isHuman,
-        onArrive: () => {
-          player.removeCard(card.id);
-          target.hand.push(card);
-          if (game.ui && typeof game.ui.render === 'function') game.ui.render(game);
-        }
-      });
+    const list = (cards || []).filter(Boolean);
+    if (!list.length) return;
+    if (typeof game.presentHandBatch === 'function') {
+      await game.presentHandBatch(player, target, list);
+    } else {
+      for (const card of list) {
+        await game.presentCard(card, player, {
+          dest: target.isHuman ? 'hand' : 'ai-hero',
+          toPlayer: target,
+          faceDown: !target.isHuman,
+          stackIndex: list.indexOf(card), stackCount: list.length,
+          onArrive: () => {
+            player.removeCard(card.id);
+            target.hand.push(card);
+            if (game.ui && typeof game.ui.render === 'function') game.ui.render(game);
+          }
+        });
+      }
     }
     if (typeof game.noteHandGained === 'function') game.noteHandGained(target);
   }

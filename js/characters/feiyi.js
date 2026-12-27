@@ -281,7 +281,11 @@
             //   settleBeforeAsk 等这条队列（等自己 = 死锁 2.4s → 面板延迟
             //   弹出且被外层面板覆盖）。与【伤逝】waitOptional 不调
             //   settleBeforeAsk 是同一条纪律。
-            noSettle: true
+            // ★ handBelowX：也是「队列内部自己的询问」—— Game 的全局闸门
+            //   （waitHandBelowXSettled）对带这个标记的询问直通，不会等自己；
+            //   其他角色 / 其他询问在和衷结算期间一律等候（见 game.js 闸门注释）。
+            noSettle: true,
+            handBelowX: true
           });
         } else {
           dir = 'high';
@@ -291,6 +295,8 @@
         if (SGS.isDecider(player)) {
           const yes = await game.askOptional(player, {
             name: '和衷', context: 'hezhong',
+            // ★ handBelowX：队列内部自己的询问，Game 闸门直通（否则等自己死锁）
+            handBelowX: true,
             desc: '【和衷】：你的手牌数为 1，是否展示此牌并摸一张牌？' +
               '（本回合只能选「点数' + (dir === 'high' ? '大于' : '小于') +
               '此牌点数」这一项了。）',

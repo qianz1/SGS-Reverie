@@ -395,6 +395,39 @@
       return undefined;
     },
     /**
+     * ★「出牌阶段**结束时**」（鲁肃【缔盟】的「弃置 X 张牌」）：
+     *   Game.phasePlay 用 try/finally 包住整个出牌阶段，任何出口（主动结束 /
+     *   阵亡 / 托管 / 乐不思蜀跳过）都会调到这里；与 onPrepare 同款，直接以
+     *   (game, player) 调用角色自己的 skill 实现。
+     */
+    async onPlayPhaseEnd(game, player) {
+      return undefined;
+    },
+    /**
+     * ★「摸牌阶段**摸牌之前**」（鲁肃【好施】的「多摸两张」）：
+     *   Game.phaseDraw 直接以 (game, player, need) 调用；角色返回**本阶段
+     *   实际要摸的张数**（返回非数字 / 负数时按原 need 处理）。
+     */
+    async onDrawPhase(game, player, need) {
+      return need;
+    },
+    /**
+     * ★「摸牌阶段**摸完之后**」（鲁肃【好施】的「交出一半手牌」）：
+     *   Game.phaseDraw 在 drawCards 之后直接以 (game, player, cards) 调用。
+     */
+    async onDrawPhaseEnd(game, player, cards) {
+      return undefined;
+    },
+    /**
+     * ★「当你成为【杀】/ 普通锦囊牌的目标后」（鲁肃【好施】后段）：
+     *   (player, game, user, card, { asType, cardName, mode })。
+     *   调用点：Game.useSha（最终目标确定、防具判定 / 询问闪之前）与
+     *   Tricks.use（牌已离手、无懈询问与效果结算之前）。
+     */
+    async onBecomeTarget(player, game, user, card, info) {
+      return undefined;
+    },
+    /**
      * ★「当你使用牌指定其他角色为目标时」（【弼昏】）：返回 true = 取消此牌
      *   （不结算效果），牌交给**唯一目标**。调用点：Tricks.use（锦囊）与
      *   Game.useSha（【杀】），都在目标选定之后、结算之前。
@@ -436,6 +469,33 @@
      *   注意：只覆盖「使用」，打出 / 弃置 / 重铸不通知。
      */
     async onUseCardSettled(player, game, card, info) {
+      return undefined;
+    },
+    /**
+     * ★「**任何角色**使用一张牌结算完毕后」的全场广播（荀彧【定安】）：
+     *   (player, game, user, card, info)，`player` = 收到通知的自己，
+     *   `user` = 使用者。
+     *   info 在 onUseCardSettled 的字段之外多两个：
+     *     · name  —— 实际使用的**牌名**（转化牌按当作的牌名，如奇策 → 无中生有）；
+     *     · count —— 本回合该牌名累计被使用的次数（含本次）。
+     *   调用点：Game.settleUsedCard()，在发给使用者自己的 onUseCardSettled
+     *   之后对**所有存活角色**逐个调用（使用者自己也收，但走的是另一个钩子，
+     *   不会与 onUseCardSettled 重复）。
+     *   ★ 只统计「使用」：打出（响应南蛮 / 决斗的【杀】、打出【闪】）不广播。
+     */
+    async onAnyUseCardSettled(player, game, user, card, info) {
+      return undefined;
+    },
+    /**
+     * ★「你的体力值变化后」（荀彧【抚宁】：每轮首次）：
+     *   (player, game, delta, reason)，`delta` = 变化量（负 = 减少），
+     *   `reason` = 'damage' | 'loseHp' | 'heal'。
+     *   调用点：Game.damage（受到伤害，挣扎 / 传导都结算完之后）、
+     *   Game.loseHp（失去体力）、Game.healPlayer（回复体力）。
+     *   ★ 只在体力**真正变化**、本人未阵亡、且当前体力 > 0（不在濒死流程中）
+     *     时通知 —— 濒死时另有一个求桃面板在等输入。
+     */
+    async onHpChanged(player, game, delta, reason) {
       return undefined;
     },
     /**
@@ -675,6 +735,15 @@
       this.kuangRoundDealt = false;
       this.duoqiHitSeats = {};
       this.lastUsedWasQi = false;
+      // ★【鲁肃】：好施 / 缔盟
+      //   · haoshiSeat：好施绑定的「受保护者」座位（直到鲁肃的下回合开始）
+      //   · haoshiActive：本摸牌阶段是否发动了好施（摸完牌要交一半）
+      //   · dimengUsed：「出牌阶段限一次」的记账
+      //   · dimengPending：{ seats:[a,b] } 待出牌阶段结束弃 X 张
+      this.haoshiSeat = null;
+      this.haoshiActive = false;
+      this.dimengUsed = false;
+      this.dimengPending = null;
       this._skillView = null;
     }
 
@@ -950,6 +1019,9 @@
       this.duoqiHitSeats = {};
       this.kuangDealFirst = false;
       this.kuangTakeFirst = false;
+      // ★【定安】（荀彧）：本回合已经因定安摸过牌的角色（按座位记账），
+      //   「每回合每名角色限一次」→ 谁摸过谁就不再摸，但技能本身可以再触发。
+      this.dinganGotSeats = {};
     }
 
     /**
@@ -1018,6 +1090,10 @@
       this.zhihengUsed = false;
       // ★【黄天】（张角主公技）：其他群势力角色本出牌阶段是否已交给张角牌
       this.huangtianUsed = false;
+      // ★【缔盟】（鲁肃）：出牌阶段限一次 + 阶段末待弃记账
+      //   （pending 正常情况下在阶段末就被清掉，这里兜底防止跨阶段残留）
+      this.dimengUsed = false;
+      this.dimengPending = null;
     }
 
     /**

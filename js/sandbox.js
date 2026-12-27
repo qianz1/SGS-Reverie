@@ -376,13 +376,16 @@
     }
     const faction = c.faction || '群';
     const shown = nameOf(c);
+    const form = c.form || '';
     return '<div class="hero-card pick-hero' + (cls ? ' ' + cls : '') + '"' +
       ' data-id="' + esc(c.id) + '"' +
       ' data-faction="' + esc(faction) + '"' +
-      ' style="--name-scale:' + (1 / Math.max(1, shown.length)).toFixed(4) +
+      ' style="--name-scale:' + (1 / (Math.max(1, shown.length) + (form ? 1 : 0))).toFixed(4) +
       ';--hp-pips:' + Math.max(1, c.maxHp || 1) + '">' +
       '<div class="hero-faction" data-faction="' + esc(faction) + '">' + esc(faction) + '</div>' +
-      '<div class="hero-name">' + esc(shown) + '</div>' +
+      '<div class="hero-name">' +
+        (form ? '<span class="hero-form">' + esc(form) + '</span>' : '') +
+        esc(shown) + '</div>' +
       '<div class="hero-hp">' + esc(c.maxHp || '?') + '/' + esc(c.maxHp || '?') + '</div>' +
     '</div>';
   }
