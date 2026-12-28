@@ -10,6 +10,9 @@
  *       额外目标也各触发一次）：可选择徐盛（真人自己选 / AI 自动选）将目标
  *       至多 X 张牌（手牌 + 装备区，不含判定区；X = 目标当前体力值）移出游戏，
  *       直到本回合结束（可不选满 / 不选）。
+ *       - ★ AI 不发动：目标是队友时跳过（含【流离】把这张【杀】转移给徐盛的
+ *         队友 —— 例：徐盛杀大乔、大乔流离给徐盛的队友；也含借刀杀队友的
+ *         `friendly`）。真人仍出选牌 / 不发动面板。
  *       - 手牌按牌背暗选、装备区明牌（复用目标牌区面板，`atMost` 模式）；
  *       - 移出装备区的牌按「失去装备」结算（【白银狮子】回血 / 【枭姬】等）；
  *       - 移出的牌不属于任何区域也不进牌堆，暂存 game._removedCards（记 holder=徐盛）；
@@ -57,6 +60,18 @@
     if (!attacker || !target || attacker === target) return false;
     return (target.hand || []).length <= (attacker.hand || []).length &&
       equipCount(target) <= equipCount(attacker);
+  }
+
+  /** 友方判定：军争按 AI 的身份推断，其他模式按公开阵营（与其它角色 AI 同口径） */
+  function isAlly(game, player, other) {
+    if (!other) return false;
+    if (other === player) return true;
+    if (typeof SGS.aiAlly === 'function') return !!SGS.aiAlly(game, player, other);
+    if (game && game.ai && typeof game.ai.isTeammate === 'function') {
+      return !!game.ai.isTeammate(player, other);
+    }
+    return !!(game && game.teamMode && typeof game.isTeammate === 'function' &&
+      game.isTeammate(player, other));
   }
 
   /** AI 选牌：优先拆防具 / 手牌，其次武器 / 坐骑，尽量选满至多 X 张 */
@@ -185,7 +200,12 @@
       if (!hasSkill(player, '破军')) return;
       // ★【借刀杀人】被迫对队友出杀（friendly）：AI 不发动破军（不移走队友的
       //   牌）；真人仍有自己的选牌 / 不发动面板。
-      if (opts && opts.friendly && !SGS.isDecider(player)) return;
+      // ★ 目标可能不是徐盛自己挑的（用户口径 2026-12-28）：【杀】指定目标后
+      //   才问破军，此前大乔【流离】可以把这张【杀】转移给**徐盛的队友**
+      //   （转移后的最终目标才是 onShaTargeted 的 target）→ AI 同样不发动
+      //   破军，不给队友拆牌。伤害 +1 是锁定部分，照常按 qualifies 判定。
+      if (!SGS.isDecider(player) &&
+          ((opts && opts.friendly) || isAlly(game, player, target))) return;
       await pojunRemove(game, player, target);
     },
 
@@ -195,6 +215,19 @@
       if (!hasSkill(player, '破军')) return 0;
       if (!opts || !opts.sha) return 0;
       return qualifies(player, target) ? 1 : 0;
+    },
+
+    /**
+     * ★ 只读预览（【寒冰剑】AI 判断「这次杀会不会打出 ≥2 伤害」用）：
+     * 破军 +1 是锁定部分、条件只看当前手牌 / 装备数 → 与 shaDamageAmp 同判定，
+     * 不产生任何副作用（不翻牌、不移牌、不写日志）。
+     */
+    previewDamageBonus(player, game, other, dmgType, opts, role) {
+      if (role !== 'source') return 0;
+      if (!player || !other || player === other) return 0;
+      if (!hasSkill(player, '破军')) return 0;
+      if (!opts || !opts.sha) return 0;
+      return qualifies(player, other) ? 1 : 0;
     }
   };
 

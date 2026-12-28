@@ -452,6 +452,29 @@
       return 1;
     },
 
+    /**
+     * ★ 只读预览（【寒冰剑】AI 判断「这次杀会不会打出 ≥2 伤害」用）：
+     * 有「玉清」标记、目标是敌人（AI 不会给队友加伤）、且不是会被【白银
+     * 狮子】压到 1 点的情况 → AI 会弃标记加伤，预览算 +1。**不弃标记**。
+     */
+    previewDamageBonus(player, game, other, dmgType, opts, role) {
+      if (role !== 'source') return 0;
+      if (!hasMark(player, '玉清')) return 0;
+      if (!other || other === player) return 0;
+      // 【借刀杀人】被迫对队友出杀（friendly）：AI 不加伤
+      if (opts && opts.friendly && !SGS.isDecider(player)) return 0;
+      // 【白银狮子】会把伤害压到 1 点：加了也白加，AI 不会用
+      const cap = (SGS.Equipment && typeof SGS.Equipment.damageCap === 'function')
+        ? SGS.Equipment.damageCap(other) : Infinity;
+      if (cap <= 1) return 0;
+      // AI 不会为一点伤害把标记浪费在队友身上（军争按身份推断）
+      if (!SGS.isDecider(player) && game && game.teamMode &&
+          typeof SGS.aiAlly === 'function' && SGS.aiAlly(game, player, other)) {
+        return 0;
+      }
+      return 1;
+    },
+
     /* ── 真仪 · 勾陈（受属性伤害后补牌） ──────────────────── */
 
     async onDamaged(game, player, count, info) {

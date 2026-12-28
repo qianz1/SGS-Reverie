@@ -122,6 +122,17 @@
       return n;
     },
 
+    /**
+     * ★ 只读预览（【寒冰剑】AI 判断「这次杀会不会打出 ≥2 伤害」用）：
+     * 返回咆哮当前累计的加伤层数，**不清零**。
+     * 参数顺序同 consumeShaDamageBonus 之外的钩子：经 player.hook 分发，
+     * 第一个参数恒为玩家本人；role === 'source' 才生效（只有自己用的杀吃咆哮）。
+     */
+    previewDamageBonus(player, game, other, dmgType, opts, role) {
+      if (role !== 'source' || !opts || !opts.sha) return 0;
+      return Math.max(0, Number(player.paoxiaoStack) || 0);
+    },
+
     // ── 替身：准备阶段限定技 ────────────────────────────────
     actions: [
       {

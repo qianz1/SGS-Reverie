@@ -18,6 +18,10 @@
  *     · ① 你与一名**非目标角色**各摸一张牌（目标 = 这张牌指定的角色；
  *       装备牌的目标是使用者自己）。★ **非目标角色可以是荀彧自己**（用户口径）：
  *       此时「你」与所选角色同为荀彧 → 自己一次摸两张。
+ *       ★ **【闪】的目标是即将抵消的【杀】、【无懈可击】的目标是即将抵消的
+ *       锦囊牌**（都是一张「牌」而不是角色 —— 用户口径 2026-12-28）→ 这两张牌
+ *       没有目标角色（game.js 传 targets: []，牌本身放 info.targetCard），
+ *       用闪 / 无懈的人不算目标角色，全体存活角色都是可选的「非目标角色」。
  *       **每回合每名角色限一次**：已经摸过的角色不再摸，也不作为「非目标角色」
  *       候选；技能本身可以再触发（用户口径：某人已摸过 → 他不再摸，别人照摸，
  *       伤害段照常结算）。
@@ -25,7 +29,8 @@
  *       数量最多的同名牌（全部同名张数）。「其」= 手牌最多的那名其他角色
  *       （用户口径，可以不是 ① 里选中的非目标角色，也可以是这张牌的目标）。
  *       手牌并列最多 / 同名牌并列最多时由对应选择者定：并列最多 → 荀彧选；
- *       并列同名 → 被弃牌的角色选。
+ *       并列同名 → 被弃牌的角色选（AI 只在**并列的那几组**里挑弃牌价值最低的
+ *       一组，不会拿全手牌最该丢的单张来定组 —— 见 pickSameNameCards）。
  *     · 状态：player.dinganGotSeats = { 座位: true }（resetTurnScoped 每回合清）。
  *     · ★ 与【蹈节】在同一张牌上同时触发时（例：自己使用的【无懈可击】正好是
  *       本回合第二次），与荀采 / 荀攸同款：**由玩家选择先发动哪个**，AI 默认
@@ -212,14 +217,22 @@
         });
         if (v) picked = v;
       } else {
-        const ids = (game.ai && typeof game.ai.pickDiscards === 'function')
-          ? game.ai.pickDiscards(victim, 1) : [];
-        const id = Array.isArray(ids) ? ids[0] : null;
-        const card = id ? hand.find((c) => String(c.id) === String(id)) : null;
-        if (card) {
-          const n = cardNameOf(card);
-          if (n && buckets[n]) picked = n;
+        // ★ AI：只在「并列最多的那几组」里挑一组（弃牌价值最低的那张所在组）。
+        //   不能拿 game.ai.pickDiscards(victim, 1) 取的**全手牌**最该丢那张来
+        //   定组 —— 那张常常根本不在并列组里（例：手里 2 桃 2 闪 1 闪电，全手
+        //   牌最该丢的是闪电），结果就弃成了单张闪电，而「数量最多的同名牌」
+        //   只在 桃 / 闪 之间二选一（用户报过的 bug）。
+        const tied = [];
+        pool.forEach((n) => tied.push.apply(tied, buckets[n]));
+        let chosen = null;
+        if (game.ai && typeof game.ai.pickDiscards === 'function') {
+          const ids = game.ai.pickDiscards(victim, hand.length) || [];
+          for (const id of ids) {
+            const c = tied.find((x) => String(x.id) === String(id));
+            if (c) { chosen = c; break; }
+          }
         }
+        if (chosen) picked = cardNameOf(chosen) || picked;
       }
     }
     return { name: picked, cards: buckets[picked] || [] };
@@ -268,6 +281,11 @@
 
     // ① 你 + 一名非目标角色，各摸一张（每回合每名角色限一次）
     //    ★ 非目标角色可以是自己 → 自己一次摸两张
+    //    ★ 非目标角色 = 这张牌的目标角色之外的人。★【闪】的目标是即将抵消的
+    //      【杀】、【无懈可击】的目标是即将抵消的锦囊牌（都是「一张牌」而不是
+    //      角色，用户口径 2026-12-28）→ 这两张牌的目标方传 targets: []（牌本身
+    //      在 info.targetCard 里），所以用闪 / 无懈的人**不算目标角色**，
+    //      全体存活角色（含荀彧自己、牌的使用者）都是可选的「非目标角色」。
     const targets = (info.targets || []).filter(Boolean);
     const selfCanDraw = !dinganGot(player, player.seat);
     const mate = await pickDinganMate(game, player, targets);

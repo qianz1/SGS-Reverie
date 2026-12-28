@@ -34,6 +34,10 @@
  *     · 「狂」角色死亡后，你重新指定：同一处（onOtherDeath）立刻重新指定一名
  *       其他存活角色（强制、不提供取消）；没有其他存活角色时暂空；胜负已定
  *       不再触发。
+ *       ★ 重新指定 = 换成**新的一对**「狂」：本回合「对彼此首次伤害 +1」的次数
+ *         重新起算（kuangDealFirst / kuangTakeFirst 清零 —— 用户口径
+ *         2026-12-28；否则旧搭档已经把这一回合的 +1 用掉，新搭档这回合再也
+ *         吃不到）。
  *     · 入魔后每轮结束时，若本轮你未造成过伤害，你失去 1 点体力：
  *       Game.advanceTurn() 轮次推进前 hook('onRoundEnd') → kuangRoundDealt
  *       （额外回合的伤害不计入；resetRound 清空）为 false 时 game.loseHp(1)。
@@ -291,6 +295,11 @@
     if (!player || player.dead) return;
     clearKuangMark(player);
     if (dead) clearKuangMark(dead);
+    // ★ 换了「狂」搭档 = 新的一对：本回合「对彼此首次伤害 +1」的次数重新起算
+    //   （用户口径 2026-12-28）。否则旧搭档已经吃过这一回合的 +1，新搭档这回合
+    //   就再也吃不到，与「每回合对彼此首次造成的伤害 +1」的直觉不符。
+    player.kuangDealFirst = false;
+    player.kuangTakeFirst = false;
     const target = await chooseKuangTarget(game, player, dead, true);
     if (!target) {
       player.kuangSeat = null;
@@ -410,6 +419,20 @@
       }
       if (typeof game.announceSkill === 'function') game.announceSkill(player, '狂魔');
       return 1;
+    },
+
+    /**
+     * ★ 只读预览（【寒冰剑】AI 判断「这次杀会不会打出 ≥2 伤害」用）：
+     * 与 damagePairAmp 同一判定，但**不记**「本回合首次」标记（kuangDealFirst /
+     * kuangTakeFirst 不动）—— 只回答「这次伤害若照常结算，会不会 +1」。
+     */
+    previewDamageBonus(player, game, other, dmgType, opts, role) {
+      if (!player || player.dead || !other || !player.kuangActive) return 0;
+      if (!hasSkill(player, '狂魔')) return 0;
+      const mate = kuangTargetOf(game, player);
+      if (!mate || other !== mate || mate.dead) return 0;
+      if (role === 'target') return player.kuangTakeFirst ? 0 : 1;
+      return player.kuangDealFirst ? 0 : 1;
     },
 
     /* ── 狂魔：「狂」角色死亡后 → 击杀拿全部炁 + 重新指定 ───────── */

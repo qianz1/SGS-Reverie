@@ -1507,6 +1507,10 @@
         suit: opts.suit || card.suit || '',
         asType: opts.asType || card.type || '',
         targets: (opts.targets || []).filter(Boolean),
+        // ★ 这张牌指定的「牌目标」：只有【闪】（目标 = 即将抵消的【杀】）与
+        //   【无懈可击】（目标 = 即将抵消的锦囊牌 / 上一张无懈可击）会带；
+        //   其余牌为 null。这时 targets 传空（没有任何角色是它的目标）。
+        targetCard: opts.targetCard || null,
         cards: cardList,
         skillName: opts.skillName || null,
         how: opts.how || 'use'
@@ -1532,11 +1536,13 @@
      *     · 无懈可击（作为一次独立的「使用锦囊」）
      *
      *   info.targets：「此牌的目标角色」。装备牌 / 桃 / 酒的目标是使用者
-     *   自己（【点盏】据此决定「唯一目标」）；无懈可击的目标是「牌」，
-     *   不指向角色，传空数组。
+     *   自己（【点盏】据此决定「唯一目标」）；【闪】的目标是即将抵消的
+     *   【杀】、【无懈可击】的目标是即将抵消的锦囊牌（/ 上一张无懈可击）——
+     *   目标是一张「牌」而不是角色：targets 传空数组，被指向的那张牌另放
+     *   info.targetCard（用户口径 2026-12-28；【闪】以前错传了 [闪使用者]）。
      * @param {object} player 使用者
      * @param {object} card   实体牌（结算用真牌）
-     * @param {object} opts   { suit, asType, targets, cards, skillName }
+     * @param {object} opts   { suit, asType, targets, targetCard, cards, skillName }
      */
     async settleUsedCard(player, card, opts) {
       if (!player || !card || this.aborted || this.over) return;
@@ -1550,6 +1556,10 @@
         suit: opts.suit || card.suit || '',
         asType: opts.asType || card.type || '',
         targets: (opts.targets || []).filter(Boolean),
+        // ★ 牌目标（见 beforeUseCardSettle）：【闪】= 即将抵消的【杀】；
+        //   【无懈可击】= 即将抵消的锦囊牌（无懈打无懈 = 上一张无懈可击）；
+        //   其余牌 null。targets 为空数组 = 这张牌没有指定任何角色为目标。
+        targetCard: opts.targetCard || null,
         cards: cardList,
         skillName: opts.skillName || null
       };
@@ -1582,6 +1592,7 @@
         try {
           await q.hook('onAnyUseCardSettled', this, player, card, {
             suit: info.suit, asType: info.asType, targets: info.targets,
+            targetCard: info.targetCard,
             cards: info.cards, skillName: info.skillName,
             name: nameKey, count: usedCount
           });
@@ -2733,12 +2744,14 @@
       await this.discardConsumed(p, card);
       await this.noteUsedCard(p, card, common);
       await this.beforeUseCardSettle(p, card, {
-        suit: common.suit, asType: 'shan', targets: [p], skillName: '渐营'
+        suit: common.suit, asType: 'shan', targets: [], skillName: '渐营'
       });
       if (SGS.log) SGS.log(p.name + ' 当【闪】使用（出牌阶段无额外效果）。', 'sys');
-      // ★「使用后」：视为使用【闪】也已结算完毕（目标是自己）
+      // ★「使用后」：视为使用【闪】也已结算完毕。★【闪】的目标是即将抵消
+      //   的【杀】（一张牌），不是使用者自己 —— 这里出牌阶段没有【杀】可抵消，
+      //   所以没有目标角色，targets 传空（与 useSha 里响应【杀】的【闪】同口径）。
       await this.settleUsedCard(p, card, {
-        suit: common.suit, asType: 'shan', targets: [p]
+        suit: common.suit, asType: 'shan', targets: []
       });
       this.ui.render(this);
       return true;
@@ -3419,6 +3432,57 @@
         }
       }
       return out;
+    }
+
+    /**
+     * ★【寒冰剑】AI 预览：这一次【杀】若不发动寒冰剑、照常造成伤害，会掉
+     * 几点体力。**只读**（不消耗咆哮层数 / 玉清标记 / 狂魔首伤次数，也不
+     * 触发任何询问、不写日志），照 Game.damage 的加伤顺序算：
+     *   基础（含【酒】/【无双】/【龙魂】等已算进 amount 的部分）
+     *   → 【藤甲】火焰 +1（被青釭剑无视防具时不加）→ 【古锭刀】目标无手牌 +1
+     *   → 角色侧只读预览 hook('previewDamageBonus')（咆哮 / 真仪·玉清 /
+     *     破军 / 狂魔：来源侧 role='source'、受击侧 role='target'）
+     *   → 【白银狮子】封顶（大于 1 点的伤害减至 1 点）。
+     * 用来回答「弃两张牌换掉这次伤害值不值」：预览 ≥ 2 时 AI 不发动
+     * 【寒冰剑】（见 AI.askOptional 的 context==='hanbing'）。
+     * 与 Game.damage 的差异：damage() 里的 hook 可能带副作用（扣标记 /
+     * 记「本回合首次」），所以预览只调只读的 previewDamageBonus。
+     */
+    async shaDamagePreview(source, target, amount, dmgType, opts) {
+      opts = opts || {};
+      const base = Math.max(0, Number(amount) || 0);
+      if (!source || !target) return base;
+      // 【绝情】：这次伤害视为失去体力 → 没有任何加伤层，也不吃白银狮子
+      let asLoss = false;
+      try {
+        asLoss = !!(typeof source.hook === 'function' &&
+          source.hook('damageAsLoss', target, base, dmgType, opts));
+      } catch (e) { asLoss = false; }
+      if (asLoss) return base;
+      let before = base;
+      // 【藤甲】：火焰伤害 +1
+      if (!opts.armorNegated && dmgType === 'fire' && SGS.Equipment &&
+          typeof SGS.Equipment.fireDamageBonus === 'function') {
+        before += Math.max(0, Number(SGS.Equipment.fireDamageBonus(target)) || 0);
+      }
+      // 【古锭刀】（锁定技）：目标没有手牌，这次【杀】伤害 +1
+      if (opts.sha && SGS.Equipment && typeof SGS.Equipment.hasGudingdao === 'function' &&
+          SGS.Equipment.hasGudingdao(source) &&
+          (!target.hand || !target.hand.length)) before += 1;
+      // 角色侧只读预览：来源侧（咆哮层数 / 玉清标记 / 破军条件）+ 受击侧（狂魔）
+      const peek = async (who, other, role) => {
+        if (!who || typeof who.hook !== 'function') return 0;
+        try {
+          return Math.max(0, Number(await who.hook('previewDamageBonus',
+            this, other, dmgType, opts, role)) || 0);
+        } catch (e) { return 0; }
+      };
+      before += await peek(source, target, 'source');
+      if (target !== source) before += await peek(target, source, 'target');
+      const cap = (opts.armorNegated || !SGS.Equipment ||
+          typeof SGS.Equipment.damageCap !== 'function')
+        ? Infinity : SGS.Equipment.damageCap(target);
+      return before > cap ? cap : before;
     }
 
     /**
@@ -4274,8 +4338,13 @@
           await this.discardConsumed(target, shan);
           // ★「使用结算前」：用【闪】抵消【杀】属于「使用【闪】」（不是打出），
           //   回合外同样触发百出等「使用牌」技能。
+          //   ★ 目标问题（用户口径 2026-12-28）：【闪】的目标是**即将抵消的
+          //   那张【杀】**（一张牌），不是使用者自己 → targets 传空数组，
+          //   被抵消的【杀】（real）放进 targetCard。这样【定安】的「非目标
+          //   角色」不会把用闪的人排除掉（【点盏】同样不会把用闪的人横置）。
           await this.beforeUseCardSettle(target, shan, {
-            suit: shan.suit, asType: 'shan', targets: [target], how: 'use'
+            suit: shan.suit, asType: 'shan', targets: [], targetCard: real,
+            how: 'use'
           });
           // ★【涯角】：回合外使用【闪】也要触发（这张闪已经离手进弃牌堆）
           await this.noteCardPlayed(target, shan, 'play');
@@ -4309,9 +4378,10 @@
         if (this.aborted) return false;
         // ★「使用后」：用【闪】抵消【杀】属于「使用【闪】」，完整结算后同样
         //   通知（百出 / 蹈节等「使用牌后」技能）；八卦阵等虚拟响应无实体牌。
+        //   ★ 目标是那张【杀】（targetCard），没有目标角色 → targets 传空。
         if (!r.virtual && shan) {
           await this.settleUsedCard(target, shan, {
-            suit: shan.suit, asType: 'shan', targets: [target]
+            suit: shan.suit, asType: 'shan', targets: [], targetCard: real
           });
         }
         shanResponses.push(r);
@@ -4417,14 +4487,24 @@
             SGS.Zones.hasDisposable(target)) {
           const avail = SGS.Zones.disposable(target).length;
           const n = Math.min(2, avail);
+          // ★ 这次【杀】若不发动寒冰剑、照常命中会掉几点（只读预览，含
+          //   酒 / 无双 / 藤甲 / 古锭刀 / 咆哮 / 玉清 / 破军 / 狂魔，白银狮子封顶）。
+          //   ≥2 点伤害时 AI 不用「弃两张牌」换掉它（用户口径 2026-12-28）。
+          const rawDmg = dmg + wushuangBonus();
+          const previewDmg = (typeof this.shaDamagePreview === 'function')
+            ? await this.shaDamagePreview(attacker, target, rawDmg, dmgType,
+              { armorNegated: armorNegated, sha: true, friendly: friendly })
+            : rawDmg;
           const yes = await this.askOptional(attacker, {
             name: '寒冰剑',
             desc: '【寒冰剑】：是否防止此伤害，改为依次弃置 ' + target.name +
               ' 的 ' + n + ' 张牌（不含判定区）？',
             yes: '发动【寒冰剑】', no: '不发动',
-            // ★ 把这次的伤害点数一起交给决策层：酒杀 / 加伤杀（2 点及以上）
-            //   AI 不会用「弃两张牌」换掉伤害（见 AI.askOptional）。
-            context: 'hanbing', target: target, dmg: dmg + wushuangBonus(),
+            // ★ 把这次的**实际预计伤害**一起交给决策层：只要这次杀能打出
+            //   1 点以上（≥2 点）伤害，AI 就不会用「弃两张牌」换掉伤害
+            //   （见 AI.askOptional）。dmg 以前只算了 酒 / 无双，漏了
+            //   藤甲 / 古锭刀 / 咆哮 / 玉清 / 破军 / 狂魔。
+            context: 'hanbing', target: target, dmg: previewDmg,
             jiu: !!jiuBonus, friendly: friendly
           });
           if (yes) {
@@ -4706,6 +4786,7 @@
       let negated = false;
       let start = startPlayer || ctx.user;
       let lastWuXie = null;   // 上一张【无懈可击】的使用者（null = 第一轮）
+      let lastWuXieCard = null;   // 上一张【无懈可击】的牌（无懈打无懈时 = 本次的牌目标）
       let guard = 0;
       // ★ 这张牌的牌面状态由 ctx.state 统一记录（同一张牌的多个无懈上下文
       //   —— 逐目标结算的群体锦囊、【和衷】的第二轮 —— 共用一份）。
@@ -4736,6 +4817,11 @@
         };
         const used = await this.askWuXieRound(ctx, start, target, start, meta);
         if (!used) break;
+        // ★ 目标问题（用户口径 2026-12-28）：【无懈可击】的目标是**即将抵消
+        //   的那张锦囊牌**（无懈打无懈时 = 上一张【无懈可击】这张牌），不是
+        //   无懈的使用者自己 → 没有目标角色（targets 传空），牌目标放
+        //   targetCard。这样【定安】的「非目标角色」不会把无懈的使用者排除。
+        const wxTargetCard = lastWuXie ? lastWuXieCard : ctx.card;
         // ★ 使用（或转化使用）【无懈可击】的牌语音。与角色技能语音是两条
         //   独立链路：看破/龙魂播技能音，这里播牌音，不是重复触发。
         this.playCardVoice(used.player, (used.cards && used.cards[0]) || used.card,
@@ -4774,16 +4860,21 @@
               ? used.cards.slice() : [usedCard];
             await this.beforeUseCardSettle(used.player, usedCard, {
               suit: usedCard.suit || '', asType: 'wuxiekeji', targets: [],
+              targetCard: wxTargetCard,
               cards: wxCards, skillName: used.skillName || null
             });
             // ★「使用后」：无懈可击本身是一次独立的「使用锦囊牌」——
             //   被它抵消 / 反抵消的结果已经确定，结算完成。目标是一张
-            //   「牌」而不是角色，targets 传空（【点盏】只重铸同花色手牌）。
+            //   「牌」而不是角色，targets 传空（【点盏】只重铸同花色手牌）；
+            //   被抵消的那张牌放 targetCard（无懈打无懈 = 上一张无懈可击）。
             await this.settleUsedCard(used.player, usedCard, {
-              suit: usedCard.suit || '', asType: 'wuxiekeji', targets: []
+              suit: usedCard.suit || '', asType: 'wuxiekeji', targets: [],
+              targetCard: wxTargetCard
             });
           }
         }
+        // ★ 记下这张【无懈可击】的牌：下一张若是无懈打无懈，它的牌目标就是这张
+        lastWuXieCard = used.card || (used.cards && used.cards[0]) || null;
         negated = !negated;
         start = used.player;   // 无懈打无懈：从刚使用无懈的人起重新问一圈
         lastWuXie = used.player;
