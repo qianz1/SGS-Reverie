@@ -45,6 +45,11 @@
  *          含自己；绝情这类「失去体力」不算受到伤害）→ 你将手牌**调整**
  *          至体力上限（不足则摸至，超出则弃至 —— 用户口径）。
  *     · 「一名其他角色」不含自己（交给自己的口径不成立）。
+ *     · ★ AI 给牌（用户口径 2026-12-28）：交给**队友**时把「颜色最多的那一色」牌
+ *       **全部**交出去 —— 同色白回 1 点体力，且张数一旦大于本回合受伤角色数，
+ *       手牌会被调整回体力上限（多交不多亏，能给的全给）；这一色凑不满 X 张、
+ *       或交出后不会触发手牌调整（多交纯白送）时，只交最该丢的那 X 张。
+ *       1v1 这类没有队友的局，只交最该丢的 X 张，不多送。
  *
  *   蹈节（宗族技，锁定技）
  *     · 每回合（所有角色每回合，resetTurnScoped 清 daoJieUsed）首次使用
@@ -346,32 +351,60 @@
     return false;
   }
 
-  /** AI 选【抚宁】要交的牌：优先同色（回血），否则挑最不值钱的 */
-  function pickAiFuningCards(game, player, X, wantColor) {
+  /** 按 AI 弃牌估值排序：最该丢的排在最前（与弃牌阶段同一口径） */
+  function byDiscardValue(game, player, pool) {
+    const out = pool.slice();
+    if (!out.length || !game || !game.ai ||
+        typeof game.ai.pickDiscards !== 'function') return out;
+    const ids = game.ai.pickDiscards(player, (player.hand || []).length) || [];
+    const rank = new Map();
+    ids.forEach((id, i) => rank.set(String(id), i));
+    const rankOf = (c) => {
+      const k = String(c && c.id);
+      return rank.has(k) ? rank.get(k) : 999;    // 装备牌不在弃牌序列里 → 排最后
+    };
+    out.sort((a, b) => rankOf(a) - rankOf(b));
+    return out;
+  }
+
+  /**
+   * AI 选【抚宁】要交的牌（用户口径 2026-12-28）。
+   * ★ 交给**队友**：取手牌里「颜色最多的那一色」，把这一色**全部**交出去
+   *   —— 同色 → 白回 1 点体力；张数大于本回合受伤角色数时还会把手牌调整回
+   *   体力上限（调整是「恰好调到上限」，所以这一色交多少都不影响自己最后的
+   *   手牌数，能给的全给）。
+   *   · 这一色凑不满 X 张 → 换另外一色试；两色都不够 → 走兜底。
+   *   · 这一色张数 ≤ 受伤角色数（交出后不会触发手牌调整）→ 只交最该丢的 X 张，
+   *     剩下的留在手里，多交纯白送。
+   * ★ 交给敌人（1v1 之类没有队友的局）：只交最该丢的 X 张，不多送。
+   * ★ 兜底（凑不出同色 X 张）：手牌按弃牌价值从低到高取 X 张，不够再动装备。
+   */
+  function pickAiFuningCards(game, player, X, toAlly) {
     const hand = (player.hand || []).slice();
     const equips = (SGS.Equipment && typeof SGS.Equipment.allCards === 'function')
       ? (SGS.Equipment.allCards(player) || []) : [];
-    if (wantColor) {
-      const same = hand.filter((c) => colorOf(c) === wantColor);
-      if (same.length >= X) return same.slice(0, X);
-    }
-    // 兜底：手牌按弃牌价值从低到高取 X 张（AI 的弃牌估价越小越该丢）
-    const pool = hand.slice();
-    if (game.ai && typeof game.ai.pickDiscards === 'function' && pool.length) {
-      const ids = game.ai.pickDiscards(player, Math.min(X, pool.length)) || [];
-      const out = [];
-      ids.forEach((id) => {
-        const c = pool.find((x) => String(x.id) === String(id));
-        if (c && out.indexOf(c) < 0 && out.length < X) out.push(c);
+    if (toAlly) {
+      const damaged = (game.turnDamagedSeats && game.turnDamagedSeats.size) || 0;
+      const tally = { red: [], black: [] };
+      hand.forEach((c) => {
+        const k = colorOf(c);
+        if (k) tally[k].push(c);
       });
-      for (const c of pool) {
-        if (out.length >= X) break;
-        if (out.indexOf(c) < 0) out.push(c);
+      // 颜色最多的一色（并列时优先红：红牌更耐打，交给队友不算亏）
+      const order = tally.red.length >= tally.black.length
+        ? ['red', 'black'] : ['black', 'red'];
+      for (const color of order) {
+        const batch = byDiscardValue(game, player, tally[color]);
+        if (batch.length < X) continue;              // 这一色凑不满，换另一色
+        // 张数 > 受伤角色数 → 手牌会调整回体力上限，交多少都不亏 → 全给
+        if (batch.length > damaged) return batch.slice();
+        return batch.slice(0, X);                    // 不触发调整 → 只交够数
       }
-      if (out.length >= X) return out.slice(0, X);
     }
-    const all = pool.concat(equips);
-    return all.slice(0, X);
+    // 兜底：手牌挑最该丢的 X 张（凑不出同色 → 回不了血，尽量少亏），不够再动装备
+    const out = byDiscardValue(game, player, hand).slice(0, X);
+    if (out.length < X) out.push.apply(out, equips.slice(0, X - out.length));
+    return out;
   }
 
   /** 把手牌弃至 / 摸至目标张数 */
@@ -473,11 +506,10 @@
         if (c && cards.indexOf(c) < 0) cards.push(c);
       });
     } else {
-      // AI：优先凑同色（白回 1 血）
-      const reds = (player.hand || []).filter((c) => colorOf(c) === 'red').length;
-      const blacks = (player.hand || []).length - reds;
-      const wantColor = reds >= X ? 'red' : (blacks >= X ? 'black' : null);
-      const pick = pickAiFuningCards(game, player, X, wantColor);
+      // AI：交给队友时把「颜色最多的那一色」全部交出去（同色白回 1 血；
+      //     张数超过本回合受伤角色数还会把手牌摸回体力上限 → 多交不多亏）
+      const toAlly = target !== player && isAlly(game, player, target);
+      const pick = pickAiFuningCards(game, player, X, toAlly);
       pick.forEach((c) => {
         if (c && cards.indexOf(c) < 0) cards.push(c);
       });
