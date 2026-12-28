@@ -22,6 +22,9 @@
  *       回合开始 resetTurnScoped 清空）。「炁」可从任意区域（手牌 / 装备 / 判定 /
  *       弃牌堆 / 牌堆，含被他人拿走的）随机拿一张（排除已经被移出游戏的牌，
  *       即不在任何区域里的破军牌）；不弹选牌面板（AI / 真人同样随机自动）。
+ *     · ★ 牌局记录不显示拿到的「炁」具体是哪张牌（用户口径 2026-12-28）：
+ *       夺炁日志只写「获得其一张「炁」」、狂魔击杀日志只写「获得其所有「炁」
+ *       （N 张）」，都不列牌名（手牌是暗信息）。
  *
  *   狂魔
  *     · 出牌阶段可入魔一次（整局一次）：skill.actions → 选一名其他存活角色，
@@ -366,7 +369,7 @@
       if (!got) return;
       if (typeof game.announceSkill === 'function') game.announceSkill(player, '夺炁');
       log('【夺炁】：' + player.name + ' 对 ' + target.name +
-        ' 首次造成伤害，获得其一张「炁」【' + got.name + '】。', 'sys');
+        ' 首次造成伤害，获得其一张「炁」。', 'sys');   // ★ 牌局记录不写是哪张牌（用户口径 2026-12-28：不显示炁牌具体是什么）
     },
 
     /* ── 狂魔：入魔 + 选择「狂」角色 ──────────────────────────── */
@@ -446,8 +449,8 @@
         const got = await gainAllQi(game, player, dead);
         if (got.length) {
           log('【狂魔】：' + player.name + ' 击杀了「狂」角色 ' + dead.name +
-            '，获得其所有「炁」（' + got.length + ' 张：' +
-            got.map((c) => '【' + c.name + '】').join('、') + '）。', 'sys');
+            '，获得其所有「炁」（' + got.length + ' 张）。', 'sys');
+          // ★ 牌局记录不写具体是哪几张牌（用户口径 2026-12-28：不显示炁牌具体是什么）
         }
       }
       await redesignateKuang(game, player, dead);
