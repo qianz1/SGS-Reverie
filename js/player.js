@@ -85,8 +85,10 @@
       return undefined;
     },
     /**
-     * ★「你造成伤害时」的追加点数（张琪瑛【真仪·玉清】）。
-     *   与【古锭刀】【藤甲】同一时点结算，返回正数表示加伤。
+     * ★「你造成伤害时」的追加点数（张琪瑛【真仪·玉清】）——「造成伤害时」：
+     *   与【古锭刀】、破军（shaDamageAmp）、狂魔（damagePairAmp）同一时机；
+     *   「受到伤害时」的【藤甲】火焰 +1 在它之后结算（2026-12-29 口径）。
+     *   返回正数表示加伤。
      *   参数经 player.hook 分发：(player, game, target, dmgType, opts)。
      */
     damageAmp(player, game, target, dmgType, opts) {
@@ -240,7 +242,9 @@
     /**
      * 每次受到伤害后触发，count = 本回合第几次（【矢北】第一次回血、此后每次失血）。
      * ★ 时机：**濒死 / 阵亡结算之后**（被这一下打进濒死要先求桃，救回来才触发；
-     *   阵亡则不触发）。见 Game.damage()。
+     *   阵亡则不触发）；在「造成伤害后」（onDamageDealt）之后，与 onOtherDamaged
+     *   同属「受到伤害后」这一时机，按 Game.sameTimingOrder() 从当前回合角色起
+     *   逆时针依次结算。见 Game.damage()。
      */
     onDamaged(game, player, count, info) {
       return undefined;
@@ -274,8 +278,14 @@
     async modifyJudge(player, game, judged, card, ctx) {
       return null;
     },
-    /** 失去体力后触发（通用钩子；【伤逝】改走 onHandBelowX） */
-    onHpLost(player, game, amount, info) {
+    /**
+     * ★「失去体力后」（失去体力事件流程末段；【诈降】）：
+     *   由 Game.loseHp / Game.damage 的绝情 asLoss 分支**直接调** skill.onHpLost，
+     *   签名 (game, player, amount, info)；调用时机在体力变化事件（onHpChanged）
+     *   与**濒死结算之后**，本人已阵亡 / 对局结束不触发（2026-12-29 口径）。
+     *   一次失去多点只结算一次；【伤逝】改走 onHandBelowX。
+     */
+    onHpLost(game, player, amount, info) {
       return undefined;
     },
     /** 手牌数小于 X 后触发（【伤逝】：X = 已损失体力值，摸至 X 张） */
@@ -323,10 +333,11 @@
       return undefined;
     },
     /**
-     * ★「其他角色受到伤害后」（【先辅】）：Game.damage() 在目标这一下**完全
-     *   结算完**（含濒死 / 阵亡、目标自己的 onDamaged）之后，对场上其他
-     *   存活角色逐个调用；不会因为目标施加过【先辅】伤害而再次触发
-     *   （那种伤害带 opts.xianfu，源头不再广播）。
+     * ★「其他角色受到伤害后」（【先辅】【威仪】）：Game.damage() 在目标这一下
+     *   「受到伤害后」的时机里（濒死 / 阵亡结算之后、造成伤害后之后），按
+     *   Game.sameTimingOrder() 从当前回合角色起逆时针依次结算 —— 轮到受伤者
+     *   本人调 onDamaged，轮到其他存活角色调本钩子；不会因为目标施加过【先辅】
+     *   伤害而再次触发（那种伤害带 opts.xianfu，源头不再广播）。
      * @param {object} target 受伤的角色
      * @param {number} amount 本次实际伤害点数
      * @param {object} info   { source, dmgType }
@@ -335,15 +346,18 @@
       return undefined;
     },
     /**
-     * ★「其他角色回复体力后」（【先辅】）：由 Game.healPlayer() 收口调用，
-     *   同步执行（不能 await 动画），amount = 实际回复的点数。
+     * ★「其他角色回复体力后」（【先辅】）：回复体力事件流程末段 —— 由
+     *   Game.healPlayer() 在体力变化事件（onHpChanged 抚宁）**之后**按
+     *   Game.sameTimingOrder() 逐个 await，amount = 实际回复的点数；
+     *   hp ≤ 0 的濒死抢救中途不通知（2026-12-29 口径）。
      */
     onOtherHealed(player, game, target, amount) {
       return undefined;
     },
     /**
-     * ★「你造成伤害后」（【穿屋】）：Game.damage() 扣血结算完成后调用，
-     *   参数与 onDamaged 对称：(player, game, target, amount, info)。
+     * ★「你造成伤害后」（【穿屋】）：Game.damage() 在「造成伤害后」时机调用 ——
+     *   扣血 + 濒死 / 阵亡结算之后、**「受到伤害后」（onDamaged / onOtherDamaged）
+     *   之前**，参数 (player, game, target, amount, info)。
      */
     async onDamageDealt(player, game, target, amount, info) {
       return undefined;
@@ -490,10 +504,13 @@
      * ★「你的体力值变化后」（荀彧【抚宁】：每轮首次）：
      *   (player, game, delta, reason)，`delta` = 变化量（负 = 减少），
      *   `reason` = 'damage' | 'loseHp' | 'heal'。
-     *   调用点：Game.damage（受到伤害，挣扎 / 传导都结算完之后）、
-     *   Game.loseHp（失去体力）、Game.healPlayer（回复体力）。
-     *   ★ 只在体力**真正变化**、本人未阵亡、且当前体力 > 0（不在濒死流程中）
-     *     时通知 —— 濒死时另有一个求桃面板在等输入。
+     *   ★「体力变化后」＝体力变化事件的末段（体力变化前 → 体力变化时 → 体力变化后）：
+     *     调用点在各自事件的「（濒死结算）」之前（2026-12-29 口径）——
+     *     Game.damage 的 ③体力变化事件（扣血之后、濒死之前）、
+     *     Game.loseHp / Game.healPlayer 的 体力变化事件 段。
+     *   ★ 只在体力**真正变化**、本人未阵亡、且对局未结束时通知；
+     *     体力**减少**即使打到 0 点也通知（可回血免于濒死）；回复体力时 hp ≤ 0
+     *     （濒死抢救中途）不通知。
      */
     async onHpChanged(player, game, delta, reason) {
       return undefined;
@@ -560,8 +577,9 @@
       return null;
     },
     /**
-     * ★「其他角色回复体力时，改为…」（【救援】孙权主公技）：
-     *   在 Game.healPlayer() 真正加血**之前**逐个询问其他角色的这个钩子；
+     * ★「其他角色回复体力时，改为…」（【救援】孙权主公技）——回复体力事件
+     *   流程的「**回复体力时**」：在 Game.healPlayer() 真正加血（体力变化时）
+     *   **之前**按 Game.sameTimingOrder() 逐个询问其他角色的这个钩子（2026-12-29 口径）；
      *   返回 true = 已改为别的效果（本次原始回复取消，不再加血 / 播加血音效）。
      *   参数：(owner=self 技能拥有者, game, target=正在回复的吴势力角色, amount)
      */

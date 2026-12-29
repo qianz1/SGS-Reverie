@@ -845,6 +845,13 @@
      * ★ 回复体力的唯一入口：所有形式（桃 / 濒死酒自救 / 桃园结义 /
      *   白银狮子失去 / 矢北）都走这里，保证「加血」音效不漏、不重复。
      *   只在体力真正增加时播；满血 / 已到上限时不播，也不溢出。
+     * ★ 回复体力事件流程（2026-12-29 用户口径，顺序不可调换）：
+     *   回复体力前（占位：目前无技能钩子）
+     *   → 回复体力时（孙权【救援】healReplace：可把本次回复改写掉）
+     *   → 体力变化事件（体力变化前 → 体力变化时：加血 →
+     *     体力变化后：音效/特效、荀彧【抚宁】onHpChanged）
+     *   →（濒死结算：回复体力本身不会引发；濒死求桃中的回复由 brink 循环继续判定）
+     *   → 回复体力后（其他角色：戏志才【先辅】onOtherHealed）。
      * @returns {number} 实际回复点数
      */
     async healPlayer(player, amount) {
@@ -852,12 +859,14 @@
       if (!player) return 0;
       amount = amount || 1;
       await this.waitHandBelowXSettled();   // ★ 和衷结算期间别的角色等候
-      // ★「回复体力改为…」钩子（孙权主公技【救援】）：在真正加血之前询问
-      //   **其他角色**的技能；返回 true = 本次回复已被改写成别的效果
-      //   （通常由钩子自己完成：令主公回复体力 + 回复者摸牌），这里不再加血、
-      //   不播加血音效，返回 0。
+      // ── 回复体力前：占位（目前无技能钩子；预留给「回复成立前」类效果）──
+      // ── 回复体力时：「回复体力改为…」钩子（孙权主公技【救援】）──────────
+      //   在真正加血之前询问**其他角色**的技能（「回复体力时」先于「体力变化时」）；
+      //   返回 true = 本次回复已被改写成别的效果（通常由钩子自己完成：
+      //   令主公回复体力 + 回复者摸牌），这里不再加血、不播加血音效，返回 0。
       if (Array.isArray(this.players)) {
-        for (const q of this.players) {
+        // ★ 同一时机多名角色（孙权【救援】等）：从当前回合角色起逆时针依次询问
+        for (const q of this.sameTimingOrder()) {
           if (!q || q === player || q.dead) continue;
           if (!q.skill || typeof q.hook !== 'function') continue;
           let replaced = false;
@@ -867,9 +876,13 @@
           if (replaced) return 0;
         }
       }
+      // ── 体力变化事件（回复体力内嵌）──────────────────────────────
+      //   体力变化前：占位（暂无技能钩子；预留给「加血前」类效果）
+      //   体力变化时：回复体力（不超过体力上限）
       const before = player.hp;
       player.hp = Math.min(player.maxHp, player.hp + amount);
       const gained = player.hp - before;
+      //   体力变化后：音效 / 特效 → 体力变化后钩子（荀彧【抚宁】onHpChanged）
       if (gained > 0) {
         try {
           if (SGS.Audio && typeof SGS.Audio.playHeal === 'function') SGS.Audio.playHeal();
@@ -879,19 +892,20 @@
           try { this.ui.showHealFX(player, gained); } catch (e) { /* 动画失败不影响结算 */ }
         }
       }
-      // ★「其他角色回复体力后」（戏志才【先辅】）：同步通知，不 await ——
-      //   healPlayer 被大量同步调用点使用，改成异步会波及所有调用方。
-      //   先辅的回应只做「改体力 + 写日志 + render」，不需要动画等待。
+      // ★「体力值变化后」（荀彧【抚宁】）：回复同样算一次变化
+      if (gained > 0) await this.noteHpChanged(player, gained, 'heal');
+      // ── 回复体力后：「其他角色回复体力后」（戏志才【先辅】）────────────
+      //   在体力变化事件之后（濒死求桃中的回复由 brink 循环继续判定）；
+      //   同步通知，不 await —— 先辅的回应只做「改体力 + 写日志 + render」。
       if (gained > 0 && Array.isArray(this.players)) {
-        for (const q of this.players) {
+        // ★ 同一时机多名角色（戏志才【先辅】等）：从当前回合角色起逆时针依次结算
+        for (const q of this.sameTimingOrder()) {
           if (!q || q === player || q.dead) continue;
           if (!q.skill || typeof q.hook !== 'function') continue;
           // ★ 钩子统一 await（【先辅】等可能继续连锁回复；不再假定同步）
           try { await q.hook('onOtherHealed', this, player, gained); } catch (e) { /* 忽略 */ }
         }
       }
-      // ★「体力值变化后」（荀彧【抚宁】）：回复同样算一次变化
-      if (gained > 0) await this.noteHpChanged(player, gained, 'heal');
       return gained;
     }
 
@@ -901,9 +915,11 @@
      *   · Game.damage（受到伤害）→ delta 为负；
      *   · Game.loseHp（失去体力，含【绝情】）→ delta 为负；
      *   · Game.healPlayer（回复体力）→ delta 为正。
-     * ★ 只在「真正变化了」且本人还活着、且体力 > 0（不在濒死抢救流程里）时通知 ——
-     *   濒死时弹技能面板会和求桃面板抢同一个 pending，规则上也不该在
-     *   被救活之前插入别的结算。
+     * ★ 只在「真正变化了」且本人还活着、对局未结束时通知。
+     * ★ 体力减少（受伤 / 失去体力）时即使这一下把人打到 0 点（濒死）也照常
+     *   通知 —— 伤害事件流程（2026-12-29）：体力变化后（抚宁）在**濒死结算
+     *   之前**，交给同色牌回复的 1 点体力可能直接把自己拉回 1 点、免于濒死。
+     *   回复体力（delta > 0）时仍跳过 hp <= 0（还在濒死抢救中途、尚未脱离濒死）。
      * @param {object} player 体力变化的角色
      * @param {number} delta  变化量（负 = 减少）
      * @param {string} reason 'damage' | 'loseHp' | 'heal' | 技能名
@@ -911,7 +927,8 @@
     async noteHpChanged(player, delta, reason) {
       if (!player || player.dead || !delta) return;
       if (this.over || this.aborted) return;
-      if (typeof player.hp !== 'number' || player.hp <= 0) return;
+      if (typeof player.hp !== 'number') return;
+      if (delta > 0 && player.hp <= 0) return;
       if (typeof player.hook !== 'function') return;
       try {
         await player.hook('onHpChanged', this, player, delta, reason || '');
@@ -927,8 +944,12 @@
      * 【苦肉】/【绝情】/【矢北】这类效果都用这里，保证：
      *   · 不吃【藤甲】火焰加伤、【白银狮子】减伤 —— 失去体力不是伤害；
      *   · 不触发「受到伤害后」钩子（onDamaged），也不做铁索属性传导；
-     *   · 触发「失去体力后」钩子（【诈降】）；
      *   · 照常做【伤逝】的「手牌数 < X」复查与濒死 / 阵亡结算。
+     * ★ 失去体力事件流程（2026-12-29 用户口径，顺序不可调换）：
+     *   失去体力前（占位：目前无技能钩子）→ 失去体力时 →
+     *   体力变化事件（体力变化前 → 体力变化时：扣体力 →
+     *     体力变化后：音效/飘字、伤逝复查、荀彧【抚宁】onHpChanged）→
+     *   濒死结算（含阵亡 / 胜负）→ 失去体力后（黄盖【诈降】onHpLost）。
      * 一次失去多点体力只结算一次 onHpLost（与「失去1点体力后」的官方口径一致）。
      * @param {object} target 失去体力的角色
      * @param {number} amount 点数（默认 1）
@@ -938,10 +959,16 @@
     async loseHp(target, amount, opts) {
       opts = opts || {};
       amount = amount || 1;
+      // ── 失去体力前：占位（目前无技能钩子；不能失去时直接返回）──────────
       if (!target || target.dead || amount <= 0) return 0;
+      // ── 失去体力时：本次失去事件的点数确定 ─────────────────────────
       const before = target.hp;
+      // ── 体力变化事件（失去体力内嵌）──────────────────────────────
+      //   体力变化前：占位（暂无技能钩子；预留给「扣血前」类效果）
+      //   体力变化时：扣体力
       target.hp -= amount;
       const lost = before - target.hp;
+      //   体力变化后：音效/飘字 → 伤逝复查 → 体力变化后钩子（荀彧【抚宁】）
       // 失去体力不是伤害：音效统一走 08【体失】（sound:'self' → SOUND_FILE['self']），
       // 数值飘字照常显示，便于察觉
       this.playDamageSound('normal', amount, { sound: 'self' });
@@ -957,13 +984,9 @@
       await this.checkHandBelowX(target, { direct: true });
       this.ui.render(this);
       await SGS.sleep(280);
-      // ★「失去体力后」：黄盖【诈降】等锁定技在这里自动结算
-      if (target.skill && typeof target.skill.onHpLost === 'function') {
-        await target.skill.onHpLost(this, target, amount,
-          { reason: opts.reason || null, source: opts.source || null });
-      }
       // ★「体力值变化后」（荀彧【抚宁】）：失去体力同样算一次变化
       await this.noteHpChanged(target, -lost, 'loseHp');
+      // ── 濒死结算（含阵亡 / 胜负）────────────────────────────────
       if (target.hp <= 0) await this.brink(target);
       if (target.hp <= 0 && !this.over) {
         await this.onDeath(target, opts.source || null);
@@ -975,6 +998,13 @@
         } else {
           this.gameOver(opts.source || null);
         }
+      }
+      // ── 失去体力后：黄盖【诈降】等锁定技在濒死结算之后自动结算 ─────────
+      //   本人已阵亡（濒死没救回来）/ 对局已结束不触发（与「受到伤害后」同口径）。
+      if (!target.dead && !this.over &&
+          target.skill && typeof target.skill.onHpLost === 'function') {
+        await target.skill.onHpLost(this, target, amount,
+          { reason: opts.reason || null, source: opts.source || null });
       }
       return lost;
     }
@@ -1587,7 +1617,8 @@
         usedCount = (this.turnNameUse[nameKey] || 0) + 1;
         this.turnNameUse[nameKey] = usedCount;
       }
-      for (const q of (this.players || [])) {
+      // ★ 同一时机多名角色（荀彧【定安】等）：从当前回合角色起逆时针依次结算
+      for (const q of this.sameTimingOrder()) {
         if (!q || q.dead || typeof q.hook !== 'function') continue;
         try {
           await q.hook('onAnyUseCardSettled', this, player, card, {
@@ -1653,7 +1684,8 @@
       // ② 其他角色的「主公技：同势力角色回合外使用/打出/替主公使用打出
       //    【杀】/【闪】→ 其可令主公摸一张牌」（【激将】/【护驾】）。
       //    逐个通知其他存活角色，由各自主人技钩子判断势力 / 每回合限一次。
-      for (const q of this.players) {
+      // ★ 同一时机多名角色（曹操【护驾】/ 刘备【激将】等）：从当前回合角色起逆时针
+      for (const q of this.sameTimingOrder()) {
         if (!q || q === player || q.dead) continue;
         if (!q.skill || typeof q.hook !== 'function') continue;
         if (typeof q.skill.onOtherPlayedOutOfTurn !== 'function') continue;
@@ -1761,7 +1793,7 @@
       // ★ 一号位首个回合开始前的一次性时机（【魔吕布·夺炁】的额外出牌阶段）：
       //   在主循环开始前逐个探一遍（角色自己决定是否执行额外回合）。
       if (!this.over && !this.aborted) {
-        for (const p of this.players) {
+        for (const p of this.sameTimingOrder()) {
           if (this.over || this.aborted) break;
           if (!p || p.dead || !p.skill ||
               typeof p.skill.onBeforeFirstTurn !== 'function') continue;
@@ -1832,7 +1864,7 @@
       } finally {
         // 回合结束清理（无结束阶段 / 弃牌阶段）：直到回合结束的效果 / 移出牌 / 展示区
         if (!this.over && !this.aborted) {
-          for (const q of this.players) {
+          for (const q of this.sameTimingOrder()) {
             if (!q || q.dead || typeof q.hook !== 'function') continue;
             try { await q.hook('onTurnEnded', this); } catch (e) { /* 忽略 */ }
           }
@@ -1955,9 +1987,10 @@
 
       // ★「直到回合结束」的效果在这里解除（张华【穿屋】失掉的技能）；
       //   所有角色都收，因为伤害可能发生在任何人的回合里。
-      this.players.forEach((q) => {
+      // ★ 同一时机多名角色（张华【穿屋】等）：从当前回合角色起逆时针依次结算
+      for (const q of this.sameTimingOrder()) {
         if (q && !q.dead && typeof q.hook === 'function') q.hook('onTurnEnded', this);
-      });
+      }
 
       // ★「移出游戏直到回合结束」（【破军】）：回合结束归还原角色 / 阵亡则弃置
       await this.returnRemovedCards();
@@ -2062,7 +2095,8 @@
           // ★【每轮结束时】（进入新一轮之前）：先通知所有存活角色
           //   （【魔吕布·狂魔】：入魔后若本轮未造成过伤害，失去 1 点体力）。
           if (!this.over && !this.aborted) {
-            for (const q of this.players) {
+            // ★ 同一时机多名角色（魔吕布【狂魔】等）：从当前回合角色起逆时针
+            for (const q of this.sameTimingOrder()) {
               if (!q || q.dead || !q.skill ||
                   typeof q.skill.onRoundEnd !== 'function') continue;
               try { await q.hook('onRoundEnd', this); } catch (e) { /* 忽略 */ }
@@ -3437,12 +3471,13 @@
     /**
      * ★【寒冰剑】AI 预览：这一次【杀】若不发动寒冰剑、照常造成伤害，会掉
      * 几点体力。**只读**（不消耗咆哮层数 / 玉清标记 / 狂魔首伤次数，也不
-     * 触发任何询问、不写日志），照 Game.damage 的加伤顺序算：
+     * 触发任何询问、不写日志），照 Game.damage 的伤害事件流程算：
      *   基础（含【酒】/【无双】/【龙魂】等已算进 amount 的部分）
-     *   → 【藤甲】火焰 +1（被青釭剑无视防具时不加）→ 【古锭刀】目标无手牌 +1
-     *   → 角色侧只读预览 hook('previewDamageBonus')（咆哮 / 真仪·玉清 /
-     *     破军 / 狂魔：来源侧 role='source'、受击侧 role='target'）
-     *   → 【白银狮子】封顶（大于 1 点的伤害减至 1 点）。
+     *   ① 造成伤害时（来源侧）：【古锭刀】目标无手牌 +1 → 角色侧只读预览
+     *      hook('previewDamageBonus')（咆哮 / 真仪·玉清 / 破军 / 狂魔：
+     *      来源侧 role='source'、受击侧 role='target'）
+     *   ② 受到伤害时（受击侧）：【藤甲】火焰 +1（被青釭剑无视防具时不加）
+     *   ③ 【白银狮子】封顶（大于 1 点的伤害减至 1 点）。
      * 用来回答「弃两张牌换掉这次伤害值不值」：预览 ≥ 2 时 AI 不发动
      * 【寒冰剑】（见 AI.askOptional 的 context==='hanbing'）。
      * 与 Game.damage 的差异：damage() 里的 hook 可能带副作用（扣标记 /
@@ -3460,11 +3495,7 @@
       } catch (e) { asLoss = false; }
       if (asLoss) return base;
       let before = base;
-      // 【藤甲】：火焰伤害 +1
-      if (!opts.armorNegated && dmgType === 'fire' && SGS.Equipment &&
-          typeof SGS.Equipment.fireDamageBonus === 'function') {
-        before += Math.max(0, Number(SGS.Equipment.fireDamageBonus(target)) || 0);
-      }
+      // ── ① 造成伤害时（来源侧）─────────────────────────────────
       // 【古锭刀】（锁定技）：目标没有手牌，这次【杀】伤害 +1
       if (opts.sha && SGS.Equipment && typeof SGS.Equipment.hasGudingdao === 'function' &&
           SGS.Equipment.hasGudingdao(source) &&
@@ -3479,6 +3510,13 @@
       };
       before += await peek(source, target, 'source');
       if (target !== source) before += await peek(target, source, 'target');
+      // ── ② 受到伤害时（受击侧）─────────────────────────────────
+      // 【藤甲】：火焰伤害 +1
+      if (!opts.armorNegated && dmgType === 'fire' && SGS.Equipment &&
+          typeof SGS.Equipment.fireDamageBonus === 'function') {
+        before += Math.max(0, Number(SGS.Equipment.fireDamageBonus(target)) || 0);
+      }
+      // ── ③ 【白银狮子】封顶 ─────────────────────────────────────
       const cap = (opts.armorNegated || !SGS.Equipment ||
           typeof SGS.Equipment.damageCap !== 'function')
         ? Infinity : SGS.Equipment.damageCap(target);
@@ -5174,9 +5212,11 @@
       dmgType = dmgType || 'normal';
       opts = opts || {};
       const armorNegated = !!opts.armorNegated;
-      // ★【绝情】：来源技能把「即将造成的伤害」改为失去体力 —— 不吃藤甲 / 白银狮子，
-      //   不触发「受到伤害后」钩子，也不做属性伤害的连环传导；伤害音效、
-      //   受击特效、濒死 / 阵亡结算完全照常。
+      // ── 造成伤害前（张春华【绝情】damageAsLoss）：来源可把「即将造成的伤害」
+      //    改为失去体力 —— 不吃藤甲 / 白银狮子，不触发「造成伤害时 / 受到伤害时 /
+      //    造成伤害后 / 受到伤害后」，也不做属性伤害的连环传导；体力变化事件、
+      //    伤害音效 / 受击特效、濒死 / 阵亡结算照常，收尾走「失去体力后」
+      //    （黄盖【诈降】onHpLost，见 ⑤）。──────────────────────────────────
       const asLoss = !!(source && typeof source.hook === 'function' &&
         source.hook('damageAsLoss', target, amount, dmgType, opts));
       // ★「造成伤害的牌」= 实体牌列表（可 0 / 1 / 多张）：
@@ -5190,6 +5230,23 @@
         : (opts.card ? [opts.card] : []))
         .filter((c) => c && !c.virtual)
         .filter((c, i, arr) => arr.findIndex((x) => String(x.id) === String(c.id)) === i);
+      // ═══════════════════════════════════════════════════════════════
+      // ★ 伤害事件流程（2026-12-29 用户口径，顺序不可调换）：
+      //   造成伤害前（张春华【绝情】→ 改为失去体力，走「失去体力」流程）
+      //   → ① 造成伤害时（来源侧：古锭刀、真仪·玉清、破军、狂魔…）
+      //   → ② 受到伤害时（受击侧：藤甲、白银狮子…）
+      //   → ③ 体力变化事件（体力变化前 → 体力变化时：扣体力 →
+      //        体力变化后：伤逝复查、荀彧【抚宁】onHpChanged）
+      //   → ④ 濒死结算（含阵亡 / 胜负判定）
+      //   → ⑤ 造成伤害后（来源侧：张华【穿屋】onDamageDealt）
+      //   → ⑥ 受到伤害后（受伤者：称象、奸雄…；其他角色：潘淑【威仪】、
+      //        戏志才【先辅】…—— 同一时机多名角色按 Game.sameTimingOrder()
+      //        从当前回合角色起逆时针依次结算）
+      //   绝情（asLoss）没有 ①②⑤⑥：造成伤害前 → ③ 体力变化事件 →
+      //   ④ 濒死结算 → 失去体力后（黄盖【诈降】onHpLost）。
+      // ═══════════════════════════════════════════════════════════════
+
+      // ── ① 造成伤害时：来源侧加伤 ─────────────────────────────────
       // ★【古锭刀】：锁定技，【杀】「造成伤害时」目标无手牌则伤害 +1。
       //   绝情把整次伤害改为失去体力，不存在「造成伤害」这个时点，因此吃不到；
       //   所以必须放在 asLoss 判定之后（和藤甲加伤同一层），不能在 useSha 里预处理。
@@ -5197,15 +5254,9 @@
       const gudingBonus = (!asLoss && opts.sha && !opts.chainFixed && source &&
         typeof this.shaDamageAmount === 'function')
         ? this.shaDamageAmount(source, target, 0) : 0;
-      // ★ 传导伤害「同程度」：伤害点数沿用上游已算好的值（total），
-      //   但**受击者自己的【藤甲】**照常对该次火焰伤害 +1（传导目标穿藤甲
-      //   也要加成；上游目标的藤甲加伤已经包含在传入的 amount 里）。
-      const fireBonus = (!asLoss && !armorNegated &&
-        dmgType === 'fire' && SGS.Equipment)
-        ? SGS.Equipment.fireDamageBonus(target) : 0;
       // ★【真仪·玉清】（张琪瑛）：来源「造成伤害时」可以令此伤害 +1。
-      //   与【古锭刀】同一时点：绝情（改成失去体力）/ 传导伤害（点数已固定）
-      //   都不吃；加成在【白银狮子】减伤之前叠加（先加伤、再压到 1 点）。
+      //   绝情（改成失去体力）/ 传导伤害（点数已固定）都不吃；
+      //   加成在【白银狮子】封顶之前叠加（先加伤、再压到 1 点）。
       const ampBonus = (!asLoss && !opts.chainFixed && source &&
         typeof source.hook === 'function')
         ? Math.max(0, Number(await source.hook('damageAmp', this, target, dmgType, opts)) || 0)
@@ -5235,11 +5286,24 @@
           }
         } catch (e) { /* 技能异常不影响伤害结算 */ }
       }
-      const before = amount + fireBonus + gudingBonus + ampBonus + pojunBonus + pairAmp;
+
+      // ── ② 受到伤害时：受击侧加伤 / 减伤 ─────────────────────────
+      // ★ 传导伤害「同程度」：伤害点数沿用上游已算好的值（total），
+      //   但**受击者自己的【藤甲】**照常对该次火焰伤害 +1（传导目标穿藤甲
+      //   也要加成；上游目标的藤甲加伤已经包含在传入的 amount 里）。
+      const fireBonus = (!asLoss && !armorNegated &&
+        dmgType === 'fire' && SGS.Equipment)
+        ? SGS.Equipment.fireDamageBonus(target) : 0;
+      // 汇总：先加伤（造成伤害时 + 受到伤害时），再由【白银狮子】封顶
+      const before = amount + gudingBonus + ampBonus + pojunBonus + pairAmp + fireBonus;
       const cap = (asLoss || armorNegated || !SGS.Equipment)
         ? Infinity : SGS.Equipment.damageCap(target);
       const total = before > cap ? cap : before;
       const capped = before > cap;
+      // ── ③ 体力变化事件（伤害事件内嵌；流程：体力变化前 → 体力变化时 → 体力变化后）
+      //   体力变化前：占位（暂无技能钩子；预留给「扣血前」类效果）
+      //   体力变化时：扣体力（绝情改为失去体力也从这里扣）
+      // ─────────────────────────────────────────────────────────────
       target.hp -= total;
       // ★ 本回合「受到过伤害的角色」记账（荀彧【抚宁】的数量比较基准）：
       //   按座位去重，绝情（asLoss = 失去体力）不算受到伤害；阵亡者也算过。
@@ -5281,17 +5345,18 @@
       //     所以 1 血 2 牌受 1 点伤害 → 先摸到 3 张，再进入濒死自救。
       await this.checkHandBelowX(target, { direct: true });
 
-      // ★【绝情】把整次伤害改成「失去体力」：按规则同样要触发
-      //   「失去体力后」的锁定技（【诈降】），否则绝情打黄盖就成了漏触发。
-      //   仍然不进入下面的 onDamaged 分支（那不是「受到伤害」）。
-      if (asLoss && target.skill && typeof target.skill.onHpLost === 'function') {
-        await target.skill.onHpLost(this, target, total,
-          { reason: '绝情', source: source });
-      }
+      // 体力变化后（音效/飘字/伤逝复查 → 荀彧【抚宁】）：
+      // ★ 紧接在体力值变化之后、**濒死结算之前**（2026-12-29 口径）：
+      //   即使这一下把人打到 0 点，也先给【抚宁】一次机会 —— 交给同色牌
+      //   回复的 1 点体力可能直接把自己拉回 1 点、免于进入濒死。
+      //   · 绝情（失去体力）体力同样变化了，照常通知；
+      //   · 已阵亡 / 对局已结束由 noteHpChanged 内部跳过。
+      await this.noteHpChanged(target, -total, 'damage');
 
       this.ui.render(this);
       await SGS.sleep(320);
 
+      // ── ④ 濒死结算（含阵亡 / 胜负判定）─────────────────────────
       if (target.hp <= 0) await this.brink(target);
       if (target.hp <= 0 && !this.over) {
         await this.onDeath(target, source || null);
@@ -5306,62 +5371,71 @@
         }
       }
 
-      // ★「当你受到 1 点伤害后」（【称象】【反馈】【矢北】等）：
-      //   规则上「受到伤害后」的时机在**濒死 / 阵亡结算之后** —— 被这一下
-      //   打进濒死要先求桃，救回来了才轮到触发；救不回来（阵亡）则不触发。
-      //   · turnDamageCount 仍是「本回合第几次受到伤害」，与是否救回无关；
-      //   · 绝情把伤害改成失去体力，因此不进入这里（不算「受到伤害」）；
-      //   · 对局已结束（2v2 阵营全灭）也不再触发。
-      if (!asLoss && !target.dead && !this.over) {
-        target.turnDamageCount = (target.turnDamageCount || 0) + 1;
-        const dmgHook = target.skill && target.skill.onDamaged;
-        if (typeof dmgHook === 'function') {
-          // ★ info.cards = 造成这次伤害的**全部实体牌**（0 / 1 / 多张）；
-          //   info.card 保留第一张兼容旧钩子。虚拟牌 / 无牌伤害为空。
-          await dmgHook(this, target, target.turnDamageCount,
-            { amount: total, source: source, dmgType: dmgType,
-              card: dmgCards[0] || null, cards: dmgCards.slice() });
-        }
-      }
-
-      // ★「受到伤害后」可能继续**失去体力**（【矢北】第 2 次起每次失 1 点）：
-      //   把它打到 0 点同样要进入濒死 / 阵亡结算 —— 旧版只在扣伤害那一处
-      //   检查 hp，钩子里失血到 0 就「站着不死」了（沮授矢北的 bug）。
-      //   这里补一次，且只针对这条路径（上面的正常伤害结算不变）。
-      if (!target.dead && target.hp <= 0 && !this.over) {
-        await this.brink(target);
-        if (target.hp <= 0 && !target.dead && !this.over) {
-          await this.onDeath(target, source || null);
-          if (this.identityMode) {
-            if (this.checkIdentityWin()) this.gameOver(null);
-          } else if (this.teamMode) {
-            if (this.wipedTeam()) this.gameOver(source);
-          } else {
-            this.gameOver(source);
-          }
-        }
-      }
-
-      // ★「你造成伤害后」（张华【穿屋】）：扣血 + 濒死 / 阵亡都结算完了才轮到这里。
-      //   · 绝情把伤害改成失去体力 → 不存在「造成伤害」这个时点，不触发；
+      // ── ⑤ 造成伤害后（张华【穿屋】）／ 绝情：失去体力后（黄盖【诈降】）──
+      // ★ 造成伤害后在「受到伤害后」之前（2026-12-29 伤害事件流程口径）：
+      //   · 绝情把伤害改成失去体力 → 不存在「造成伤害」这个时点，走「失去体力」
+      //     流程的收尾：**失去体力后**（onHpLost）在濒死结算之后触发 ——
+      //     仅本人未阵亡、对局未结束时（与「受到伤害后」阵亡不触发同口径）；
       //   · 对局已结束 / 来源已阵亡也不触发；
       //   · 自己打自己（source === target）同样算「造成伤害」。
-      if (!asLoss && !this.over && source && !source.dead &&
+      if (asLoss) {
+        if (!target.dead && !this.over &&
+            target.skill && typeof target.skill.onHpLost === 'function') {
+          await target.skill.onHpLost(this, target, total,
+            { reason: '绝情', source: source });
+        }
+      } else if (!this.over && source && !source.dead &&
           typeof source.hook === 'function') {
         await source.hook('onDamageDealt', this, target, total,
           { source: source, dmgType: dmgType, opts: opts });
       }
 
-      // ★「其他角色受到伤害后」（戏志才【先辅】）：对**其他**存活角色逐个通知。
-      //   · 先辅自己造成的伤害带 opts.xianfu，不再广播（防止两个先辅互扣死循环）；
-      //   · 绝情（失去体力）不算「受到伤害」，不通知；
-      //   · 目标即使因此阵亡也照样通知（伤害已经发生）。
-      if (!asLoss && !this.over && !opts.xianfu) {
-        for (const q of this.players) {
-          if (!q || q === target || q.dead) continue;
-          if (!q.skill || typeof q.hook !== 'function') continue;
-          await q.hook('onOtherDamaged', this, target, total,
-            { source: source, dmgType: dmgType });
+      // ── ⑥ 受到伤害后（称象 / 奸雄 / 潘淑【威仪】/ 戏志才【先辅】…）──
+      // ★ 时机：濒死 / 阵亡结算之后 —— 被这一下打进濒死要先求桃，救回来了
+      //   才轮到触发；救不回来（阵亡）则受伤者本人的 onDamaged 不触发。
+      // ★ 同一时机多名角色的技能一起触发 → 从当前回合角色起逆时针依次结算
+      //   （Game.sameTimingOrder()）：轮到受伤者本人时调 onDamaged，轮到其他
+      //   存活角色时调 onOtherDamaged 广播。
+      //   · turnDamageCount 仍是「本回合第几次受到伤害」，与是否救回无关；
+      //   · 绝情把伤害改成失去体力，不算「受到伤害」，谁都不触发；
+      //   · 对局已结束（2v2 阵营全灭）也不再触发；
+      //   · 受伤者即使因此阵亡，其他角色的 onOtherDamaged（先辅 / 威仪）照样
+      //     通知（伤害已经发生）；
+      //   · 先辅自己造成的伤害带 opts.xianfu，不再广播（防两个先辅互扣死循环）。
+      if (!asLoss && !this.over) {
+        for (const q of this.sameTimingOrder()) {
+          if (this.over) break;
+          if (!q || q.dead) continue;
+          if (q === target) {
+            target.turnDamageCount = (target.turnDamageCount || 0) + 1;
+            const dmgHook = target.skill && target.skill.onDamaged;
+            if (typeof dmgHook === 'function') {
+              // ★ info.cards = 造成这次伤害的**全部实体牌**（0 / 1 / 多张）；
+              //   info.card 保留第一张兼容旧钩子。虚拟牌 / 无牌伤害为空。
+              await dmgHook(this, target, target.turnDamageCount,
+                { amount: total, source: source, dmgType: dmgType,
+                  card: dmgCards[0] || null, cards: dmgCards.slice() });
+            }
+            // ★「受到伤害后」可能继续**失去体力**（【矢北】第 2 次起每次失 1 点）：
+            //   把它打到 0 点同样要进入濒死 / 阵亡结算 —— 旧版只在扣伤害那一处
+            //   检查 hp，钩子里失血到 0 就「站着不死」了（沮授矢北的 bug）。
+            if (!target.dead && target.hp <= 0 && !this.over) {
+              await this.brink(target);
+              if (target.hp <= 0 && !target.dead && !this.over) {
+                await this.onDeath(target, source || null);
+                if (this.identityMode) {
+                  if (this.checkIdentityWin()) this.gameOver(null);
+                } else if (this.teamMode) {
+                  if (this.wipedTeam()) this.gameOver(source);
+                } else {
+                  this.gameOver(source);
+                }
+              }
+            }
+          } else if (!opts.xianfu && q.skill && typeof q.hook === 'function') {
+            await q.hook('onOtherDamaged', this, target, total,
+              { source: source, dmgType: dmgType });
+          }
         }
       }
 
@@ -5405,10 +5479,6 @@
           if (this.over) return;
         }
       }
-
-      // ★「体力值变化后」（荀彧【抚宁】）：濒死 / 阵亡 / 传导都结算完之后再通知；
-      //   目标已阵亡、还在濒死、或对局已结束时 noteHpChanged 内部会跳过。
-      await this.noteHpChanged(target, -total, 'damage');
     }
 
     /**
@@ -5425,6 +5495,20 @@
       const out = [];
       for (let k = 0; k < n; k++) out.push(this.players[(i + k) % n]);
       return out;
+    }
+
+    /**
+     * ★「同一时机多名角色的技能一起触发」的结算顺序（2026-12-28 口径）：
+     *   从**当前回合角色**开始、按逆时针（players 数组 / 座位升序）绕一圈 ——
+     *   与改判、濒死求桃、铁索传导同一条口径。
+     *   · 同一角色的多个技能同时触发时按角色整体结算，由该角色自己选发动
+     *     顺序（荀彧【定安】+【蹈节】、荀采【点盏】+【蹈节】、荀攸【百出】+
+     *     【蹈节】走各自角色文件里的 settleUse 选择面板）。
+     *   · 只负责排序（返回新数组），存活 / 阵亡 / 是否拥有某钩子的过滤由调用方
+     *     按各自的钩子语义处理。
+     */
+    sameTimingOrder() {
+      return this.turnOrderFrom(this.actor, true);
     }
 
     /**
@@ -5452,7 +5536,8 @@
     async askBrinkRescue(target) {
       if (!target || target.hp > 0 || !this.players) return;
       await this.waitHandBelowXSettled();   // ★ 和衷结算期间别的角色等候
-      for (const p of this.players) {
+      // ★ 同一时机多名角色（曹冲【仁心】等）：从当前回合角色起逆时针依次询问
+      for (const p of this.sameTimingOrder()) {
         if (target.hp > 0 || this.over) return;
         if (!p || p === target || p.dead) continue;
         const hook = p.skill && p.skill.onOtherBrink;
@@ -5973,7 +6058,8 @@
             ? (typeof this.wipedTeam === 'function' && !!this.wipedTeam())
             : (list.filter((x) => x && !x.dead).length <= 1);
         if (!willEnd) {
-          for (const q of list) {
+          // ★ 同一时机多名角色（曹丕【行殇】/ 魔吕布【狂魔】等）：从当前回合角色起逆时针
+          for (const q of this.sameTimingOrder()) {
             if (!q || q === player || q.dead) continue;
             if (!q.skill || typeof q.skill.onOtherDeath !== 'function') continue;
             try { await q.hook('onOtherDeath', this, player, killer || null); }

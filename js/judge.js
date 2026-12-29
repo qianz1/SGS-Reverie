@@ -389,7 +389,13 @@
     if (!card.virtual && !game.over && !game.aborted &&
         Array.isArray(game.players)) {
       const jctx = { reason: reason, effective: effective, color: color };
-      for (const q of game.players) {
+      // ★ 同一时机多名角色（曹丕【颂威】等）：从当前回合角色起按逆时针依次结算
+      //   （与改判询问同一条口径；game 没有 turnOrderFrom 的测试桩退回原数组顺序）
+      const start = currentActor(game, player);
+      const qOrder = (game && typeof game.turnOrderFrom === 'function')
+        ? game.turnOrderFrom(start, true)
+        : game.players;
+      for (const q of qOrder) {
         if (!q || q === player || q.dead) continue;
         if (!q.skill || typeof q.skill.onOtherJudgeCard !== 'function') continue;
         try { await q.hook('onOtherJudgeCard', game, player, card, jctx); }
