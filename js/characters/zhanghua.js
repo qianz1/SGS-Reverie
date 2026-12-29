@@ -107,6 +107,10 @@
    */
   function nameKey(card) {
     if (!card || !card.name) return null;
+    if (SGS.Cards && typeof SGS.Cards.sameNameOf === 'function') {
+      const k = SGS.Cards.sameNameOf(card);
+      if (k) return k;
+    }
     const n = String(card.name);
     return SGS.Cards && typeof SGS.Cards.isSha === 'function' &&
       SGS.Cards.isSha(card.type) ? '杀' : n;

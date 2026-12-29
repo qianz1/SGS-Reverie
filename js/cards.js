@@ -716,6 +716,25 @@
         card.name || '';
     },
 
+    /**
+     * ★「同名」判定用的规范牌名（2026-12-29 用户口径）：
+     *   【杀】家族（杀 / 火杀 / 雷杀，含转化「当作杀」的牌）统一算「杀」（同名）；
+     *   其余牌按「当作」的牌名比较（传 asType 时优先按当成的那张牌算）。
+     *   用于：荀彧【定安】（「一个牌名的牌每回合第二次被使用」计数、
+     *   「手牌中最多的同名牌」分组）、张华【剑合】（「至少两张同名牌」）。
+     * @param {object} card 牌实例
+     * @param {string} [asType] 本次结算「当作」的牌型（转化牌；缺省读 card.asType）
+     */
+    sameNameOf(card, asType) {
+      if (!card) return '';
+      const eff = asType || card.asType || card.type || '';
+      if (eff && this.isSha(eff)) return '杀';
+      if (asType) return card.asName || this.nameOf(asType) || card.name || '';
+      if (card.asName) return card.asName;
+      if (card.name) return card.name;
+      return (card.type && this.nameOf(card.type)) || '';
+    },
+
     /** 该牌是否为装备牌 */
     isEquip(type) {
       return !!(CARD_DEFS[type] && CARD_DEFS[type].category === 'equip');

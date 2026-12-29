@@ -1608,9 +1608,13 @@
       //   并且带上本回合该牌名的累计次数（count）与牌名（name）。
       //   ★ 只统计「使用」：settleUsedCard 的调用方全部是使用链路，
       //     打出（响应南蛮 / 决斗的杀、闪）走 noteCardPlayed，不会进来。
-      const nameKey = (SGS.Cards && typeof SGS.Cards.nameOf === 'function')
-        ? (SGS.Cards.nameOf(info.asType || card.type || '') || '')
-        : (card.name || '');
+      //   ★ 同名口径（2026-12-29）：杀 / 火杀 / 雷杀算同名牌 —— 统一走
+      //     SGS.Cards.sameNameOf（【杀】家族归并为「杀」，其余按当作的牌名）。
+      const nameKey = (SGS.Cards && typeof SGS.Cards.sameNameOf === 'function')
+        ? (SGS.Cards.sameNameOf(card, info.asType || null) || '')
+        : ((SGS.Cards && typeof SGS.Cards.nameOf === 'function')
+          ? (SGS.Cards.nameOf(info.asType || card.type || '') || '')
+          : (card.name || ''));
       let usedCount = 0;
       if (nameKey) {
         if (!this.turnNameUse) this.turnNameUse = Object.create(null);

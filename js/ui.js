@@ -3614,6 +3614,7 @@
       if (panel) {
         panel.innerHTML = '';
         if (panel.classList) panel.classList.add('hidden');
+        this.overlayLowerPanel(panel);
       }
     }
 
@@ -3644,7 +3645,11 @@
         '<div class="peek-actions">' +
           '<button class="btn tiny" id="team-hand-close" type="button">关闭</button>' +
         '</div>';
-      if (panel.classList) panel.classList.remove('hidden');
+      if (panel.classList) {
+        const wasHidden = panel.classList.contains('hidden');
+        panel.classList.remove('hidden');
+        if (wasHidden) this.overlayRaisePanel(panel);
+      }
     }
 
     /* ---------------- 【破军】：扣置在目标角色框上的破军牌 ---------------- */
@@ -3676,6 +3681,7 @@
       if (panel) {
         panel.innerHTML = '';
         if (panel.classList) panel.classList.add('hidden');
+        this.overlayLowerPanel(panel);
       }
     }
 
@@ -3718,7 +3724,11 @@
         '<div class="peek-actions">' +
           '<button class="btn tiny" id="exile-close" type="button">关闭</button>' +
         '</div>';
-      if (panel.classList) panel.classList.remove('hidden');
+      if (panel.classList) {
+        const wasHidden = panel.classList.contains('hidden');
+        panel.classList.remove('hidden');
+        if (wasHidden) this.overlayRaisePanel(panel);
+      }
     }
 
     renderSide(p, prefix) {
@@ -7128,7 +7138,11 @@
           '<button id="tp-confirm" class="btn primary"' +
             (enough && !pd.auto ? '' : ' disabled') + '>确认</button>' +
         '</div>';
-      panel.classList.remove('hidden');
+      if (panel.classList) {
+        const wasHidden = panel.classList.contains('hidden');
+        panel.classList.remove('hidden');
+        if (wasHidden) this.overlayRaisePanel(panel);
+      }
     }
 
     /** 点任意区域的一张牌：只选中（与其它选牌共用上浮动画），确认后才结算 */
@@ -7203,6 +7217,7 @@
       if (!panel) return;
       panel.innerHTML = '';
       if (panel.classList) panel.classList.add('hidden');
+      this.overlayLowerPanel(panel);
     }
 
     /* ---------------- 交互 Promise（出牌 / 响应 / 弃牌 / 濒死 / 目标 / 目标牌区 / 可选技能） ---------------- */
@@ -7394,6 +7409,69 @@
     }
 
     /**
+     * ★ 插入结算的浮层 UI 层级（2026-12-29 用户口径）：
+     *   「后打开的浮层面板必须压在原先结算中的面板上层」。
+     *   场景：五谷丰登面板（#wugu-panel，z-index 16）还亮着时，插入结算的
+     *   【称象】亮牌面板（#reveal-panel，同样 .wugu-panel → z 16，且 DOM 在
+     *   五谷面板**前面**）被五谷面板整个盖住 —— 看不见也点不了。
+     *   规则：浮层面板「由隐藏变可见」时调 overlayRaisePanel(el)：以它自己的
+     *   CSS 基准层级和当前**所有可见**浮层的最大层级取大者 +1；基准 < 19 的
+     *   （目标牌区 15 / 五谷·亮牌·观手牌 16）封顶 18 —— 操作区（#actions，
+     *   z-index 19）必须始终压在它们上面，确认 / 取消 / 无懈按钮才点得到；
+     *   基准 ≥ 19 的（观星 20 / 队友手牌 22 / 破军 23）按需继续叠加。
+     *   面板关闭时 overlayLowerPanel(el) 清掉内联层级，回到 CSS 基准。
+     */
+    /** 浮层面板 id 清单（层叠仲裁用：全部是绝对定位、可互相叠住的「大面板」） */
+    overlayPanelIds() {
+      return ['target-panel', 'wugu-panel', 'reveal-panel',
+        'huogong-peek-panel', 'guanying-panel', 'team-hand-panel', 'exile-panel'];
+    }
+
+    /** 除 el 之外是否还有别的浮层面板正显示（非 hidden） */
+    overlayOthersVisible(el) {
+      const ids = this.overlayPanelIds();
+      for (const id of ids) {
+        const p = $(id);
+        if (!p || p === el) continue;
+        if (p.classList && p.classList.contains('hidden')) continue;
+        return true;
+      }
+      return false;
+    }
+
+    overlayRaisePanel(el) {
+      if (!el || !el.style || typeof el.style !== 'object') return;
+      const ids = this.overlayPanelIds();
+      const readZ = (node) => {
+        let z = parseInt(node.style && node.style.zIndex, 10) || 0;
+        if (!z && typeof window !== 'undefined' &&
+            typeof window.getComputedStyle === 'function') {
+          try { z = parseInt(window.getComputedStyle(node).zIndex, 10) || 0; } catch (e) { z = 0; }
+        }
+        return z;
+      };
+      // 自己的 CSS 基准层级只记一次（不能把上一次写的内联层级当成基准）
+      if (el._overlayBaseZ == null) el._overlayBaseZ = readZ(el);
+      const base = el._overlayBaseZ || 0;
+      let max = base;
+      for (const id of ids) {
+        const p = $(id);
+        if (!p || p === el) continue;
+        if (p.classList && p.classList.contains('hidden')) continue;
+        const z = readZ(p);
+        if (z > max) max = z;
+      }
+      let z = max + 1;
+      if (base < 19 && z > 18) z = 18;    // 不越过操作区（z 19）
+      el.style.zIndex = String(z);
+    }
+
+    /** 浮层面板收起时清掉插入结算加的层级，回到 CSS 基准 */
+    overlayLowerPanel(el) {
+      if (el && el.style && typeof el.style === 'object') el.style.zIndex = '';
+    }
+
+    /**
      * ★ 五谷丰登：一次亮出所有牌并打开面板，全程不关闭、每人依次选牌。
      * 被拿走的牌仍留在面板里，标注「已被 XX 拿走」且不可再选。
      */
@@ -7425,7 +7503,15 @@
       if (!panel || !panel.classList) return;
       const pd = this.pending;
       const keep = !pd || pd.mode === 'wugu' || pd.mode === 'wuxie';
+      const wasHidden = panel.classList.contains('hidden');
       panel.classList.toggle('hidden', !keep);
+      // ★ 由隐藏变可见：本机没有别的浮层 → 按当前最大层级 +1 抬高；
+      //   还有别的浮层（例如插入结算的亮牌 / 选牌面板还没收）→ 回到 CSS 基准，
+      //   老老实实待在内层下面（五谷是外层结算，不能反过来盖住插进来的 UI）。
+      if (wasHidden && keep) {
+        if (this.overlayOthersVisible(panel)) this.overlayLowerPanel(panel);
+        else this.overlayRaisePanel(panel);
+      }
     }
 
     /**
@@ -7554,6 +7640,7 @@
       if (!panel) return;
       panel.innerHTML = '';
       if (panel.classList) panel.classList.add('hidden');
+      this.overlayLowerPanel(panel);
     }
 
     /* ---------------- 【观星】牌堆顶 / 牌堆底 排序面板 ---------------- */
@@ -7612,7 +7699,11 @@
           '<button class="btn" data-act="reset" type="button">恢复原顺序</button>' +
           '<button class="btn primary" data-act="ok" type="button">确认</button>' +
         '</div>';
-      if (panel.classList) panel.classList.remove('hidden');
+      if (panel.classList) {
+        const wasHidden = panel.classList.contains('hidden');
+        panel.classList.remove('hidden');
+        if (wasHidden) this.overlayRaisePanel(panel);
+      }
       const acts = (typeof panel.querySelectorAll === 'function')
         ? panel.querySelectorAll('.gy-foot .btn') : [];
       Array.prototype.forEach.call(acts, (btn) => {
@@ -7640,6 +7731,7 @@
       if (!panel) return;
       panel.innerHTML = '';
       if (panel.classList) panel.classList.add('hidden');
+      this.overlayLowerPanel(panel);
     }
 
     /**
@@ -7890,7 +7982,12 @@
             (over ? ' disabled' : '') + '>' + escText(pd.confirmLabel) + '</button>' +
           '<button class="btn" id="reveal-cancel">不获得</button>' +
         '</div>';
-      if (panel.classList) panel.classList.remove('hidden');
+      if (panel.classList) {
+        const wasHidden = panel.classList.contains('hidden');
+        panel.classList.remove('hidden');
+        // ★ 亮牌面板由隐藏变可见 → 压到当前可见浮层（如五谷丰登面板）上层
+        if (wasHidden) this.overlayRaisePanel(panel);
+      }
       const ok = $('reveal-confirm'), no = $('reveal-cancel');
       if (ok && ok.addEventListener) {
         ok.addEventListener('click', () => {
@@ -7916,6 +8013,7 @@
       if (this.pending && this.pending.mode === 'reveal') return;
       panel.innerHTML = '';
       if (panel.classList) panel.classList.add('hidden');
+      this.overlayLowerPanel(panel);
     }
 
     /**
@@ -7958,6 +8056,7 @@
       if (!pv) {
         panel.innerHTML = '';
         if (panel.classList) panel.classList.add('hidden');
+        this.overlayLowerPanel(panel);
         return;
       }
       const taken = (pv.taken || []).map(String);
@@ -7974,7 +8073,11 @@
               (on ? '<div class="peek-badge">获得</div>' : '') + '</div>';
           }).join('') +
         '</div>';
-      if (panel.classList) panel.classList.remove('hidden');
+      if (panel.classList) {
+        const wasHidden = panel.classList.contains('hidden');
+        panel.classList.remove('hidden');
+        if (wasHidden) this.overlayRaisePanel(panel);
+      }
     }
 
     /* ---------------- 【火计·火攻】查看目标手牌面板 ---------------- */
@@ -8029,7 +8132,11 @@
         '<div class="peek-title">' + escText(title) + '</div>' +
         '<div class="peek-sub">' + escText(sub) + '</div>' +
         '<div class="peek-cards">' + rows + '</div>';
-      if (panel.classList) panel.classList.remove('hidden');
+      if (panel.classList) {
+        const wasHidden = panel.classList.contains('hidden');
+        panel.classList.remove('hidden');
+        if (wasHidden) this.overlayRaisePanel(panel);
+      }
     }
 
     onPeekCardClick(id) {
@@ -8053,6 +8160,7 @@
       if (!panel) return;
       panel.innerHTML = '';
       if (panel.classList) panel.classList.add('hidden');
+      this.overlayLowerPanel(panel);
     }
 
     /**

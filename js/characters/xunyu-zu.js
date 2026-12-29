@@ -113,9 +113,18 @@
       game.isTeammate(player, other));
   }
 
-  /** 牌名（转化牌用当作的牌名；实体牌用 card.name / 牌型兜底） */
+  /**
+   * 牌名（转化牌用当作的牌名；实体牌用 card.name / 牌型兜底）。
+   * ★「同名」口径（2026-12-29）：杀 / 火杀 / 雷杀算同名牌 —— 与张华【剑合】
+   *   一致，走 SGS.Cards.sameNameOf。（【定安】的「手牌中最多的同名牌」分组
+   *   与【杀】家族使用次数计数都按它。）
+   */
   function cardNameOf(card) {
     if (!card) return '';
+    if (SGS.Cards && typeof SGS.Cards.sameNameOf === 'function') {
+      const k = SGS.Cards.sameNameOf(card);
+      if (k) return k;
+    }
     if (card.asName) return card.asName;
     const type = card.asType || card.type;
     const n = (SGS.Cards && typeof SGS.Cards.nameOf === 'function')
@@ -617,9 +626,18 @@
 
   /* ── 「使用牌后」同点触发：【定安】+【蹈节】 ─────────────── */
 
-  /** 这张牌本回合结算完毕后会用到的牌名（转化牌按当作的牌名） */
+  /**
+   * 这张牌本回合结算完毕后会用到的牌名（转化牌按当作的牌名）。
+   * ★ 同名口径（2026-12-29）：杀 / 火杀 / 雷杀算同一个牌名「杀」—— 与
+   *   Game.settleUsedCard 的 turnNameUse 计数同源（都走 SGS.Cards.sameNameOf）。
+   */
   function usedNameOf(card, info) {
-    const type = (info && info.asType) || (card && card.type) || '';
+    const asType = (info && info.asType) || null;
+    if (SGS.Cards && typeof SGS.Cards.sameNameOf === 'function') {
+      const k = SGS.Cards.sameNameOf(card, asType);
+      if (k) return k;
+    }
+    const type = asType || (card && card.type) || '';
     const n = (SGS.Cards && typeof SGS.Cards.nameOf === 'function')
       ? SGS.Cards.nameOf(type) : '';
     return n || cardNameOf(card) || '';
