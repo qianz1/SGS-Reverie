@@ -177,8 +177,9 @@
         });
         if (pick !== 'heal') pick = 'draw';
       } else {
-        // 专属 AI：比较「回复 1 点（体力变化→相生待定）」与「摸 1 张」的规划分数
-        pick = YWJ_AI.fuShengPick(game, player);
+        // 专属 AI：比较「回复 1 点（体力变化→相生待定）」与「摸 1 张」的规划分数；
+        // 传入 user / card / info，让 AI 认得出是哪种锦囊（伤害型要先估命中与后果）
+        pick = YWJ_AI.fuShengPick(game, player, { user: user, card: card, info: info });
         await SGS.sleep(60);
       }
     }
@@ -434,6 +435,12 @@
           // ★ 专属 AI：规划器（SGS.YunWaiJingAI.nextAction）计划的第一步是【净空】才发动
           const act = YWJ_AI.nextAction(game, player);
           return (act && act.name === '净空') ? '净空' : null;
+        },
+        // ★（AI）用牌保留线也要挂在【净空】上：镜转用掉之后「镜转」action 不再
+        //   可用，只挂镜转的话 handFloor 会拿不到 → useCards 把牌用光 → 空手
+        //   发动不了净空（净空要先弃光手牌，必须至少留 1 张）。
+        aiHandFloor(game, player) {
+          return YWJ_AI.handFloor(game, player);
         },
         async run(game, player) {
           return await runJingKong(game, player);
@@ -847,8 +854,107 @@
       return bestCol;
     }
 
+    /* ── 浮生 · 伤害型锦囊：估「这一下打不打得中」与「掉完之后的处境」 ── */
+
+    /** 手里能当【杀】/【闪】回应的牌数（含转化；不算装备区） */
+    function respCount(player, kind) {
+      const hand = (player && player.hand) || [];
+      let n = 0;
+      for (const c of hand) {
+        if (!c) continue;
+        if (kind === 'sha') {
+          if ((SGS.Cards.isSha && SGS.Cards.isSha(c.type)) ||
+              (typeof player.canUseAsSha === 'function' && player.canUseAsSha(c))) n++;
+        } else if (kind === 'shan') {
+          if (c.type === 'shan' ||
+              (typeof player.canUseAsShan === 'function' && player.canUseAsShan(c))) n++;
+        }
+      }
+      return n;
+    }
+
+    /** 进入濒死时己方（自己 + 队友）手里有几张救命牌：自己【桃】/【酒】、队友【桃】 */
+    function rescueCount(game, player) {
+      let n = 0;
+      for (const p of ((game && game.players) || [])) {
+        if (!p || !isAlive(p)) continue;
+        const ally = p === player ||
+          (typeof SGS.aiAlly === 'function' && SGS.aiAlly(game, player, p));
+        if (!ally) continue;
+        for (const c of (p.hand || [])) {
+          if (!c) continue;
+          if (c.type === 'tao') n++;
+          else if (p === player && c.type === 'jiu') n++;   // 【酒】只能救自己
+        }
+      }
+      return n;
+    }
+
+    /**
+     * 这张成为目标的锦囊会不会打到云外镜：返回 { p: 0~1 命中概率, dmg: 实掉体力 }。
+     * 只算「这一下」：护甲先吃、【藤甲】火焰 +1 / 南蛮万箭无效、【白银狮子】封顶 1。
+     *   · 南蛮：手里有【杀】→ 必挡住；万箭：有【闪】→ 必挡住（【八卦阵】再 50%）；
+     *   · 决斗：自家【杀】数 ≤ 对方【杀】数 → 判输挨 1；
+     *   · 火攻：对方手里有同花色牌的粗估 p = 1 − 0.75^n，藤甲再 +1；
+     *   · 借刀：自己有武器（被借刀者）→ 不挨伤害；否则是被杀目标 → 看手里【闪】；
+     *   · 其余（乐 / 兵 / 闪电 / 铁索 / 无中…）→ 这一下不打人，p = 0。
+     */
+    function incomingHit(game, player, ctx) {
+      const none = { p: 0, dmg: 0 };
+      if (!game || !player || !ctx) return none;
+      const card = ctx.card || null;
+      const info = ctx.info || {};
+      const user = ctx.user || null;
+      const type = info.asType || (card && card.type) || null;
+      if (!type) return none;
+      const E = SGS.Equipment || {};
+      const armorPts = Math.max(0, player.armor || 0);
+      const fm = selfFireMod(player);              // 藤甲 +1 / 白银狮子封顶
+      const realDmg = (base) => {
+        let d = base;
+        if (d > 0 && fm.cap1) d = Math.min(d, 1);
+        return Math.max(0, d - armorPts);          // 护甲先吃
+      };
+      const aoeBlocked = (reason) =>
+        !!E.blocksAOE && E.blocksAOE(player, reason);
+      const isSha = (c) => !!(c && SGS.Cards.isSha && SGS.Cards.isSha(c.type));
+      switch (type) {
+        case 'nanman': {
+          if (aoeBlocked('南蛮入侵')) return none;
+          if (respCount(player, 'sha') > 0) return none;
+          return { p: 1, dmg: realDmg(1) };
+        }
+        case 'wanjian': {
+          if (aoeBlocked('万箭齐发')) return none;
+          if (respCount(player, 'shan') > 0) return none;
+          const bagua = !!(player.equips && player.equips.armor &&
+            player.equips.armor.type === 'baguazhen');
+          return { p: bagua ? 0.5 : 1, dmg: realDmg(1) };
+        }
+        case 'juedou': {
+          const mine = respCount(player, 'sha');
+          const his = (user && user.hand ? user.hand : []).filter(isSha).length;
+          if (mine > his) return none;
+          return { p: 1, dmg: realDmg(1) };
+        }
+        case 'huogong': {
+          const n = (user && user.hand ? user.hand : []).length;
+          if (!((player.hand || []).length) || n <= 0) return none;
+          const reach = 1 - Math.pow(0.75, n);
+          return { p: reach, dmg: realDmg(1 + fm.fv) };
+        }
+        case 'jiedaosharen': {
+          if (!!(player.equips && player.equips.weapon)) return none;  // 被借刀的人：丢武器不挨打
+          if (respCount(player, 'shan') > 0) return none;
+          return { p: 1, dmg: realDmg(1) };
+        }
+        default:
+          return none;
+      }
+    }
+
     /** 浮生（triggerFuSheng 的 AI 分支）：'heal' 回复 1 点 / 'draw' 摸 1 张 */
-    function fuShengPick(game, player) {
+    function fuShengPick(game, player, ctx) {
       if (!game || !player) return 'draw';
       const s = readState(game, player);
       if (s.h >= s.M) return 'draw';
@@ -858,6 +964,18 @@
       //   这次回复，差 1 张牌），但看不见「对面回合前先脱离 1-2 血死区」的保命
       //   价值 —— 所以死区里直接选回复。
       if (s.M === 2 * s.h) return 'heal';
+      // ★ 伤害型锦囊（南蛮 / 万箭 / 决斗 / 火攻 / 借刀…）：先估「这一下打不打得中」，
+      //   再看真掉体力后的处境 —— 会进濒死且己方救不回来、或正好掉进死区（M = 2h）→
+      //   这次就回复，把这一下扛掉。命中率不到一半（如【八卦阵】50%）才看模型分。
+      const hit = incomingHit(game, player, ctx);
+      if (hit.p >= 0.5 && hit.dmg > 0) {
+        const after = s.h - hit.dmg;                   // 选「摸牌」时挨完这一下剩的血
+        if (after <= 0) {
+          if (rescueCount(game, player) <= 0) return 'heal';   // 进濒死且救不回来
+        } else if (s.M === 2 * after) {
+          return 'heal';                             // 正好落进死区（4/3 挨 1 → 4/2，6/4 → 6/3）
+        }
+      }
       const memo = new Map();
       // 摸一张
       const d = clone(s);

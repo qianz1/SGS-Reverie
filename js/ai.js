@@ -607,6 +607,105 @@
     }
 
     /**
+     * ★（AI 优化）局势分：己方（自己 + 同阵营存活队友）与敌方（存活敌人）
+     *   的战力差 —— 每人记「体力×2 + 手牌数 + 已装备件数」。
+     *   diff > 0 己方优势，< 0 己方劣势（【闪电】/【铁索连环】按这个分档决策）。
+     */
+    sideStrength(player) {
+      const g = this.game;
+      let mine = 0, foes = 0;
+      (g && g.players || []).forEach((p) => {
+        if (!p || p.dead || (typeof p.isDead === 'function' && p.isDead())) return;
+        const eq = p.equips ? Object.keys(p.equips).filter((k) => p.equips[k]).length : 0;
+        const s = (p.hp || 0) * 2 + ((p.hand || []).length) + eq;
+        if (p === player || this.isTeammate(player, p)) mine += s;
+        else foes += s;
+      });
+      return { mine, foes, diff: mine - foes };
+    }
+
+    /** ★ 己方局势：+1 优势 / 0 均势 / -1 劣势（战力差绝对值 ≥ 2，约 1 点体力） */
+    sideAdvantage(player) {
+      const d = this.sideStrength(player).diff;
+      if (d >= 2) return 1;
+      if (d <= -2) return -1;
+      return 0;
+    }
+
+    /** 己方（自己 / 队友）有没有改判角色（【鬼才】等） */
+    hasAllyJudgeHack(player) {
+      if (this.isJudgeHacker(player)) return true;
+      return this.alliesOf(player).some((p) => this.isJudgeHacker(p));
+    }
+
+    /**
+     * ★（AI 优化）【闪电】此刻值不值得放：
+     *   · lightningIsTrap（敌方改判 / 己方被连 ≥2）→ 绝不使用；
+     *   · 己方有改判角色（自己 / 队友有【鬼才】）→ 判定能自己控，不受局势限制；
+     *   · 其余只在**己方劣势**时放雷 —— 均势 / 优势不主动往判定区里埋雷。
+     */
+    lightningWorthUsing(player) {
+      if (this.lightningIsTrap(player)) return false;
+      if (this.hasAllyJudgeHack(player)) return true;
+      return this.sideAdvantage(player) < 0;
+    }
+
+    /**
+     * ★（AI 优化）【铁索连环】的 AI 目标（selectTargets 的 chain 分支与
+     *   pickTrick 的价值过滤共用这一口径）：
+     *   · 劣势：先解开己方（含自己）的连环状态（自己 → 残血优先，最多 max 名），
+     *     名额没用完再连未连环的敌人；
+     *   · 优势 / 均势：只连未连环的敌人（不连自己 / 队友）；
+     *   · 1v1（无队友、仅一个敌人）：保持旧口径 [自己, 敌人]（配合【火攻】自己）；
+     *     劣势时先解自己的连环，其次只连敌人（不自连）。
+     *   返回 [] = 这张牌此刻没有划算的用法（别用）。
+     */
+    tiesuoTargets(game, user, targets, max) {
+      const list = (targets || []).filter((p) => p && !p.dead &&
+        !(typeof p.isDead === 'function' && p.isDead()));
+      if (!list.length) return [];
+      const cap = Math.max(1, Number(max) || 2);
+      const mateOf = (p) => p === user || this.isTeammate(user, p);
+      const mates = list.filter(mateOf);
+      const foes = list.filter((p) => !mateOf(p));
+      const solo = mates.length <= 1 && foes.length <= 1;
+      const adv = this.sideAdvantage(user);
+      const foeSort = (a, b) => (this.targetPriority(user, a) - this.targetPriority(user, b)) ||
+        ((a.hp || 0) - (b.hp || 0));
+      const unFoes = foes.filter((p) => !p.chained).sort(foeSort);
+      const picks = [];
+      if (adv < 0) {
+        // 劣势：先解己方连环（自己优先，其次残血），名额有余再连敌方
+        const own = mates.filter((p) => p.chained)
+          .sort((a, b) => ((a === user ? 0 : 1) - (b === user ? 0 : 1)) || ((a.hp || 0) - (b.hp || 0)));
+        own.slice(0, cap).forEach((p) => picks.push(p));
+        unFoes.slice(0, cap - picks.length).forEach((p) => picks.push(p));
+      } else if (solo) {
+        // 1v1 / 孤军：旧口径 [自己, 未连环的敌人]
+        if (unFoes.length) { picks.push(user); picks.push(unFoes[0]); }
+        else if (user.chained) picks.push(user);
+      } else {
+        unFoes.slice(0, cap).forEach((p) => picks.push(p));
+      }
+      return picks.slice(0, cap);
+    }
+
+    /** 【铁索连环】此刻有没有值得连的目标（pickTrick 的价值过滤） */
+    tiesuoWorth(player, card) {
+      const game = this.game;
+      if (!game || !player || typeof game.listTargets !== 'function') return true;
+      const probe = (card && card.type === 'tiesuolianhuan') ? card : { type: 'tiesuolianhuan' };
+      const targets = game.listTargets(player, probe) || [];
+      if (!targets.length) return false;
+      const t = (SGS.Cards && typeof SGS.Cards.targetOf === 'function')
+        ? SGS.Cards.targetOf('tiesuolianhuan') : null;
+      const bonus = (typeof player.hook === 'function')
+        ? (Number(player.hook('chainTargetBonus')) || 0) : 0;
+      const max = ((t && t.maxTargets) || 2) + bonus;
+      return this.tiesuoTargets(game, player, targets, max).length > 0;
+    }
+
+    /**
      * ★ 军争：按「这名 AI 自己掌握的信息」判断是否愿意救濒死者：
      *   · 内奸：只可能救主公（且公开信息里除自己与主公外还有别人存活）；
      *   · 反贼：只有推断对方是反贼（同阵营后验 > 0.55）时才救；
@@ -897,6 +996,14 @@
         if (!a || typeof a.aiHandFloor !== 'function') continue;
         const f = Number(a.aiHandFloor(g, player)) || 0;
         if (f > floor) floor = f;
+      }
+      // ★ 兜底：专属 AI 的保留线（云外镜【镜转】/【净空】）—— 镜转用过之后
+      //   「镜转」action 不可用、挂钩会拿不到；只要云外镜还在场就问一次，
+      //   别让 useCards 把手牌用光（空手发动不了净空）。
+      if (floor <= 0 && SGS.YunWaiJingAI &&
+          typeof SGS.YunWaiJingAI.handFloor === 'function' &&
+          typeof player.hasSkill === 'function' && player.hasSkill('镜转')) {
+        floor = Math.max(0, Number(SGS.YunWaiJingAI.handFloor(g, player)) || 0);
       }
       return floor;
     }
@@ -1369,11 +1476,16 @@
         .filter((c) => bihun
           ? this.bihunTrickWorth(game, player, c)
           : (!team || this.trickWorthForTeam(game, player, c)))
-        // ★ 敌方有司马懿（【鬼才】可改判）时绝不使用【闪电】：
-        //   判定牌能被改成 ♠2~9，电死的是自己。
+        // ★ 敌方有司马懿（【鬼才】可改判）时绝不使用【闪电】：判定牌能被改成
+        //   ♠2~9，电死的是自己。
         // ★ 己方（含自己）已被连了两人及以上时也不用：闪电判定造成的是
         //   **雷电**伤害，会沿铁索把伤害传导给所有被连的友方。
-        .filter((c) => !(c.type === 'shandian' && this.lightningIsTrap(player)))
+        // ★ 其余按局势：己方有改判角色（自己 / 队友有【鬼才】）不受限；
+        //   否则只在己方劣势时放雷（见 lightningWorthUsing）。
+        .filter((c) => !(c.type === 'shandian' && !this.lightningWorthUsing(player)))
+        // ★（AI 优化）【铁索连环】：没有划算的目标（优势时敌方都已连环 /
+        //   劣势时己方都解开了）就不用 —— 别白扔一张牌（见 tiesuoTargets）。
+        .filter((c) => bihun || c.type !== 'tiesuolianhuan' || this.tiesuoWorth(player, c))
         // ★ 神赵云【龙魂】：♥ 牌少于三张时锁在手里当【桃】，不当锦囊用掉
         .filter((c) => !this.heartBlocked(player, c))
         // ★ 拆顺类：目标身上没有「该拆的牌」时不用（1v1 同样适用）——
@@ -2071,12 +2183,31 @@
         // 属性杀比普通杀略优先保留（rank 越大越先弃）：火杀能破【藤甲】
         huosha: 1.8, leisha: 1.8
       };
-      // ★ 敌方有司马懿（【鬼才】可改判）时，手里的【闪电】就是「自伤牌」：
-      //   迟早会落到自己判定区，判定牌还能被对手改成 ♠2~9 劈自己 3 点。
-      //   这种局里它比【闪】还没用，弃牌阶段第一个扔。
-      // ★ 同理：己方（含自己）被连了两人及以上时，闪电的雷电伤害会顺着
-      //   铁索传导给友方 → 同样优先弃置。
-      const lightningTrap = this.lightningIsTrap(player);
+      // ★（AI 优化）「用不掉的牌」= 价值最低、弃牌优先级最高（rank 9，比【闪】还先扔）：
+      //   · 【闪电】：此刻 AI 不会用它（lightningWorthUsing 为假 —— 敌方有改判 /
+      //     己方被连 ≥2 / 均势或优势且己方无改判角色），判定伤害是雷电属性、
+      //     还会沿铁索传导给友方，比【闪】还没用；
+      //   · 【借刀杀人】：此刻用不出去（canUse 不 OK，或 2v2 / 军争里没有敌方
+      //     合法目标），与用不掉的【闪电】同级；还能用的借刀杀人仍是 2.2。
+      const jiedaoDead = (c) => {
+        if (!c || c.type !== 'jiedaosharen' || !SGS.Tricks) return false;
+        const g = this.game;
+        const chk = typeof SGS.Tricks.canUse === 'function'
+          ? SGS.Tricks.canUse(g, player, c) : null;
+        if (chk && !chk.ok) return true;
+        if (g && g.teamMode) {
+          const ts = (chk && chk.targets) || (typeof g.listTargets === 'function'
+            ? g.listTargets(player, c) : []);
+          if (!ts.some((t) => this.isEnemy(player, t))) return true;
+        }
+        return false;
+      };
+      const deadCard = (c) => {
+        if (!c) return false;
+        if (c.type === 'shandian') return !this.lightningWorthUsing(player);
+        if (c.type === 'jiedaosharen') return jiedaoDead(c);
+        return false;
+      };
       // ★（AI 优化）装备区**同槽已有装备**时，手里这件就是重复件 ——
       //   再穿也穿不上去，弃牌阶段优先扔掉（排在【杀】之前）。
       //   · 这一轮仍会拿来换装的那张不算（连弩 / 残血换白银狮子），
@@ -2091,7 +2222,7 @@
         return !!(slot && player.equips && player.equips[slot]);
       };
       const rankOf = (c) => (dupEquip(c) ? 2.5
-        : (lightningTrap && c && c.type === 'shandian') ? 9
+        : deadCard(c) ? 9
           : (rank[c && c.type] ?? 1));
       // ★【藏拙】：本回合未用锦囊时锦囊牌不计入手牌上限，AI 弃牌应优先
       //   从「计入上限」的牌里挑 —— 否则弃了免计牌，有效张数不变，主循环

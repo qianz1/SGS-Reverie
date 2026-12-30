@@ -741,6 +741,12 @@
               this.bihunNonFoe(user, p) && !p.chained);
             const selfs = targets.filter((p) => p === user && !p.chained);
             picks = mates.concat(selfs).slice(0, max);
+          } else if (this.ai && typeof this.ai.tiesuoTargets === 'function') {
+            // ★（AI 优化）按局势分档（口径在 ai.js 的 tiesuoTargets）：
+            //   · 劣势 → 先解开己方（含自己）的连环状态，名额有余再连未连环的敌人；
+            //   · 优势 / 均势 → 只连未连环的敌人（不连自己 / 队友）；
+            //   · 1v1 → 旧口径 [自己, 敌人]（配合【火攻】自己），劣势时不自连。
+            picks = this.ai.tiesuoTargets(this, user, targets, max);
           } else if (this.teamMode) {
             // ★ 2v2：只连敌人，绝不自连 / 连队友（属性伤害会溅到自己人）；
             //   ★ 已处于连环状态的敌人不再重复指定 —— 再连一次没有任何收益，

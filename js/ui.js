@@ -261,13 +261,20 @@
    */
   function pushSkillButtons(list, ui, pd, scene, need, opts) {
     opts = opts || {};
-    const states = skillButtonStates(pd.player, scene, need, opts.noShaCount,
+    // ★ 右下技能按钮永远属于「本机真人」玩家（2026-12-30 修 bug）：
+    //   顺手牵羊 / 过河拆桥 / 反馈 等走 mode==='trick'（选目标牌区面板）时，
+    //   pd.player 是**牌的使用者 / 技能发动者**（可能是 AI / 其他角色），
+    //   以前直接拿 pd.player 算 skillButtonStates → 玩家右下角会变成
+    //   对方角色的技能按钮。这里统一取本机真人（联机客机快照里
+    //   game.human 也是自己），没有对局信息时才退回 pd.player。
+    const owner = (ui.game && ui.game.human) ? ui.game.human : pd.player;
+    const states = skillButtonStates(owner, scene, need, opts.noShaCount,
       pd.game);
     states.forEach((st) => {
       if (st.enabled && !opts.forceDisabled) {
         // 「可以」类主动技 → 选牌转化；一次性主动技（涅槃）→ 直接发动
         const isAction = !!(st.action &&
-          SGS.findSkillAction(pd.player, st.name, scene));
+          SGS.findSkillAction(owner, st.name, scene));
         list.push({
           label: st.name, cls: 'skill', slot: 'skill',
           onClick: isAction
