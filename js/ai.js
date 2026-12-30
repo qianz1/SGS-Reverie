@@ -657,6 +657,16 @@
     async playPhase(player) {
       const g = this.game;
 
+      // ★（AI 优化）云外镜：专属出牌阶段控制器（技能引擎 ↔ 用牌 交替，见
+      //   playYunwaijing）。决策口径全在角色文件 yunwaijing.js 的规划器
+      //   SGS.YunWaiJingAI —— 这里不再走下面通用的「吃桃 → 装备 → 锦囊 → 杀」
+      //   节奏（云外镜的吃桃时机、镜转 / 相生 / 净空 / 皆空连锁都由它算）。
+      if (SGS.YunWaiJingAI && typeof player.hasSkill === 'function' &&
+          player.hasSkill('镜转')) {
+        await this.playYunwaijing(player);
+        return;
+      }
+
       // 0) 一次性主动技（【涅槃】）：角色文件自己决定时机，规则层走统一入口
       //    ★ aiLast：**手牌无可使用时才发动**的主动技 —— 【涅槃】（弃光三个
       //      区域再重来）、【翦灭】（弃牌比大小）都属于「先把能用的牌都用掉
@@ -776,6 +786,101 @@
     }
 
     /**
+     * ★（AI 优化）云外镜：专属出牌阶段控制器 ——「用牌 ↔ 技能引擎」交替。
+     *   通用 AI 的节奏（吃桃 → 装备 → 锦囊 → 杀）对云外镜不成立：
+     *     · 吃【桃】会改体力 = 改【净空】的 X、还会触发【相生】→ 时机归专属
+     *       规划器管（useCards 经 skill.aiSkipTao 跳过两步自动吃桃）；
+     *     · 【净空】弃光手牌再摸 X 张 → 动手前先把手里能用的牌用掉（装备 /
+     *       杀 / 锦囊），摸到的新牌接着用 → 技能与用牌必须交替；
+     *     · 【镜转】/【相生】/【皆空】/【净空】是一串互相咬合的连锁，每一步
+     *       都由 yunwaijing.js 的规划器（SGS.YunWaiJingAI.nextAction，
+     *       3 回合前瞻）现算。
+     *   循环：useCards 用牌 → useYunwaijing 连续执行技能动作（镜转 / 净空 /
+     *   吃桃 / 火攻自己）直到计划首步不是这些；任一环节又摸了牌就再来一轮，
+     *   两头都没动作才收手。
+     */
+    async playYunwaijing(player) {
+      const g = this.game;
+      if (!g || !player || player.dead || g.over) return;
+      for (let round = 0; round < 6; round++) {
+        if (g.over || g.aborted || player.dead) return;
+        await this.useCards(player);                    // ① 先把能用的牌用掉
+        if (g.over || g.aborted || player.dead) return;
+        const acted = await this.useYunwaijing(player); // ② 技能引擎
+        if (g.over || g.aborted || player.dead) return;
+        if (!acted) return;                             // ③ 没有技能动作 → 出牌阶段结束
+      }
+      // 兜底：循环跑满 6 轮 → 把最后摸到、还没用的牌打完
+      if (!g.over && !g.aborted && !player.dead) await this.useCards(player);
+    }
+
+    /**
+     * ★ 云外镜的技能引擎执行端：按 SGS.YunWaiJingAI.nextAction 一步一算，
+     *   连续执行到计划首步不是技能动作为止（返回是否执行过至少一步）。
+     *     · kind 'J' → 镜转（useSkillAction 走统一入口，相生由 runXiangSheng 问 AI）
+     *     · kind 'K' → 净空（目标在 runJingKong 的 AI 分支里取 jingKongTarget）
+     *     · kind 'T' → 吃桃（手牌里的实体【桃】；回血后会触发相生的 AI 决策）
+     *     · kind 'F' → 火攻自己（chosenTargets 直接指定自己；AI 火攻规则本来
+     *                  只允许「2 血以上且连环」才烧自己，这里绕过选目标）
+     */
+    async useYunwaijing(player) {
+      const g = this.game;
+      const YWJ = SGS.YunWaiJingAI;
+      if (!YWJ || !g || !player || g.over || g.aborted || player.dead) return false;
+      if (typeof player.hasSkill !== 'function' || !player.hasSkill('镜转')) return false;
+      let acted = false;
+      for (let guard = 0; guard < 12; guard++) {
+        if (g.over || g.aborted || player.dead) break;
+        const act = YWJ.nextAction(g, player);
+        if (!act) break;
+        if (act.kind === 'K') {
+          // ★（AI）净空要「弃置所有手牌」→ 发动前先把手里能用的牌用出去，
+          //   只留最后 1 张当发动条件（useCards 的保留线 handFloor 在计划首步
+          //   是净空时恰好留 1 张）。镜转摸到的一把新牌同理：先打牌再净空。
+          //   用牌可能改体力（桃）→ 规划重算，下一步听新计划。
+          await this.useCards(player);
+          if (g.over || g.aborted || player.dead) break;
+          if (player.hand.length <= 0) break;
+          const act2 = YWJ.nextAction(g, player);
+          if (!act2) break;
+          if (act2.kind !== 'K') continue;
+        }
+        if (act.kind === 'J' || act.kind === 'K') {
+          if (!SGS.canUseSkillAction(player, act.name, 'play', g)) break;
+          const done = await g.useSkillAction(player, act.name, 'play');
+          if (g.over || g.aborted || player.dead) break;
+          if (done === false) break;
+          acted = true;
+        } else if (act.kind === 'T') {
+          if (!act.card || (player.hand || []).indexOf(act.card) < 0) break;
+          const before = player.hp;
+          await g.useTao(player, act.card);
+          if (g.over || g.aborted) break;
+          if (player.hp <= before) break;   // 没吃进去（无效 / 被改判）→ 别原地打转
+          acted = true;
+        } else if (act.kind === 'F') {
+          if (!act.card || (player.hand || []).indexOf(act.card) < 0) break;
+          // ★ 安全阀：火攻自己的**实际**伤害（藤甲火焰 +1、白银狮子封顶 1、护甲先吃）
+          //   必须小于当前体力 —— 否则会把自己打濒死，不做
+          //   （规划器已经按这个口径算过，这里再拦一道，防中途装备变化）
+          const E = SGS.Equipment || {};
+          let fd = 1 + (typeof E.fireDamageBonus === 'function'
+            ? Math.max(0, Number(E.fireDamageBonus(player)) || 0) : 0);
+          if (typeof E.damageCap === 'function') {
+            const cap = Number(E.damageCap(player));
+            if (isFinite(cap) && fd > cap) fd = cap;
+          }
+          if (fd - Math.min(Math.max(0, player.armor || 0), fd) >= player.hp) break;
+          const ok = await SGS.Tricks.use(g, player, act.card, { chosenTargets: [player] });
+          if (!ok) break;
+          acted = true;
+        } else break;
+        await SGS.sleep(180);
+      }
+      return acted;
+    }
+
+    /**
      * ★（AI 优化）用牌保留线：角色技能可在 action 上声明
      *   `aiHandFloor(game, player)` → 返回手牌数下限（0 = 不保留）。
      *   AI.useCards 用牌时若「再用掉 n 张手牌会跌破下限」就收手，把牌留给
@@ -815,8 +920,11 @@
 
       // 1) 受伤就吃桃（满血不吃）；★【龙魂】没有真【桃】时可用 ♥ 当【桃】
       //    ★ 吃桃不受用牌保留线（canUse）限制：回血优先于存牌升上限
+      // ★ 云外镜：吃桃时机由专属规划器管（skill.aiSkipTao）→ 两步自动吃桃都跳过
+      const skipTao = !!(player.skill && typeof player.skill.aiSkipTao === 'function' &&
+        player.skill.aiSkipTao(g, player));
       let guard = 0;
-      while (player.hp < player.maxHp && guard++ < 10) {
+      while (!skipTao && player.hp < player.maxHp && guard++ < 10) {
         // ★【百出】新组合的【桃】优先吃
         const tao = this.pickNewComboFirst(player, player.findByType('tao'));
         const converted = tao ? null : this.pickConverted(player, 'play', 'tao');
@@ -909,7 +1017,7 @@
       //      ★ 口径与第 1~2 步完全一致（pickEquipCard / useTao），
       //        所以不会违背角色自己的出牌策略（♥ 冻结、连弩优先等）。
       guard = 0;
-      while (guard++ < 6 && player.hp < player.maxHp) {
+      while (!skipTao && guard++ < 6 && player.hp < player.maxHp) {
         const tao = this.pickNewComboFirst(player, player.findByType('tao'));
         if (!tao) break;
         await g.useTao(player, tao);
