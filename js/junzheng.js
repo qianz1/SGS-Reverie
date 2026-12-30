@@ -74,6 +74,58 @@
     });
   }
 
+  /** 是否幻势力角色（云外镜）：不进入 AI 的候选池（玩家自己的候选池仍可抽到） */
+  function isHuanChar(id) {
+    const c = SGS.Characters && SGS.Characters[id];
+    return !!(c && c.faction === '幻');
+  }
+
+  /**
+   * 候选将池（全局不放回）：主公 5 张（1 名常备主公技武将 + 4 名普通武将），
+   * 其余座位各 3 张。
+   * ★ 幻势力（云外镜）不进入 AI 的选将池（用户口径 2026-12-30）：
+   *   humanSeats 里的座位是玩家 → 候选池从全池抽（可能抽到幻）；
+   *   其余座位是 AI → 候选池从「排除幻」的池里抽。未传 humanSeats 时全按玩家算。
+   */
+  function dealCandidates(count, rng, humanSeats) {
+    const mayHuan = (seat) => Array.isArray(humanSeats) && humanSeats.indexOf(seat) >= 0;
+    const all = shuffle(allCharIds(), rng);
+    const noHuan = all.filter((id) => !isHuanChar(id));
+    const used = Object.create(null);
+    const candidates = {};
+    for (let seat = 1; seat <= count; seat++) {
+      const list = mayHuan(seat) ? all : noHuan;
+      if (seat === 1) {
+        const lordChars = list.filter((id) => isLordChar(SGS.Characters[id]));
+        const normalChars = list.filter((id) => !isLordChar(SGS.Characters[id]));
+        const lordPool = [];
+        if (lordChars.length) {
+          lordPool.push(lordChars[0]);
+          used[lordChars[0]] = true;
+        }
+        // 4 名普通武将（不足 4 时用剩余任意武将补齐）
+        const fillers = normalChars.concat(lordChars.slice(1));
+        for (let i = 0; i < fillers.length && lordPool.length < 5; i++) {
+          const id = fillers[i];
+          if (used[id]) continue;
+          used[id] = true;
+          lordPool.push(id);
+        }
+        candidates[1] = shuffle(lordPool, rng);         // 主公 5 张候选
+      } else {
+        const pick = [];
+        for (let i = 0; i < list.length && pick.length < 3; i++) {
+          const id = list[i];
+          if (used[id]) continue;
+          used[id] = true;
+          pick.push(id);
+        }
+        candidates[seat] = pick;
+      }
+    }
+    return candidates;
+  }
+
   function shuffle(list, rng) {
     if (typeof SGS.shuffleWith === 'function') return SGS.shuffleWith(list.slice(), rng);
     const arr = list.slice();
@@ -133,28 +185,8 @@
     if (playerRole !== 'lord') roles[0] = 'lord';
     restSeats.forEach((seat, i) => { roles[seat - 1] = restRoles[i] || 'loyal'; });
 
-    // 候选将池：全局不放回
-    const all = shuffle(allCharIds(), rng);
-    const lordChars = all.filter((id) => isLordChar(SGS.Characters[id]));
-    const normalChars = all.filter((id) => !isLordChar(SGS.Characters[id]));
-    const pool = [];
-    const lordPool = [];
-    if (lordChars.length) lordPool.push(lordChars[0]);
-    // 4 名普通武将（不足 4 时用剩余任意武将补齐）
-    const fillers = normalChars.concat(lordChars.slice(1));
-    for (let i = 0; i < fillers.length && lordPool.length < 5; i++) {
-      lordPool.push(fillers[i]);
-    }
-    pool.push.apply(pool, lordPool);
-    const remaining = all.filter((id) => pool.indexOf(id) < 0);
-    const candidates = {};
-    candidates[1] = shuffle(lordPool, rng);         // 主公 5 张候选
-    const restSeatsAll = [];
-    for (let s = 2; s <= count; s++) restSeatsAll.push(s);
-    restSeatsAll.forEach((seat) => {
-      const pick = remaining.splice(0, 3);
-      candidates[seat] = pick.slice();
-    });
+    // 候选将池：全局不放回（玩家座位可抽到幻势力；其余 AI 座位排除幻势力）
+    const candidates = dealCandidates(count, rng, [humanSeat]);
     return { count, humanSeat, roles, candidates, lordSeat: 1, playerRole };
   }
 
@@ -181,19 +213,15 @@
       roles[0] = roles[li];
       roles[li] = t;
     }
-    const all = shuffle(allCharIds(), rng);
-    const lordChars = all.filter((id) => isLordChar(SGS.Characters[id]));
-    const normalChars = all.filter((id) => !isLordChar(SGS.Characters[id]));
-    const lordPool = [];
-    if (lordChars.length) lordPool.push(lordChars[0]);
-    const fillers = normalChars.concat(lordChars.slice(1));
-    for (let i = 0; i < fillers.length && lordPool.length < 5; i++) {
-      lordPool.push(fillers[i]);
+    // 候选将池：全局不放回（主公 5 张：1 名常备主公技武将 + 4 名普通；其余座位各 3 张）
+    // ★ opts.aiSeats（可选）= AI 空位对应的座位号数组：这些座位的候选池排除幻势力；
+    //   未传时所有座位都按玩家算（仍可抽到幻）。
+    const aiSeats = Array.isArray(opts.aiSeats) ? opts.aiSeats.map(Number) : [];
+    const humanSeats = [];
+    for (let s = 1; s <= count; s++) {
+      if (aiSeats.indexOf(s) < 0) humanSeats.push(s);
     }
-    const remaining = all.filter((id) => lordPool.indexOf(id) < 0);
-    const candidates = {};
-    candidates[1] = shuffle(lordPool, rng);
-    for (let s = 2; s <= count; s++) candidates[s] = remaining.splice(0, 3);
+    const candidates = dealCandidates(count, rng, humanSeats);
     return { count, roles, candidates, lordSeat: 1 };
   }
 

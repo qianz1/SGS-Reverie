@@ -1102,6 +1102,27 @@
     }
     game.ui.render(game);
     await SGS.sleep(220);
+    // ★「当你成为锦囊牌的目标时」（云外镜【浮生】）：延时锦囊（乐不思蜀 /
+    //   兵粮寸断 / 闪电）在置入判定区后触发一次。时机在牌离手之后、
+    //   「使用【闪电】时」钩子之前。
+    if (isDelayed && chosen && chosen.length) {
+      for (const t of chosen) {
+        if (!t || t.dead || typeof t.hook !== 'function') continue;
+        try {
+          await t.hook('onBecomeTrickTarget', game, user, real, {
+            asType: opts.asType || card.type,
+            cardName: card.name,
+            mode: mode,
+            delayed: true
+          });
+        } catch (e) {
+          if (typeof console !== 'undefined' && console.warn) {
+            try { console.warn('[onBecomeTrickTarget] 技能异常', e); } catch (e2) { /* 忽略 */ }
+          }
+        }
+        if (halted(game)) return true;   // 牌已置入判定区，使用本身已完成
+      }
+    }
     // ★「使用【闪电】时」通知（【张角·雷击】）：闪电已进入判定区后触发；
     //   被【弼昏】取消的路径在上方已 return，不算成功使用。
     if (!halted(game) && SGS.Cards.isDelayed(card.type) &&
@@ -1142,6 +1163,25 @@
         } catch (e) {
           if (typeof console !== 'undefined' && console.warn) {
             try { console.warn('[onBecomeTarget] 技能异常', e); } catch (e2) { /* 忽略 */ }
+          }
+        }
+        if (halted(game)) return false;
+      }
+      // ★「当你成为锦囊牌的目标时」（云外镜【浮生】）：普通锦囊与
+      //   onBecomeTarget 同一时机（牌已离手、无懈询问与效果结算之前），
+      //   两者互不影响：好施认【杀】/普通锦囊走 onBecomeTarget，浮生走这里。
+      for (const t of chosen) {
+        if (!t || t.dead || typeof t.hook !== 'function') continue;
+        try {
+          await t.hook('onBecomeTrickTarget', game, user, real, {
+            asType: opts.asType || card.type,
+            cardName: card.name,
+            mode: mode,
+            delayed: false
+          });
+        } catch (e) {
+          if (typeof console !== 'undefined' && console.warn) {
+            try { console.warn('[onBecomeTrickTarget] 技能异常', e); } catch (e2) { /* 忽略 */ }
           }
         }
         if (halted(game)) return false;

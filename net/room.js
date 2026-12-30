@@ -46,6 +46,19 @@
   function charIds() {
     return Object.keys(SGS.Characters || {}).filter((k) => SGS.Characters[k]);
   }
+  /** 过滤掉幻势力（云外镜）：幻不进入 AI 的选将池，只留给玩家选 */
+  function noHuanList(list) {
+    const arr = Array.isArray(list) ? list : [];
+    const out = arr.filter((id) => {
+      const c = SGS.Characters && SGS.Characters[id];
+      return !(c && c.faction === '幻');
+    });
+    return out.length ? out : arr;
+  }
+  /** AI 补位选将：从候选里挑第一个非幻势力的（只剩幻时才取幻） */
+  function aiPickNoHuan(list) {
+    return noHuanList(list)[0] || '';
+  }
 
   /* ================= 昵称 / 头像（本地保存） ================= */
   const NICK_KEY = 'sgs_room_nick_v1';
@@ -1323,7 +1336,7 @@
           const J = SGS.Junzheng;
           if (role === 'lord' && this.jzState === 'lord') {
             this.jzPicks[slot.slot] = J
-              ? (J.aiPick(this.jzPlan.candidatesOfSlot[slot.slot]) || '')
+              ? (J.aiPick(noHuanList(this.jzPlan.candidatesOfSlot[slot.slot])) || '')
               : '';
             this.afterJzLordPicked();
           } else {
@@ -1770,7 +1783,7 @@
         const seat = seats[slot];
         const used = Object.keys(this.picks).map((k) => this.picks[k]);
         const avail = (this.ddzPools[slot] || []).filter((id) => used.indexOf(id) < 0);
-        this.picks[seat] = avail[0] || (this.ddzPools[slot] || [])[0] || '';
+        this.picks[seat] = aiPickNoHuan(avail) || aiPickNoHuan(this.ddzPools[slot]) || '';
       }
       const all = seats.every((seat) => this.picks[seat]);
       if (!all) return;
@@ -1965,11 +1978,17 @@
       const nextSlots = new Array(count).fill(null);
       for (let i = 0; i < count; i++) nextSlots[i] = this.slots[i] || null;
       this.slots = nextSlots;
-      const plan = J.createTablePlan({ count, rng: Math.random });
       // 房间位置 → 座位：随机打乱，让主公不确定落在哪个房间位置
       const baseSeats = [];
       for (let i = 1; i <= count; i++) baseSeats.push(i);
       const seatOfSlot = shuffle(baseSeats);
+      // ★ 幻势力（云外镜）不进入 AI 的候选池：空位（AI）对应座位告诉军争计划，
+      //   这些座位的候选池排除幻；真人座位的候选池仍可能抽到幻（用户口径 2026-12-30）。
+      const aiSeats = [];
+      for (let i = 0; i < count; i++) {
+        if (!nextSlots[i]) aiSeats.push(seatOfSlot[i]);
+      }
+      const plan = J.createTablePlan({ count, rng: Math.random, aiSeats });
       const roleOfSlot = seatOfSlot.map((s) => plan.roles[s - 1] || 'rebel');
       const candidatesOfSlot = seatOfSlot.map((s) =>
         (plan.candidates[s] || []).slice());
@@ -2121,7 +2140,7 @@
         const cands = p.candidatesOfSlot[i] || [];
         const used = Object.keys(this.jzPicks).map((k) => this.jzPicks[k]);
         const avail = cands.filter((id) => used.indexOf(id) < 0);
-        this.jzPicks[i] = avail[0] || cands[0] || '';
+        this.jzPicks[i] = aiPickNoHuan(avail) || aiPickNoHuan(cands);
       }
       this.jzState = 'done';
       this.beginGameJz();
@@ -2252,7 +2271,7 @@
         const seat = this.assign.seatOfSlot[i];
         const used = Object.keys(this.picks).map((k) => this.picks[k]);
         const avail = (this.pools[team] || []).filter((id) => used.indexOf(id) < 0);
-        this.picks[seat] = avail[0] || (this.pools[team] || [])[0];
+        this.picks[seat] = aiPickNoHuan(avail) || aiPickNoHuan(this.pools[team]);
       }
       if (Object.keys(this.picks).length < 4) return;
       this.beginGame();

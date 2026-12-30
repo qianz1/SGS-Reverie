@@ -219,7 +219,9 @@
    * 所有图片加载失败都会自动回退到 CSS 绘制的原界面。
    */
   SGS.FACTION_PINYIN = {
-    '蜀': 'SHU', '魏': 'WEI', '吴': 'WU', '群': 'QUN', '晋': 'JIN', '神': 'SHEN'
+    '蜀': 'SHU', '魏': 'WEI', '吴': 'WU', '群': 'QUN', '晋': 'JIN', '神': 'SHEN',
+    // ★ 新势力「幻」（云外镜）：语音 / 立绘前缀 HUAN（如 HUAN-YunWaiJing.webp）
+    '幻': 'HUAN'
   };
   SGS.factionPinyin = function (faction) {
     return SGS.FACTION_PINYIN[faction] || String(faction || 'QUN').toUpperCase();
@@ -255,7 +257,8 @@
    *   筛选栏按钮顺序（index.html 的 `.pf-btn`）与角色卡排序共用这一份，
    *   两处必须一致（test/pickorder.js 会同时校验常量、DOM 顺序与渲染结果）。
    */
-  SGS.FACTION_ORDER = ['神', '魏', '蜀', '吴', '群', '晋'];
+  // ★ 2026-12-30：「幻」为新势力，排在最后（index.html 筛选栏 / sandbox FACTIONS 同步）
+  SGS.FACTION_ORDER = ['神', '魏', '蜀', '吴', '群', '晋', '幻'];
 
   /**
    * ★ 是否「主公」身份（主公技的唯一开关）：军争身份局开局由

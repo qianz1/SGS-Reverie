@@ -392,7 +392,9 @@
     // ★【灭计】（李儒）/【奇策】（荀攸）：出牌阶段限一次
     'miejiUsed', 'qiceUsed',
     // ★【缔盟】（鲁肃）：出牌阶段限一次
-    'dimengUsed'
+    'dimengUsed',
+    // ★【云外镜】：镜转（出牌阶段限一次）/ 相生（每回合限一次）
+    'jingzhuanUsed', 'xiangshengUsed'
   ];
 
   /** 打包上述状态（只发布尔，不发牌面信息） */
@@ -513,6 +515,10 @@
       jianheUsed: Object.assign({}, p.jianheUsed || {}),
       // ★【锦织】（潘淑）：本轮发动次数 = 下次发动要弃的牌数（客机看按钮 / 文案）
       jinzhiCount: p.jinzhiCount || 0,
+      // ★【镜转】（云外镜）：已发动次数 Y（客机看按钮 / 角色信息文案）
+      jingzhuanCount: p.jingzhuanCount || 0,
+      // ★【相生】（云外镜）：【净空】伤害属性 'normal' | 'fire' | 'thunder'
+      jingkongDmgType: p.jingkongDmgType || 'normal',
       equips: equipData(p),
       delayed: (p.delayed || []).map(plainCard),
       handCount: (p.hand || []).length,
@@ -683,6 +689,8 @@
       } : null;
       p.jianheUsed = Object.assign({}, d.jianheUsed || {});
       p.jinzhiCount = d.jinzhiCount || 0;
+      p.jingzhuanCount = d.jingzhuanCount || 0;
+      p.jingkongDmgType = d.jingkongDmgType || 'normal';
       p.playLog = new Array(d.playLogCount || 0).fill(null)
         .map((_, i) => viewGame._fakePlayLog ? viewGame._fakePlayLog[i] : { card: null });
       p.equips = {};

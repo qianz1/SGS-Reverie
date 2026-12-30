@@ -450,6 +450,17 @@
       return undefined;
     },
     /**
+     * ★「当你成为锦囊牌的目标时」（云外镜【浮生】）：含**普通锦囊与延时锦囊**。
+     *   (player, game, user, card, { asType, cardName, mode, delayed })。
+     *   与 onBecomeTarget 的区别：后者只认【杀】和普通锦囊（鲁肃【好施】），
+     *   本钩子专给「锦囊牌」口径（含乐不思蜀 / 兵粮寸断 / 闪电置入判定区）。
+     *   调用点：Tricks.use —— 普通锦囊与 onBecomeTarget 同一时机；
+     *   延时锦囊在牌置入判定区后、闪电「使用【闪电】时」钩子之前。
+     */
+    async onBecomeTrickTarget(player, game, user, card, info) {
+      return undefined;
+    },
+    /**
      * ★「当你使用牌指定其他角色为目标时」（【弼昏】）：返回 true = 取消此牌
      *   （不结算效果），牌交给**唯一目标**。调用点：Tricks.use（锦囊）与
      *   Game.useSha（【杀】），都在目标选定之后、结算之前。
@@ -610,6 +621,26 @@
    * conversions / actions 追加，titles / desc 拼接，其余字段覆盖；
    * char.skill 本身绝不改动（同一角色可能被两个玩家同时使用）。
    */
+  /**
+   * ★ 取一个派生技能（fragment）的定义：
+   *   先在自己角色的 skill.fragments 里找；找不到时再到全部角色的 fragments 里
+   *   找同名技能 —— 云外镜【镜转】可令**任意角色**获得【浮生】，浮生的定义写在
+   *   云外镜的 fragments 里，其他角色获得时靠这里跨角色取到。
+   */
+  function findSkillFragment(base, name) {
+    if (!name) return null;
+    const own = base && base.fragments && base.fragments[name];
+    if (own) return own;
+    const chars = (typeof SGS !== 'undefined' && SGS.Characters) || {};
+    const ids = Object.keys(chars);
+    for (let i = 0; i < ids.length; i++) {
+      const sk = chars[ids[i]] && chars[ids[i]].skill;
+      const frag = sk && sk.fragments && sk.fragments[name];
+      if (frag) return frag;
+    }
+    return null;
+  }
+
   function mergeSkillView(base, fragment) {
     const out = Object.assign({}, base || {});
     Object.keys(fragment || {}).forEach((key) => {
@@ -620,6 +651,26 @@
         // 选将介绍里用 ☆ 标「尚未获得」；真正获得后去掉星号
         const part = String(fragment[key] || '').replace(/^\u2606/, '');
         out[key] = (out[key] ? out[key] + (key === 'titles' ? ' · ' : '｜') : '') + part;
+      } else if (typeof out[key] === 'function' && typeof fragment[key] === 'function' &&
+                 Object.prototype.hasOwnProperty.call(DEFAULT_HOOKS, key)) {
+        // ★ 同名钩子相撞（例：鲁肃【好施】+ 获得的【浮生】都挂 onBecomeTarget /
+        //   onBecomeTrickTarget 一类的全局时机）：不能直接覆盖，合成一条依次执行
+        //   —— 先原技能，后获得的技能；返回值取原钩子的结果。
+        const prev = out[key];
+        const next = fragment[key];
+        out[key] = function (...args) {
+          const r1 = prev.apply(this, args);
+          if (r1 && typeof r1.then === 'function') {
+            return r1.then((v) => {
+              const r2 = next.apply(this, args);
+              if (r2 && typeof r2.then === 'function') return r2.then(() => v);
+              return v;
+            });
+          }
+          const r2 = next.apply(this, args);
+          if (r2 && typeof r2.then === 'function') return r2.then(() => r1);
+          return r2 !== undefined ? r2 : r1;
+        };
       } else {
         out[key] = fragment[key];
       }
@@ -776,6 +827,10 @@
       this.haoshiActive = false;
       this.dimengUsed = false;
       this.dimengPending = null;
+      // ★【云外镜】：镜转（出牌阶段限一次 / 发动次数 Y）/ 相生（每回合限一次）
+      this.jingzhuanUsed = false;
+      this.jingzhuanCount = 0;     // 已发动次数 Y（皆空「视为未发动」时归零）
+      this.xiangshengUsed = false;
       this._skillView = null;
     }
 
@@ -819,7 +874,7 @@
       let view = null;
       names.forEach((n) => {
         if (lost.indexOf(n) >= 0) return;
-        const frag = base.fragments && base.fragments[n];
+        const frag = findSkillFragment(base, n);
         if (!frag) return;
         view = mergeSkillView(view || base, frag);
       });
@@ -832,7 +887,7 @@
      */
     acquireSkill(name) {
       const base = this.char && this.char.skill;
-      if (!name || !base || !base.fragments || !base.fragments[name]) return false;
+      if (!name || !base || !findSkillFragment(base, name)) return false;
       if (this.hasSkill(name)) return false;
       if (!this.acquiredSkills) this.acquiredSkills = [];
       this.acquiredSkills.push(name);
@@ -846,7 +901,7 @@
      */
     acquireRoundSkill(name) {
       const base = this.char && this.char.skill;
-      if (!name || !base || !base.fragments || !base.fragments[name]) return false;
+      if (!name || !base || !findSkillFragment(base, name)) return false;
       if (this.hasSkill(name)) return false;
       if (!this.roundSkills) this.roundSkills = [];
       if (this.roundSkills.indexOf(name) >= 0) return false;
@@ -1054,6 +1109,8 @@
       // ★【定安】（荀彧）：本回合已经因定安摸过牌的角色（按座位记账），
       //   「每回合每名角色限一次」→ 谁摸过谁就不再摸，但技能本身可以再触发。
       this.dinganGotSeats = {};
+      // ★【相生】（云外镜）：每回合限一次
+      this.xiangshengUsed = false;
     }
 
     /**
@@ -1126,6 +1183,8 @@
       //   （pending 正常情况下在阶段末就被清掉，这里兜底防止跨阶段残留）
       this.dimengUsed = false;
       this.dimengPending = null;
+      // ★【镜转】（云外镜）：出牌阶段限一次（发动次数 Y 跨阶段累计，不在这里清）
+      this.jingzhuanUsed = false;
     }
 
     /**

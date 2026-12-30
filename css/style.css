@@ -69,6 +69,7 @@
   --qun:  #9b9b9b;   /* 群 · 灰 */
   --shen: #ffd75e;   /* 神 · 黄 */
   --jin:  #cdb8ff;   /* 晋 · 紫 */
+  --huan: #62d8e6;   /* 幻 · 青蓝（新势力） */
 }
 
 * { box-sizing: border-box; }
@@ -767,6 +768,7 @@ body input, body textarea, body [contenteditable="true"] {
 .hero-faction[data-faction="蜀"] { color: var(--shu); }
 .hero-faction[data-faction="神"] { color: var(--shen); }
 .hero-faction[data-faction="晋"] { color: var(--jin); }
+.hero-faction[data-faction="幻"] { color: var(--huan); }
 
 /* 右上角身份标记：原「?」位置改为「主」/「敌」字样 */
 .hero-q {
@@ -3458,6 +3460,7 @@ body.allow-portrait .rotate-hint { display: none !important; }
 .pf-btn[data-faction="群"] { --pf-c: var(--qun); }
 .pf-btn[data-faction="晋"] { --pf-c: var(--jin); }
 .pf-btn[data-faction="神"] { --pf-c: var(--shen); }
+.pf-btn[data-faction="幻"] { --pf-c: var(--huan); }
 
 .pf-btn:hover, .pf-btn:focus-visible {
   transform: translateY(-2px);

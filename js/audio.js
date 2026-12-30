@@ -218,7 +218,13 @@
     '缔盟': 'DiMeng',
     // ★ 宏汉公衡·荀彧（族）（定安 / 抚宁；蹈节已在上方登记）
     '定安': 'DingAn',
-    '抚宁': 'FuNing'
+    '抚宁': 'FuNing',
+    // ★ 羽生幻世·云外镜（幻）（镜转 / 相生 / 皆空 / 净空 / 浮生；素材后补自动生效）
+    '镜转': 'JingZhuan',
+    '相生': 'XiangSheng',
+    '皆空': 'JieKong',
+    '净空': 'JingKong',
+    '浮生': 'FuSheng'
   };
 
   let bgm = null;

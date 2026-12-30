@@ -49,8 +49,10 @@
       // ★ 1v1 模式：AI 从「除玩家已选之外」的全部武将里随机挑一个；
       //   未指定 mode 的自测入口保持原来的确定性（首个不同角色），
       //   联机则由主机下发 remoteCharId，绝不本地随机覆盖。
+      // ★ 幻势力（云外镜）不进入 AI 的选将池（演武除外，用户口径 2026-12-30）：
+      //   玩家自己仍可从选将界面选到云外镜；这里的 others 只给 AI 随机 / 凑阵用。
       const others = Object.keys(chars).map((k) => chars[k])
-        .filter((c) => c && c.id !== humanChar.id);
+        .filter((c) => c && c.id !== humanChar.id && c.faction !== '幻');
       // ★ 斗地主也算「多阵营」：地主 A / 农民 B，复用 2v2 的队友、阵营、
       //   胜负与拆顺口径；两者差别只在起手牌 / 座次 / 身份技能，下面逐处区分。
       this.ddzMode = this.mode === 'ddz';
@@ -953,12 +955,67 @@
       if (delta > 0 && player.hp <= 0) return;
       if (typeof player.hook !== 'function') return;
       try {
-        await player.hook('onHpChanged', this, player, delta, reason || '');
+        await player.hook('onHpChanged', this, delta, reason || '');
       } catch (e) {
         if (typeof console !== 'undefined' && console.warn) {
           try { console.warn('[hp] 体力变化后钩子异常', e); } catch (e2) { /* 忽略 */ }
         }
       }
+    }
+
+    /**
+     * ★「调整体力」：把角色的当前体力直接改为目标值（夹在 0..maxHp 之间）。
+     *   只走「体力变化事件」——体力变化前（占位）→ 体力变化时：直接改写 hp →
+     *   体力变化后：音效 / 飘字、伤逝复查、onHpChanged（荀彧【抚宁】、云外镜【相生】）。
+     *   不走伤害 / 回复体力结算：不扣护甲、不吃加伤减伤、不触发救援 / 先辅 /
+     *   「受到伤害后」等专属钩子。云外镜【镜转】「将体力调整至 X」用。
+     *   ★ 镜转传进来的 X 恒 ≥ 1，不会把人调整到 0（本方法不做濒死结算）。
+     * @param {object} player 调整体力的角色
+     * @param {number} targetHp 目标体力值
+     * @param {object} opts { reason: 技能名（日志 / onHpChanged 用） }
+     * @returns {Promise<number>} 实际变化量（正 = 增加，负 = 减少；0 = 未变化）
+     */
+    async adjustHp(player, targetHp, opts) {
+      opts = opts || {};
+      if (this.aborted) return 0;
+      if (!player || player.dead) return 0;
+      await this.waitHandBelowXSettled();
+      targetHp = Math.floor(Number(targetHp));
+      if (!Number.isFinite(targetHp)) return 0;
+      targetHp = Math.max(0, Math.min(player.maxHp, targetHp));
+      const before = player.hp;
+      if (targetHp === before) return 0;
+      // ── 体力变化前：占位（目前无技能钩子）──────────────────────────
+      // ── 体力变化时：直接调整体力 ───────────────────────────────────
+      player.hp = targetHp;
+      const delta = targetHp - before;
+      // ── 体力变化后：音效 / 特效 ────────────────────────────────────
+      if (delta > 0) {
+        try {
+          if (SGS.Audio && typeof SGS.Audio.playHeal === 'function') SGS.Audio.playHeal();
+        } catch (e) { /* 音频失败不影响结算 */ }
+        if (this.ui && typeof this.ui.showHealFX === 'function') {
+          try { this.ui.showHealFX(player, delta); } catch (e) { /* 动画失败不影响结算 */ }
+        }
+      } else {
+        // 减少：体失音效 + 受击抖动 + 飘字（与失去体力同款，不是伤害）
+        this.playDamageSound('normal', -delta, { sound: 'self' });
+        if (this.ui && typeof this.ui.shakeHero === 'function') {
+          try { this.ui.shakeHero(player, -delta, 'normal'); } catch (e) { /* 动画失败不影响结算 */ }
+        }
+      }
+      if (SGS.log) {
+        SGS.log(player.name + ' 将体力调整至 ' + targetHp +
+          (opts.reason ? '（【' + opts.reason + '】）' : '') + '，体力 ' +
+          Math.max(0, player.hp) + '/' + player.maxHp + '。', delta > 0 ? 'heal' : 'dmg');
+      }
+      // ★【伤逝】复查「手牌数 < X」：体力变小 → X 变大，与失去体力同一时机
+      if (delta < 0) await this.checkHandBelowX(player, { direct: true });
+      if (this.ui && typeof this.ui.render === 'function') this.ui.render(this);
+      await SGS.sleep(220);
+      // ★「体力值变化后」：抚宁 / 相生都在这里被通知
+      await this.noteHpChanged(player, delta, opts.reason || 'adjustHp');
+      return delta;
     }
 
     /**
