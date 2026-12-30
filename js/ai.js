@@ -766,6 +766,15 @@
         return;
       }
 
+      // ★（AI 优化）沮授：专属出牌阶段控制器（渐营链规划，见 playJushou）。
+      //   渐营的出牌顺序直接决定本阶段摸几张：规划器 SGS.JuShouAI.nextAction
+      //   在「此刻所有能用的牌」里挑最接得上上一张的那张 → 一轮一轮执行。
+      if (SGS.JuShouAI && typeof player.hasSkill === 'function' &&
+          player.hasSkill('渐营')) {
+        await this.playJushou(player);
+        return;
+      }
+
       // 0) 一次性主动技（【涅槃】）：角色文件自己决定时机，规则层走统一入口
       //    ★ aiLast：**手牌无可使用时才发动**的主动技 —— 【涅槃】（弃光三个
       //      区域再重来）、【翦灭】（弃牌比大小）都属于「先把能用的牌都用掉
@@ -1006,6 +1015,60 @@
         floor = Math.max(0, Number(SGS.YunWaiJingAI.handFloor(g, player)) || 0);
       }
       return floor;
+    }
+
+    /**
+     * ★【沮授】专属出牌阶段控制器：渐营「同花色 / 同点数」链排序。
+     *   循环问 SGS.JuShouAI.nextAction「下一步出哪张」，执行完再问，直到没得打；
+     *   每步都重新看手牌（渐营 / 无中摸到的新牌立刻参与下一步打分）。
+     *   规划器没覆盖的收尾（丈八蛇矛、铁索重铸等通用流程）交回 useCards 兜底。
+     */
+    async playJushou(player) {
+      const g = this.game;
+      const JS = SGS.JuShouAI;
+      // 进度指纹：手牌 / 本阶段用牌记录 / 渐营·酒·杀的次数 / 装备区 —— 任何一步
+      // 生效都会变。没变 = 规则层没接受这一步（选不到目标等）→ 收手交回通用流程。
+      const sig = () => [
+        (player.hand || []).length, (player.playLog || []).length,
+        player.jianyingUsed ? 1 : 0, player.jiuUsed ? 1 : 0, player.shaUsed || 0,
+        Object.keys(player.equips || {}).filter((k) => player.equips[k]).length
+      ].join(':');
+      for (let step = 0; step < 40; step++) {
+        if (g.over || g.aborted || player.dead) return;
+        const act = JS.nextAction(g, player, this);
+        if (!act) break;
+        const before = sig();
+        await this.useJushouAction(player, act);
+        if (sig() === before) break;
+        await SGS.sleep(240);
+      }
+      if (!g.over && !g.aborted && !player.dead) await this.useCards(player);
+    }
+
+    /** 执行 SGS.JuShouAI.nextAction 给出的一个动作；返回是否真的执行了 */
+    async useJushouAction(player, act) {
+      const g = this.game;
+      if (!act || !act.card) return false;
+      switch (act.kind) {
+        case 'tao':
+          await g.useTao(player, act.card);
+          return true;
+        case 'equip':
+          await g.useEquip(player, act.card);
+          return true;
+        case 'trick':
+          return !!(await SGS.Tricks.use(g, player, act.card));
+        case 'jiu':
+          await g.useJiu(player, act.card);
+          return true;
+        case 'sha':
+          await g.useSha(player, act.card, undefined, null);
+          return true;
+        case 'convert':
+          return !!(await g.useConvertedBasic(player, act.material, act.type));
+        default:
+          return false;
+      }
     }
 
     /**
@@ -1452,20 +1515,15 @@
       return list.some((t) => t && nonFoe(t));
     }
 
-    /** 选一张此刻确实可用的锦囊（已过目标 / 距离校验） */
-    pickTrick(game, player) {
-      // ★ 数值越大越晚用。【借刀杀人】/【铁索连环】价值最低 —— 收益依赖
-      //   别人的手牌 / 站位，AI 一律放到所有锦囊的最后才考虑。
-      const priority = {
-        wuzhong: 0, wugufengdeng: 0.5, huogong: 0.6,
-        lebusishu: 0.9, bingliangcunduan: 0.95, shandian: 1,
-        taoyuan: 1, shunshou: 2, guohe: 3,
-        juedou: 4, wanjian: 5, nanman: 6,
-        jiedaosharen: 8, tiesuolianhuan: 8.5
-      };
+    /**
+     * ★ 此刻「值得用」的锦囊候选（未排序、未做 canUse 校验）。
+     *   抽出来给沮授的渐营链规划器用：它要在多张锦囊里挑「最接得上」的那张，
+     *   需要看到整份候选名单，而不是 pickTrick 返回的第一张。
+     */
+    trickCandidates(game, player) {
       const team = !!(game && game.teamMode);
       const bihun = this.bihunAiMode(player);
-      const list = player.hand
+      return player.hand
         .filter((c) => SGS.Cards.isTrick(c.type))
         // 规则上桃园结义全场满血也能用；AI 只是「自己满血时不白白送回血」
         // 的决策（会连对手一起治），不影响 canUse() 的合法性判定。
@@ -1495,7 +1553,21 @@
         // ★【火攻】：没有合法目标（敌方全没手牌、自己又不能烧）时不用 ——
         //   1v1 同样适用，旧版会退化成「烧自己」。
         .filter((c) => bihun || c.type !== 'huogong' ||
-          this.huogongTargets(game, player, c).length > 0)
+          this.huogongTargets(game, player, c).length > 0);
+    }
+
+    /** 选一张此刻确实可用的锦囊（已过目标 / 距离校验） */
+    pickTrick(game, player) {
+      // ★ 数值越大越晚用。【借刀杀人】/【铁索连环】价值最低 —— 收益依赖
+      //   别人的手牌 / 站位，AI 一律放到所有锦囊的最后才考虑。
+      const priority = {
+        wuzhong: 0, wugufengdeng: 0.5, huogong: 0.6,
+        lebusishu: 0.9, bingliangcunduan: 0.95, shandian: 1,
+        taoyuan: 1, shunshou: 2, guohe: 3,
+        juedou: 4, wanjian: 5, nanman: 6,
+        jiedaosharen: 8, tiesuolianhuan: 8.5
+      };
+      const list = this.trickCandidates(game, player)
         // ★【渐营】：能接上「上一张牌」花色 / 点数的锦囊优先，先把摸牌链跑起来
         .sort((a, b) => {
           const ja = this.jianyingHit(player, a) ? 0 : 1;
@@ -2059,6 +2131,13 @@
         if (opts.duelWith && this.duelTeammateShouldYield(player, opts.duelWith)) {
           return null;
         }
+        // ★【沮授·矢北】卖血：南蛮入侵 / 决斗（对敌）的伤害同样算「受到伤害」——
+        //   这一下硬吃更划算时就不出【杀】（借刀杀人不是伤害，不在此列）。
+        if (!opts.borrow &&
+            !(opts.duelWith && this.isTeammate(player, opts.duelWith)) &&
+            SGS.JuShouAI && SGS.JuShouAI.shibeiEat(this.game, player, opts)) {
+          return null;
+        }
         const real = this.pickSha(player);
         if (real) return real;
         // ★【龙魂】♦ 当火【杀】：响应南蛮入侵 / 决斗时打出的【杀】不造成伤害，
@@ -2075,6 +2154,9 @@
         }
         return null;
       }
+      // ★【沮授·矢北】卖血：杀 / 万箭齐发要【闪】时，判断这一下值不值得硬吃
+      //   （本回合首伤回 1 血 + 护甲兜得住 → 省一张闪；卖之前已兜底不会进濒死）。
+      if (SGS.JuShouAI && SGS.JuShouAI.shibeiEat(this.game, player, opts)) return null;
       const holdHeart = this.shouldHoldHeartForBrink(player, opts);
       const real = await this.respondSha(player, opts);
       if (real) return real;
