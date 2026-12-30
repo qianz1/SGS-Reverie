@@ -153,7 +153,7 @@
       }
       // ★ 斗地主：按座位定身份（一号位 = 地主），挂上模式技能并补体力上限。
       if (this.ddzMode) this.applyDdzRoles(opts);
-      // ★ 军争：按 roster.identity 定阵营 / 主公（体力上限 +1）。
+      // ★ 军争：按 roster.identity 定阵营 / 主公（体力上限 +1、初始体力 +1）。
       if (this.identityMode) this.applyJunzhengRoles();
       // ★【伤逝】桥接：Player.removeCard() 移走手牌后回到这里复查
       //   「手牌数 < X」；同时保留失血时的复查（X 变大也会让条件成立）。
@@ -219,7 +219,7 @@
     /**
      * ★ 斗地主身份结算：一号位 = 地主（team 'A'），二 / 三号位 = 农民（team 'B'）。
      *
-     *   · 地主：体力上限与当前体力 +1，获得【飞扬】【跋扈】；
+     *   · 地主：体力上限 +1、初始体力 +1，获得【飞扬】【跋扈】；
      *   · 农民：获得【共苦】（队友阵亡时二选一）。
      *   · 阵营仍用 2v2 的 A / B，因此队友手牌互看、拆顺目标口径、
      *     一方全灭判负等逻辑全部原样复用，不需要另写一套。
@@ -237,8 +237,11 @@
         p.modeSkills = isLord ? ['飞扬', '跋扈'] : ['共苦'];
       });
       if (lord) {
+        // ★ 地主（2026-12-30 口径）：体力上限 +1 且**初始体力 +1**（不是回满）——
+        //   沮授 2/3 当地主 → 3/4；普通满血角色 maxHp 与 hp 都 +1 仍为满血。
+        const baseHp = (typeof lord.hp === 'number') ? lord.hp : (lord.maxHp || 4);
         lord.maxHp = (lord.maxHp || 4) + 1;
-        lord.hp = lord.maxHp;
+        lord.hp = Math.min(lord.maxHp, baseHp + 1);
         this.landlord = lord;
       }
       this.landlord = lord || null;
@@ -252,7 +255,7 @@
      *     同阵营，反贼之间同阵营，内奸独立；★ AI 的阵营判断另走不完全信息
      *     信念推断（AI.isTeammate / isEnemy / targetPriority / shouldRescue），
      *     不直接读取暗置身份，与真人玩家掌握的信息一致；
-     *   · 主公（一号位）体力上限 +1 并回满；isLord = true（主公技开关）；
+     *   · 主公（一号位）体力上限 +1、初始体力 +1（不是回满）；isLord = true（主公技开关）；
      *   · 仅主公身份公开，其余身份在阵亡时亮出。
      */
     applyJunzhengRoles() {
@@ -273,8 +276,11 @@
         lord.isLord = true;
         lord.identity = 'lord';
         lord.identityRevealed = true;
+        // ★ 主公（2026-12-30 口径）：体力上限 +1 且**初始体力 +1**（不是回满）——
+        //   沮授 2/3 当主公 → 3/4；普通满血角色 maxHp 与 hp 都 +1 仍为满血。
+        const baseHp = (typeof lord.hp === 'number') ? lord.hp : (lord.maxHp || 4);
         lord.maxHp = (lord.maxHp || 4) + 1;
-        lord.hp = lord.maxHp;
+        lord.hp = Math.min(lord.maxHp, baseHp + 1);
         this.lord = lord;
       }
     }
@@ -839,6 +845,22 @@
           SGS.Audio.playDamage(dmgType, amount, opts || {});
         }
       } catch (e) { /* 音频失败不影响结算 */ }
+    }
+
+    /**
+     * ★ 获得护甲（2026-12-30 新机制）：每名角色护甲上限 SGS.ARMOR_MAX = 5。
+     *   护甲不是体力：不参与「当前体力 / 体力上限」的判定（濒死、手牌上限、
+     *   桃是否可用等仍看 hp），只在因「受到伤害」而「体力变化时」先于体力
+     *   被扣减（见 Game.damage ③ 体力变化事件）。
+     * @returns {number} 实际获得的护甲点数（封顶后）
+     */
+    gainArmor(player, amount) {
+      if (!player || player.dead) return 0;
+      const cap = (typeof SGS.ARMOR_MAX === 'number') ? SGS.ARMOR_MAX : 5;
+      const before = Math.max(0, Math.min(cap, player.armor || 0));
+      const after = Math.max(0, Math.min(cap, before + (amount || 0)));
+      player.armor = after;
+      return after - before;
     }
 
     /**
@@ -1765,13 +1787,13 @@
             ? (conf.lord + ' 主公 · ' + conf.loyal + ' 忠臣 · ' +
                conf.rebel + ' 反贼 · ' + conf.renegade + ' 内奸')
             : (this.players.length + ' 人身份局');
-          SGS.log('军争规则（' + desc + '）：主公体力上限 +1，仅主公身份可用主公技；' +
+          SGS.log('军争规则（' + desc + '）：主公体力上限 +1、初始体力 +1，仅主公身份可用主公技；' +
             '主公与所有反贼、内奸均阵亡则主忠胜；主公阵亡则反贼胜（仅剩内奸时内奸胜）；' +
             '内奸存活至最后即胜。击杀反贼者摸三张牌；主公击杀忠臣须弃置全部手牌与装备区牌。', 'sys');
         } else if (this.ddzMode) {
           const lord = this.landlord;
           SGS.log('斗地主规则：' + (lord ? lord.name : '地主') + ' 为地主（一号位，' +
-            '体力上限 +1，拥有【飞扬】【跋扈】）；其余两名角色为农民（互相可见手牌，' +
+            '体力上限 +1、初始体力 +1，拥有【飞扬】【跋扈】）；其余两名角色为农民（互相可见手牌，' +
             '享有【共苦】）。地主或两名农民全部阵亡即告负。', 'sys');
         } else if (this.mode === '2v2') {
           SGS.log('2v2 规则：一四号位同阵营、二三号位同阵营；一方两人全部阵亡即告负。' +
@@ -5306,9 +5328,23 @@
       const capped = before > cap;
       // ── ③ 体力变化事件（伤害事件内嵌；流程：体力变化前 → 体力变化时 → 体力变化后）
       //   体力变化前：占位（暂无技能钩子；预留给「扣血前」类效果）
-      //   体力变化时：扣体力（绝情改为失去体力也从这里扣）
+      //   体力变化时：★ 护甲（2026-12-30 新机制）—— 有护甲的角色因「受到伤害」
+      //     而体力变化时，改为扣减等量的护甲值（不打断伤害结算流程，只影响
+      //     这一段体力变化事件）；护甲不够的部分才扣体力。
+      //     绝情（asLoss 失去体力）不是受到伤害，不走护甲。
+      //     护甲全部挡下（hpLoss = 0）时体力没有变化 → 不触发伤逝复查 /
+      //     体力变化后（抚宁），也不进入濒死；伤害流程其余阶段照常。
       // ─────────────────────────────────────────────────────────────
-      target.hp -= total;
+      const armorCap = (typeof SGS.ARMOR_MAX === 'number') ? SGS.ARMOR_MAX : 5;
+      const armorBefore = Math.max(0, Math.min(armorCap, target.armor || 0));
+      let armorAbsorb = 0;
+      let hpLoss = total;
+      if (!asLoss && armorBefore > 0 && total > 0) {
+        armorAbsorb = Math.min(armorBefore, total);
+        target.armor = armorBefore - armorAbsorb;
+        hpLoss = total - armorAbsorb;
+      }
+      if (hpLoss > 0) target.hp -= hpLoss;
       // ★ 本回合「受到过伤害的角色」记账（荀彧【抚宁】的数量比较基准）：
       //   按座位去重，绝情（asLoss = 失去体力）不算受到伤害；阵亡者也算过。
       if (!asLoss) {
@@ -5335,7 +5371,11 @@
         if (pojunBonus) txt += '（【破军】伤害 +1）';
         if (pairAmp) txt += '（【狂魔】伤害 +1）';
         if (capped) txt += '（【白银狮子】将 ' + before + ' 点伤害减至 ' + total + ' 点）';
-        SGS.log(txt + '，体力 ' + Math.max(0, target.hp) + '/' + target.maxHp + '。', 'dmg');
+        if (armorAbsorb > 0) {
+          txt += '（护甲抵消 ' + armorAbsorb + ' 点，护甲剩余 ' + target.armor + '）';
+        }
+        SGS.log(txt + '，体力 ' + Math.max(0, target.hp) + '/' + target.maxHp +
+          ((target.armor || 0) > 0 ? '，护甲 ' + target.armor : '') + '。', 'dmg');
       }
       // ★ 受击动画：角色框抖动（.hit 类）+ 伤害数值飘字 + 属性特效。
       //   传的是【最终实际点数】total（已含藤甲加伤 / 白银狮子减伤），
@@ -5347,15 +5387,17 @@
       //   ★ 这是「进入濒死之前」的最后窗口：即使体力已经被打到 0 / 负数，
       //     也在这里（direct，非 deferred）询问 / 摸牌，问完再往下走 brink()。
       //     所以 1 血 2 牌受 1 点伤害 → 先摸到 3 张，再进入濒死自救。
-      await this.checkHandBelowX(target, { direct: true });
+      //   ★ 护甲挡下全部伤害（hpLoss === 0）时体力没变，X 也没变 → 不复查。
+      if (hpLoss > 0) await this.checkHandBelowX(target, { direct: true });
 
       // 体力变化后（音效/飘字/伤逝复查 → 荀彧【抚宁】）：
       // ★ 紧接在体力值变化之后、**濒死结算之前**（2026-12-29 口径）：
       //   即使这一下把人打到 0 点，也先给【抚宁】一次机会 —— 交给同色牌
       //   回复的 1 点体力可能直接把自己拉回 1 点、免于进入濒死。
       //   · 绝情（失去体力）体力同样变化了，照常通知；
+      //   · 护甲挡下全部伤害（hpLoss === 0）体力没变，不通知；
       //   · 已阵亡 / 对局已结束由 noteHpChanged 内部跳过。
-      await this.noteHpChanged(target, -total, 'damage');
+      if (hpLoss > 0) await this.noteHpChanged(target, -hpLoss, 'damage');
 
       this.ui.render(this);
       await SGS.sleep(320);

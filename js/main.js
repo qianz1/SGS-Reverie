@@ -64,7 +64,7 @@
           netInfo.session.startGame(charId);
           return;
         }
-        // ★ 斗地主（单机）：先问「是否叫地主」再建局 —— 地主体力上限 +1、
+        // ★ 斗地主（单机）：先问「是否叫地主」再建局 —— 地主体力上限 +1、初始体力 +1、
         //   身份技能都在构造函数里定，问晚了就改不了。
         if (mode === 'ddz') {
           ui.waitDdzCall().then(function (call) {

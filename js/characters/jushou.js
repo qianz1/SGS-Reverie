@@ -1,6 +1,6 @@
 /**
  * characters/jushou.js
- * 【群】沮授 —— 体力 3，称号「监军谋国」，双技能「渐营」+「矢北」。
+ * 【群】沮授 —— 体力 2/3（初始体力 / 体力上限），称号「监军谋国」，双技能「渐营」+「矢北」。
  *
  * 技能契约（角色文件内聚实现，主循环 / UI / AI 只认统一钩子）：
  *   渐营（含「可以」，主动转化走右下技能按钮）
@@ -18,8 +18,10 @@
  *        AI 用 basicChoice() 直接挑一种，走同一个入口。
  *        转化后的牌**点数与原牌一致**；若本阶段上一张使用的牌有花色，
  *        则此牌花色视为与上一张相同（花色覆盖在 useConvertedBasic 里完成）。
- *   矢北（锁定技）
- *     Game.damage() 每次伤害后回调 onDamaged(game, player, count)：
+ *   矢北（锁定技，2026-12-30 改动）
+ *     · 游戏开始时：获得 3 点护甲（onGameStart → Game.gainArmor，上限 5）。
+ *       有护甲时因受到伤害而「体力变化时」先扣护甲（Game.damage ③ 新机制）。
+ *     · Game.damage() 每次伤害后回调 onDamaged(game, player, count)：
  *       本回合第 1 次 → 回复 1 点体力；
  *       此后本回合每次（第 2、3、4… 次）→ 失去 1 点体力，没有次数上限。
  *       计数由 Game.runTurn() 每回合清零；失去体力可能触发濒死。
@@ -42,6 +44,7 @@
     faction: '群',
     image: 'JuShou.webp',   // → QUN-JuShou.webp
     maxHp: 3,
+    hp: 2,        // ★ 初始体力 2（上限 3 → 2/3）；Player 构造函数认这个字段
     avatar: '沮',
     gender: 'male'
   };
@@ -52,8 +55,19 @@
     titles: '渐营 · 矢北',
     desc: '渐营：当你于出牌阶段使用牌时，若此牌与你于此阶段使用的上一张牌花色或点数相同，则你可以摸一张牌；' +
           '出牌阶段限一次，你可以将一张牌当任意一张基本牌使用，若你于本阶段使用的上一张牌有花色，则此牌花色视为与该牌相同。｜' +
-          '矢北（锁定技）：你每回合第一次受到伤害后，回复1点体力，此后你本回合每次受到伤害后均失去1点体力。',
+          '矢北（锁定技）：游戏开始时，你获得3点护甲。当你每回合首次受到伤害后，你回复1点体力，此后你本回合每次受到伤害后均失去1点体力。',
     active: true,
+
+    /** 矢北：游戏开始时，你获得 3 点护甲（上限 5；见 SGS.ARMOR_MAX） */
+    onGameStart(player, game) {
+      if (!player || typeof game.gainArmor !== 'function') return;
+      const got = game.gainArmor(player, 3);
+      if (SGS.log && got > 0) {
+        SGS.log(player.name + ' 发动【矢北】：游戏开始时获得 ' + got +
+          ' 点护甲（护甲 ' + player.armor + '/' +
+          ((typeof SGS.ARMOR_MAX === 'number') ? SGS.ARMOR_MAX : 5) + '）。', 'sys');
+      }
+    },
 
     /** ② 出牌阶段限一次的「当任意基本牌」 */
     conversions: [

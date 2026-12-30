@@ -1888,9 +1888,11 @@
       const shown = displayNameOf(c);
       const len = heroNameLenOf(c);
       const faction = c.faction || '群';
-      // 伪 player：满体力 / 空手牌，供 hpHTML 与 heroInfoHTML 复用局内渲染
-      const pseudo = { char: c, name: c.name, hp: c.maxHp,
-                       maxHp: c.maxHp, hand: [] };
+      // 伪 player：按角色初始体力（沮授 2/3 显示 3 个圆点、最上面 1 个空）/ 空手牌，
+      // 供 hpHTML 与 heroInfoHTML 复用局内渲染
+      const pseudo = { char: c, name: c.name,
+                       hp: (typeof c.hp === 'number') ? c.hp : c.maxHp,
+                       maxHp: c.maxHp, armor: 0, hand: [] };
       return '<div class="hero-card pick-hero' + (artUrl ? ' has-art' : '') +
           (opts.cls ? ' ' + opts.cls : '') + '"' +
           ' data-id="' + escText(c.id) + '"' +
@@ -2379,8 +2381,17 @@
       //   用整数乘法比较（hp*3 与 max*2 / max），避开 2/3、1/3 的浮点误差。
       const tone = (hp * 3 > max * 2) ? 'green'
         : (hp * 3 > max ? 'orange' : 'red');
-      let s = '<span class="hp-num">' + hp + '/' + p.maxHp + '</span>';
-      // .hero-hp 为 flex-direction:column，i=0 在最上方。
+      // ★ 角色框内不再显示「当前体力 / 体力上限」文字（2026-12-30）；
+      //   有护甲（armor > 0，上限 SGS.ARMOR_MAX = 5）时，在体力圆点**上方**
+      //   绘制一枚护甲盾牌（只画一个），内部写当前护甲值。
+      const armorCap = (typeof SGS.ARMOR_MAX === 'number') ? SGS.ARMOR_MAX : 5;
+      const armor = Math.max(0, Math.min(armorCap, p.armor || 0));
+      let s = '';
+      if (armor > 0) {
+        s += '<span class="armor-badge" title="护甲 ' + armor + '/' + armorCap + '">' +
+          '<span class="armor-num">' + armor + '</span></span>';
+      }
+      // .hero-hp 为 flex-direction:column，i=0 在最上方（护甲徽章之下）。
       // 底部 hp 个点亮 → 掉血时最上方的点先熄灭，扣除方向自上而下。
       const firstOn = p.maxHp - hp;
       for (let i = 0; i < p.maxHp; i++) {
@@ -4049,7 +4060,7 @@
       const sig = (v) => { try { return JSON.stringify(v); } catch (e) { return String(v); } };
       // 只比较会影响画面的字段，避免 char 对象里的方法 / 引用造成假变化。
       const dSig = (d) => !d ? '' : sig({
-        name: d.name, hp: d.hp, maxHp: d.maxHp, chained: d.chained,
+        name: d.name, hp: d.hp, maxHp: d.maxHp, armor: d.armor || 0, chained: d.chained,
         flipped: d.flipped,
         handCount: d.handCount, handIds: d.handIds,
         hand: (d.hand || []).map((c) => c.id),
@@ -8432,7 +8443,7 @@
           ? box.querySelectorAll('.jz-opt-role') : [];
         const noteEl = $('jz-setup-note');
         const roleDesc = {
-          lord: '主公：体力上限 +1，主公技生效；从 5 张候选武将中择一并明置',
+          lord: '主公：体力上限 +1、初始体力 +1，主公技生效；从 5 张候选武将中择一并明置',
           loyal: '忠臣：与主公同阵营；主公阵亡即告失败',
           rebel: '反贼：主公阵亡即获胜',
           renegade: '内奸：存活至其他所有角色阵亡即获胜'
@@ -8609,7 +8620,7 @@
 
     /**
      * ★ 斗地主（单机）：选完武将后询问「是否叫地主」。
-     *   叫了 → 玩家当地主（一号位，体力上限 +1，获得【飞扬】【跋扈】）；
+     *   叫了 → 玩家当地主（一号位，体力上限 +1、初始体力 +1，获得【飞扬】【跋扈】）；
      *   不叫 → 随机一名 AI 当地主，玩家随机落在 2 / 3 号位当农民。
      *   必须**在建局之前**问完：地主体力上限 / 身份技能都在构造函数里定。
      * @returns {Promise<boolean>} 是否叫地主

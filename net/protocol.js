@@ -437,6 +437,8 @@
       //   判定所需的状态
       gender: p.gender || (p.char && p.char.gender) || 'male',
       hp: p.hp, maxHp: p.maxHp,
+      // ★ 护甲（2026-12-30 新机制）：客机角色框要画护甲徽章 / 规则结算前显示
+      armor: p.armor || 0,
       // ★ 真阵亡标记（hp<=0 只是濒死，不能用于灰化 / 跳过回合）
       dead: !!p.dead,
       chained: !!p.chained,
@@ -623,6 +625,7 @@
       p.isHuman = String(d.seat) === String(meSeat);   // UI 用它判断「你的回合」
       p.isRemote = !p.isHuman;
       p.maxHp = d.maxHp; p.hp = d.hp;
+      p.armor = d.armor || 0;    // ★ 护甲（旧快照无此字段 → 0，与构造函数初值一致）
       p.dead = !!d.dead;
       p.chained = !!d.chained;
       p.flipped = !!d.flipped;

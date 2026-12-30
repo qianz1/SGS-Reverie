@@ -844,13 +844,26 @@ body input, body textarea, body [contenteditable="true"] {
 .hero-hp .pip.on.orange { background: radial-gradient(circle at 35% 30%, #ffdc95, #d9822b); box-shadow: 0 0 6px rgba(255,172,60,.75); }
 .hero-hp .pip.on.red    { background: radial-gradient(circle at 35% 30%, #ffb7ab, #c33b2b); box-shadow: 0 0 6px rgba(255,84,64,.8); }
 .hero-hp .pip.off { background: rgba(20,20,20,.65); opacity: .7; }
-.hero-hp .hp-num {
-  position: absolute; top: -13px; left: -1px;
-  z-index: 4;                  /* ★ 名字固定字号后可能与 x/y 区交叠，保证体力文字在上层可读 */
-  font-size: clamp(8px, 1.2vh, 10px);
-  color: #f0dcae;
-  white-space: nowrap;
-  text-shadow: 0 1px 2px #000, 0 0 5px rgba(0,0,0,.9);
+/* ★ 护甲徽章（2026-12-30）：有护甲时显示在体力圆点正上方（hpHTML 首元素）。
+   只绘制一枚盾牌，内部写当前护甲值（纯 CSS 绘制，不依赖图片素材）。 */
+.hero-hp .armor-badge {
+  position: relative;
+  width: calc(var(--pip-size) * 1.55);
+  height: calc(var(--pip-size) * 1.8);
+  margin-bottom: 1px;
+  display: flex; align-items: center; justify-content: center;
+  /* ★ 暗金色（与体力圆点边框 / 名字同色系） */
+  background: linear-gradient(155deg, #f5e3b3 0%, #d3b071 30%, #96733b 60%, #4d3919 100%);
+  clip-path: polygon(50% 0%, 100% 14%, 100% 54%, 50% 100%, 0% 54%, 0% 14%);
+  filter: drop-shadow(0 0 2px rgba(214, 178, 106, .85));
+}
+.hero-hp .armor-badge .armor-num {
+  font-size: clamp(9px, 1.4vh, 11.5px);
+  font-weight: 800;
+  line-height: 1;
+  color: #fff6dc;
+  text-shadow: 0 1px 1px rgba(20, 12, 0, .9), 0 0 3px rgba(0, 0, 0, .6);
+  transform: translateY(-6%);
 }
 /* ================= 角色信息浮层 =================
    两种弹出方式：鼠标悬停（CSS :hover）或长按角色框（JS 挂 .info-open）。

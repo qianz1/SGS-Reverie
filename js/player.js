@@ -6,6 +6,14 @@
 (function (global) {
   const SGS = global.SGS || (global.SGS = {});
 
+  /**
+   * ★ 护甲上限（2026-12-30 新机制）：每名角色的护甲值最多 5 点。
+   *   护甲：当有护甲的角色因「受到伤害」而「体力变化时」，改为扣减等量的
+   *   护甲值（不打断伤害结算流程，只影响体力变化事件）；护甲不够的部分
+   *   才扣体力。绝情（失去体力）不走护甲。
+   */
+  if (typeof SGS.ARMOR_MAX !== 'number') SGS.ARMOR_MAX = 5;
+
   /** 不带技能时的默认规则 */
   const DEFAULT_HOOKS = {
     shaLimit(player, defaultLimit) {
@@ -631,7 +639,13 @@
       // ★ 昵称：联机房间 / 局内角色框上方显示；单机与 AI 为空（不显示）
       this.nickname = '';
       this.maxHp = character.maxHp;
-      this.hp = character.maxHp;
+      // ★ 初始体力可与体力上限不同（沮授 2/3）：角色数据可用 hp 字段指定初始体力
+      this.hp = (typeof character.hp === 'number')
+        ? Math.max(0, Math.min(character.maxHp, character.hp))
+        : character.maxHp;
+      // ★ 护甲（2026-12-30 新机制）：初始 0，上限 SGS.ARMOR_MAX = 5；
+      //   因「受到伤害」而「体力变化时」先扣护甲（见 Game.damage ③）
+      this.armor = 0;
       this.gender = character.gender || 'male';  // 【雌雄双股剑】异性判定
       this.hand = [];
       this.handLimitExtra = 0;  // 永久手牌上限修正（【移荣】±1 /【穆荫】+1 累加）
