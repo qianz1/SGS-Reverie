@@ -14,8 +14,8 @@
  *     · 「每名角色限一次」按**目标**记账（player.weiyiUsed[seat]，整局不清）。
  *
  *   锦织（需要使用 / 打出基本牌时的虚拟转化）
- *     · 弃置 X 张颜色相同的牌（X = 本轮发动次数，先付旧值），然后摸一张牌，
- *       视为你使用 / 打出此基本牌。
+ *     · 弃置 X 张颜色相同的牌（X = 本轮发动次数，含本次、从 1 起计，
+ *       与【镜转】的 Y 同口径），然后摸一张牌，视为你使用 / 打出此基本牌。
  *     · 三个入口：
  *         ① 响应【闪】/【杀】：Game._askRespondInner() 调 hook('jinzhiRespond')
  *            → 返回虚拟响应，与【八卦阵】同形状（下游不弃牌 / 不移手）；
@@ -29,7 +29,8 @@
  *            虚拟【酒】置 jiuBuff。
  *     · X 由 Game.advanceTurn() 在轮次递增时对所有角色 resetRound() 清零。
  *     · ★ 颜色约束只针对「本次发动」：每次发动各自独立选色，与上一次发动
- *       无关；本轮第一次发动 X=0，不弃置任何牌，也不存在定颜色。
+ *       无关；本轮第一次发动 X=1（弃 1 张同色牌，任意颜色一张即可），
+ *       第二次 X=2（弃 2 张同色牌）……
  *
  * 立绘 assets/characters/WU-PanShu.webp；语音 WU-PanShu_WeiYi0 / _JinZhi0
  * （文件后补，Audio.probeVoice 探测失败会静默跳过）。
@@ -81,9 +82,10 @@
       game.isTeammate(me, who));
   };
 
-  /** 【锦织】本次要弃的牌数 = 本轮已发动次数 */
+  /** 【锦织】本次要弃的牌数 = 本轮第几次发动（含本次，从 1 起计） */
   function jinzhiCost(player) {
-    return Math.max(0, Math.floor(Number(player && player.jinzhiCount) || 0));
+    const used = Math.max(0, Math.floor(Number(player && player.jinzhiCount) || 0));
+    return used + 1;   // jinzhiCount 存此前已发动次数；本次 X = 已发动次数 + 1
   }
 
   /**
@@ -103,7 +105,7 @@
     return allCards(player).filter((c) => colorOf(c) === color);
   }
 
-  /** 现在付得起 X 张吗（X=0 恒真） */
+  /** 现在付得起 X 张吗（X 从 1 起计；x <= 0 仅作兜底恒真） */
   function canPayCost(player, x) {
     if (x <= 0) return true;
     return ['red', 'black'].some((col) => colorPool(player, col).length >= x);
@@ -132,11 +134,12 @@
 
   /**
    * 支付【锦织】的代价：弃 X 张同色牌 → 摸一张牌 → 本轮发动次数 +1。
+   * ★ X = 本次发动是第几次（含本次，从 1 起计，与【镜转】的 Y 同口径）：
+   *   本轮第一次发动 X=1，第二次 X=2……
    * ★ 颜色只约束「本次发动」：每次发动独立，与上一次发动弃了什么颜色无关。
-   *   X = 0（本轮第一次发动）不弃牌、不选牌、也无需定颜色；X ≥ 1 时真人点选
-   *   任意 X 张，所选牌彼此同色即可（本次第一张牌定本次的颜色，选完第一张后
-   *   仅放行同色牌；取消后重选可换颜色 / 取消则本次不发动）。AI 每次独立选
-   *   一个付得起的颜色取最不值钱的牌。
+   *   X ≥ 1 时真人点选任意 X 张，所选牌彼此同色即可（本次第一张牌定本次的颜色，
+   *   选完第一张后仅放行同色牌；取消后重选可换颜色 / 取消则本次不发动）。
+   *   AI 每次独立选一个付得起的颜色取最不值钱的牌。
    * @returns {Promise<boolean>} 是否支付成功
    */
   async function payJinzhi(game, player, x) {
@@ -216,7 +219,7 @@
     }
     // 然后摸一张牌
     const got = await game.drawCards(player, 1);
-    player.jinzhiCount = x + 1;
+    player.jinzhiCount = x;   // 本轮已发动次数 = 本次的 X（从 1 起计）
     log(player.name + '【锦织】：摸 ' + got.length + ' 张牌。', 'sys');
     if (game.ui && typeof game.ui.render === 'function') game.ui.render(game);
     await SGS.sleep(160);
@@ -255,12 +258,12 @@
       const x = jinzhiCost(player);
       if (!canPayCost(player, x)) return null;
       const name = SGS.Cards.nameOf(need);
-      // AI：只在「免费（X=0）」或手里确实没有能响应的实体牌时才发动，
-      // 免得为一两张闪把整手牌弃光。
+      // AI：只在手里确实没有能响应的实体牌时才发动（本轮 X 从 1 起，
+      // 每次都要弃牌），免得为一两张闪把整手牌弃光。
       if (!SGS.isDecider(player)) {
         const hasReal = allCards(player).some(
           (c) => SGS.Cards.matchesRespond(c, need));
-        if (hasReal && x > 0) return null;
+        if (hasReal) return null;
       }
       const yes = await game.askOptional(player, {
         name: '锦织', context: 'jinzhi',
@@ -353,7 +356,7 @@
         aiChoice(game, player, scene) {
           if (!game || !player ||
               !SGS.canUseSkillAction(player, '锦织', scene, game)) return null;
-          // AI 只在「免费或很便宜」且手里缺基本牌时用，避免白弃好牌
+          // AI 只在「本轮首次发动（X=1，只弃 1 张）」且手里缺基本牌时用，避免白弃好牌
           const x = jinzhiCost(player);
           if (x > 1) return null;
           if (scene === 'brink') return '锦织';
