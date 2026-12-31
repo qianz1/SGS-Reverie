@@ -2235,13 +2235,19 @@
       const legal = SGS.Tricks.canUse(game, player, asCard);
       if (!legal.ok || !legal.targets || !legal.targets.length) return null;
       let target = null;
-      if (chain) target = legal.targets.find((t) => t === last.target) || null;
+      if (chain) {
+        // 连发沿用上次的目标，但必须仍是敌人（阵亡 / 阵营变化就不再追打）
+        target = legal.targets.find((t) => t === last.target &&
+          this.isEnemy(player, t)) || null;
+      }
       if (!target) {
         // 第一次（或上次的目标已经不合法）：优先血少 / 手牌少的敌人
         const foes = legal.targets.filter((t) => this.isEnemy(player, t));
-        // ★ 军争：没有可进攻的敌人（如内奸在场上有别人时不打主公）→ 不发动
-        if (!foes.length && game && game.identityMode) return null;
-        const cands = (foes.length ? foes : legal.targets).slice();
+        // ★ 2026-12-31 修 bug：没有可进攻的敌人时**任何模式都不发动**。
+        //   以前只在军争（identityMode）里 return null，2v2 / 斗地主里 foes 为空
+        //   会退化成 legal.targets → AI 把【破竹·出其不意】砸到队友身上。
+        if (!foes.length) return null;
+        const cands = foes.slice();
         cands.sort((a, b) => ((a.hp || 0) - (b.hp || 0)) ||
           (((a.hand || []).length) - ((b.hand || []).length)));
         target = cands[0];

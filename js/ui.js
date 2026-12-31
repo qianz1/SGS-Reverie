@@ -440,12 +440,13 @@
       $('btn-restart').addEventListener('click', () => this.restartGame());
       $('btn-again').addEventListener('click', () => this.restartGame());
 
-      // ★ 军争牌局记录：折叠按钮（左上角），点击展开 / 收起
+      // ★ 牌局记录折叠按钮（左上角）：所有模式通用（2026-12-31，原仅军争），
+      //   点击展开 / 收起
       const logToggle = $('log-toggle');
       if (logToggle && typeof logToggle.addEventListener === 'function') {
         logToggle.addEventListener('click', (e) => {
           if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
-          if (!this.game || !this.game.identityMode) return;
+          if (!this.game) return;
           this._jzLogOpen = !this._jzLogOpen;
           this.syncJzLogUI();
         });
@@ -1055,7 +1056,7 @@
       this._paused = false;
       // ★ 军争：身份标记与牌局记录折叠状态每局复位
       this._jzMarks = {};
-      this._jzLogOpen = false;
+      this._jzLogOpen = false;   // 牌局记录折叠态：全模式默认收起
       this.closeJzMarkMenu();
       // ★【破军】关掉破军牌面板并清掉角色框上的「破军x」徽标
       this.hideExilePanel();
@@ -4166,6 +4167,8 @@
         appEl.classList.toggle('seats-8', game.players.length === 8);
         // ★ 军争：牌局记录折叠成左上角按钮（点击展开）
         appEl.classList.toggle('jz-mode', !!game.identityMode);
+        // ★ 牌局记录折叠式 UI（2026-12-31）：全模式通用（1v1 / 2v2 / 斗地主 / 军争 / 演武）
+        appEl.classList.add('log-fold');
       }
       this.syncJzLogUI();
       ['ai', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7'].forEach((key) => {
@@ -8391,11 +8394,11 @@
       if (menu && typeof document !== 'undefined' && document) menu.innerHTML = '';
     }
 
-    /** ★ 军争：同步牌局记录折叠按钮 / 展开状态 */
+    /** ★ 牌局记录折叠式：同步左上角折叠按钮 / 展开状态（全模式通用，2026-12-31） */
     syncJzLogUI() {
       const box = $('log-box');
       const btn = $('log-toggle');
-      const open = !!(this._jzLogOpen && this.game && this.game.identityMode);
+      const open = !!(this._jzLogOpen && this.game);
       if (box && box.classList) box.classList.toggle('expanded', open);
       if (btn) {
         if (typeof btn.setAttribute === 'function') {
