@@ -139,7 +139,11 @@
         const ally = typeof SGS.aiAlly === 'function'
           ? SGS.aiAlly(game, player, target)
           : !!(game.isTeammate && game.isTeammate(player, target));
-        if (!SGS.Zones.stealPool(target, ally).length) {
+        // ★ AI 走 game.ai.stealPool：队友判定区的【闪电】按局势评估要不要拆
+        const pool = (game.ai && typeof game.ai.stealPool === 'function')
+          ? game.ai.stealPool(game, player, target)
+          : SGS.Zones.stealPool(target, ally);
+        if (!pool.length) {
           if (SGS.log) {
             SGS.log(target.name + ' 没有可获得的牌（判定区的牌不拿），' +
               '不发动【利驭】。', 'sys');

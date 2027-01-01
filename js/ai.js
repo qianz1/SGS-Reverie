@@ -84,11 +84,55 @@
     }
 
     /**
+     * ★（AI 优化）拆 / 顺类（过河拆桥 / 顺手牵羊 / 利驭…）对某名目标的**可拿牌口径**：
+     *   在 SGS.Zones.stealPool 之上再按局势管一件事 —— **队友判定区的【闪电】该不该拆**。
+     *   · 目标是自己人 → 判定区（乐 / 兵 / 闪电）可拆；
+     *   · 目标是敌人 → 手牌 / 装备区才可拆（不替他解控）；
+     *   · 队友判定区里的【闪电】：按局势评估（对齐 lightningWorthUsing 的放雷口径）——
+     *       劣势 → 闪电是我们要的赌雷 → 不拆；
+     *       优势 / 均势 → 闪电是埋在自家头上的雷 → 拆；
+     *       己方有改判角色（自己 / 队友带【鬼才】）→ 判定能控，不帮（旧口径）。
+     *   与 UI 的自动选牌共用 SGS.Zones.stealPool 的原始集合，只多这一层过滤。
+     */
+    stealPool(game, user, target, allowDelayed) {
+      if (!SGS.Zones || typeof SGS.Zones.stealPool !== 'function') return [];
+      const g = game || this.game;
+      const ally = (typeof SGS.aiAlly === 'function')
+        ? !!SGS.aiAlly(g, user, target)
+        : !!(g && g.teamMode && typeof g.isTeammate === 'function' &&
+          g.isTeammate(user, target));
+      let pool = SGS.Zones.stealPool(target, ally, allowDelayed);
+      if (!ally || !pool.length) return pool;
+      const me = user || (g && g.actor);
+      const effType = (c) => (SGS.Cards && typeof SGS.Cards.effType === 'function'
+        ? SGS.Cards.effType(c) : (c && c.type));
+      return pool.filter((e) => {
+        const c = e && e.card;
+        if (!c || e.zone !== 'delayed') return true;
+        if (effType(c) !== 'shandian') return true;
+        return this.shouldRemoveLightning(g, me, target);
+      });
+    }
+
+    /**
+     * ★ 队友判定区里的【闪电】要不要帮拆（stealPool 用）：
+     *   · 队友自己能改判，或己方（自己 / 队友）有改判角色 → 判定可控，不帮；
+     *   · 己方劣势 → 闪电是我们要的赌雷（对齐 lightningWorthUsing）→ 不拆；
+     *   · 其余（优势 / 均势）→ 埋在自家判定区的雷 → 拆。
+     */
+    shouldRemoveLightning(game, user, target) {
+      if (target && this.isJudgeHacker(target)) return false;
+      if (user && this.hasAllyJudgeHack(user)) return false;
+      if (!user) return false;
+      return this.sideAdvantage(user) >= 0;
+    }
+
+    /**
      * ★ 拆顺类（【顺手牵羊】/【过河拆桥】）此刻有没有「该拆的牌」的目标：
      *   · 敌人 → 只认手牌区 / 装备区（绝不替他拆判定区里的乐 / 兵 / 闪电）；
-     *   · 队友 → 只认判定区（帮他解控），能改判的队友（【鬼才】）不用帮。
+     *   · 队友 → 只认判定区（帮他解控），能改判的队友（【鬼才】）不用帮；
+     *     判定区里的【闪电】按局势评估（见 stealPool / shouldRemoveLightning）。
      *   一个都没有就别用这张牌 —— 宁可不用，也不拆队友的手牌。
-     *   候选范围统一由 SGS.Zones.stealPool() 给出，与 UI 的自动选牌同源。
      */
     hasStealTarget(game, player, card) {
       if (!game || typeof game.listTargets !== 'function') return false;
@@ -96,9 +140,7 @@
       return targets.some((t) => {
         const ally = this.isTeammate(player, t);
         if (ally && this.isJudgeHacker(t)) return false;
-        const pool = (SGS.Zones && typeof SGS.Zones.stealPool === 'function')
-          ? SGS.Zones.stealPool(t, ally) : [];
-        return pool.length > 0;
+        return this.stealPool(game, player, t).length > 0;
       });
     }
 
@@ -775,6 +817,15 @@
         return;
       }
 
+      // ★（AI 优化）吕蒙：专属出牌阶段控制器（克己 / 勤学 / 博图 规划，见
+      //   playLvmeng）。通用节奏「有杀必出」会让他永远拿不到克己、觉醒不了：
+      //   规划器 SGS.LvMengAI.nextAction 自己决定出哪张、要不要收手。
+      if (SGS.LvMengAI && typeof player.hasSkill === 'function' &&
+          player.hasSkill('克己')) {
+        await this.playLvmeng(player);
+        return;
+      }
+
       // 0) 一次性主动技（【涅槃】）：角色文件自己决定时机，规则层走统一入口
       //    ★ aiLast：**手牌无可使用时才发动**的主动技 —— 【涅槃】（弃光三个
       //      区域再重来）、【翦灭】（弃牌比大小）都属于「先把能用的牌都用掉
@@ -1066,6 +1117,80 @@
           return true;
         case 'convert':
           return !!(await g.useConvertedBasic(player, act.material, act.type));
+        default:
+          return false;
+      }
+    }
+
+    /**
+     * ★【吕蒙】专属出牌阶段控制器：克己 / 勤学 / 博图 三个开关。
+     *   · 先发动主动技（勤学觉醒后的【攻心】：看手牌、不花手牌）；
+     *   · 再循环问 SGS.LvMengAI.nextAction「下一步用哪张 / 是否收手」：
+     *       - 勤学保留线：手牌已够 体力 + 2 时不打到线以下（规划器直接不返回）；
+     *       - 杀开关：手牌超上限时先不出杀（保克己），除非能斩杀；
+     *       - 博图花色：缺的花色优先用 / 铁索重铸。
+     *   · 每步用手牌 id 串 / 装备数做进度指纹，动作前后没变 = 规则层没接受
+     *     → 收手（不调用 useCards 兜底：通用流程「有杀必出」会绕过克己开关）。
+     */
+    async playLvmeng(player) {
+      const g = this.game;
+      if (!g || !player || player.dead || g.over) return;
+      const LM = SGS.LvMengAI;
+      // 0) 主动技（☆攻心）：觉醒后出牌阶段限一次
+      for (let round = 0; round < 2; round++) {
+        if (g.over || g.aborted || player.dead) return;
+        const action = SGS.availableSkillActions(player, 'play', g).find((a) => {
+          if (a.aiAfterEquip || a.aiAfterCards || a.aiLast) return false;
+          const name = typeof a.aiChoice === 'function'
+            ? a.aiChoice(g, player, 'play') : a.name;
+          return name === a.name;
+        });
+        if (!action) break;
+        const done = await g.useSkillAction(player, action.name, 'play');
+        if (g.over || g.aborted || player.dead) return;
+        if (done === false) break;
+        if (!SGS.canUseSkillAction(player, action.name, 'play', g)) break;
+        await SGS.sleep(200);
+      }
+      // 1)~) 用牌：每步重新问规划器
+      const sig = () => (player.hand || [])
+        .map((c) => String(c && c.id)).join(',') + '|' +
+        Object.keys(player.equips || {}).filter((k) => player.equips[k]).length;
+      for (let step = 0; step < 30; step++) {
+        if (g.over || g.aborted || player.dead) return;
+        const act = LM.nextAction(g, player, this);
+        if (!act) break;
+        const before = sig();
+        const ok = await this.useLvmengAction(player, act);
+        if (!ok) break;
+        if (sig() === before) break;
+        await SGS.sleep(240);
+      }
+    }
+
+    /** 执行 SGS.LvMengAI.nextAction 给出的一个动作；返回是否真的执行了 */
+    async useLvmengAction(player, act) {
+      const g = this.game;
+      if (!act || !act.card) return false;
+      switch (act.kind) {
+        case 'tao':
+          await g.useTao(player, act.card);
+          return true;
+        case 'equip':
+          await g.useEquip(player, act.card);
+          return true;
+        case 'trick':
+          return !!(await SGS.Tricks.use(g, player, act.card));
+        case 'jiu':
+          await g.useJiu(player, act.card);
+          return true;
+        case 'sha':
+          await g.useSha(player, act.card, undefined, null);
+          return true;
+        case 'reforge':
+          if (typeof g.reforge !== 'function') return false;
+          await g.reforge(player, act.card, act.opts || {});
+          return true;
         default:
           return false;
       }
@@ -1735,7 +1860,16 @@
             SGS.Equipment.wantsCrossbow(player))));
       const fresh = own.filter((c) => this.baichuNewCombo(player, c) &&
         !(crossbowNeeded && slotOf(c.type) === 'weapon'));
-      return fresh[0] || null;
+      if (fresh.length) return fresh[0];
+      // ★【张松·强识】：本阶段摸牌类别 = 装备牌 → 同槽「多余装备」也放行
+      //   （装 1 张 + 强识摸 1 张 = 不亏牌）。只换不比自己身上差的那件
+      //   （同名 / 品质 ≥ / 连弩特例 / 低血换白银狮子：见 SGS.ZhangSongAI.surplusEquip）。
+      if (player.qiangshiCategory === 'equip' && SGS.ZhangSongAI &&
+          typeof SGS.ZhangSongAI.surplusEquip === 'function') {
+        const sur = SGS.ZhangSongAI.surplusEquip(this.game, player, own);
+        if (sur) return sur;
+      }
+      return null;
     }
 
     /**
@@ -1783,6 +1917,12 @@
      */
     async askOptional(player, opts) {
       opts = opts || {};
+      // ★【吕蒙·克己】：平时默认跳过弃牌；只有「弃掉超限的那几张正好能把
+      //   本回合弃牌堆凑齐四花色、换一个博图额外回合」时才放弃（见 kejiSkip）。
+      if (opts.name === '克己' && SGS.LvMengAI &&
+          typeof SGS.LvMengAI.kejiSkip === 'function') {
+        return !!SGS.LvMengAI.kejiSkip(this.game, player);
+      }
       // ★【借刀杀人】被迫对**队友**使用【杀】：不发动任何额外有害 / 干扰效果
       //   （青龙偃月刀连续杀、贯石斧强命、麒麟弓拆坐骑、雌雄双股剑、
       //     朱雀羽扇改火杀、寒冰剑拆牌…）—— 让队友安心出一张【闪】抵消。
@@ -2138,6 +2278,13 @@
             SGS.JuShouAI && SGS.JuShouAI.shibeiEat(this.game, player, opts)) {
           return null;
         }
+        // ★【吕蒙·克己】：南蛮入侵 / 对敌决斗要【杀】时，手牌超上限够多且
+        //   不会被打死 → 宁可硬吃这一下，保住克己（kejiShaHold）。
+        if (!opts.borrow &&
+            !(opts.duelWith && this.isTeammate(player, opts.duelWith)) &&
+            SGS.LvMengAI && SGS.LvMengAI.kejiShaHold(this.game, player, opts)) {
+          return null;
+        }
         const real = this.pickSha(player);
         if (real) return real;
         // ★【龙魂】♦ 当火【杀】：响应南蛮入侵 / 决斗时打出的【杀】不造成伤害，
@@ -2336,6 +2483,12 @@
       const keepTaoForMate = mateAtOne && taoInHand === 1 && player.hp > 1;
       const taoTie = (c) => (keepTaoForMate && c && c.type === 'tao') ? 1 : 0;
       const scored = player.hand.slice();
+      // ★【吕蒙·博图】：kejiSkip 决定「放弃克己、弃牌凑四花色」时挂上的缺花色
+      //   列表 —— 弃牌阶段优先弃这些花色的牌（排在救队友 / 保命牌之后、
+      //   普通价值排序之前）。只在弃牌阶段生效，其它调用点不受影响。
+      const lvmengSuits = (SGS.LvMengAI && this.game && this.game.phase === 'discard' &&
+        this.game.actor === player && Array.isArray(player._lvmengSuitDiscard) &&
+        player._lvmengSuitDiscard.length) ? player._lvmengSuitDiscard : null;
       scored.sort((a, b) => {
         const ea = exempt(a) ? 1 : 0, eb = exempt(b) ? 1 : 0;
         if (ea !== eb) return ea - eb;   // 非免计牌在前，优先弃它
@@ -2343,6 +2496,11 @@
         if (ka !== kb) return ka - kb;   // 救队友的桃排到最后
         const sa = savesLife(a) ? 1 : 0, sb = savesLife(b) ? 1 : 0;
         if (sa !== sb) return sa - sb;   // 能当桃的排后面（最后才弃）
+        if (lvmengSuits) {
+          const la = lvmengSuits.indexOf(a.suit) >= 0 ? 1 : 0;
+          const lb = lvmengSuits.indexOf(b.suit) >= 0 ? 1 : 0;
+          if (la !== lb) return lb - la; // 缺花色的牌先弃（凑博图）
+        }
         const ra = rankOf(a), rb = rankOf(b);
         if (ra !== rb) return rb - ra;
         // 同档（多为 0 档的锦囊）：真【桃】再往后挪一格，避免与锦囊并列时

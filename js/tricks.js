@@ -266,7 +266,10 @@
       const ally = SGS.aiAlly ? SGS.aiAlly(game, user, target)
         : !!(game.teamMode && typeof game.isTeammate === 'function' &&
           game.isTeammate(user, target));
-      const pool = SGS.Zones.stealPool(target, ally, allowDelayed);
+      // ★ AI 走 game.ai.stealPool：队友判定区的【闪电】按局势评估要不要拆
+      const pool = (game.ai && typeof game.ai.stealPool === 'function')
+        ? game.ai.stealPool(game, user, target, allowDelayed)
+        : SGS.Zones.stealPool(target, ally, allowDelayed);
       if (!pool.length) return null;
       return await gate(SGS.Zones.take(target, pool[Math.floor(Math.random() * pool.length)].id));
     }

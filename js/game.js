@@ -574,16 +574,19 @@
         // ★ 拆顺类先按「可拆的牌」收窄候选（SGS.Zones.stealPool，与 AI / UI 同源）：
         //   敌人只拆手牌 / 装备区（不替他拆判定区里的乐 / 兵 / 闪电），
         //   队友只拆判定区（帮他解控）。筛完一个都没有 → 宁可不使用这张牌。
+        //   ★ AI 的 stealPool 多一层：队友判定区的【闪电】按局势评估要不要拆
+        //     （劣势留着当赌雷，优势 / 均势拆掉；己方有改判不帮）。
+        const stealPoolOf = (p) => (this.ai && typeof this.ai.stealPool === 'function')
+          ? this.ai.stealPool(this, user, p)
+          : SGS.Zones.stealPool(p, allyOf(p));
         if (isSteal && SGS.Zones && typeof SGS.Zones.stealPool === 'function') {
-          pool = pool.filter((p) => SGS.Zones.stealPool(
-            p, allyOf(p)).length > 0);
+          pool = pool.filter((p) => stealPoolOf(p).length > 0);
           if (!pool.length) return null;
         }
         const aiFoe = (p) => (this.ai && typeof this.ai.isEnemy === 'function')
           ? this.ai.isEnemy(user, p) : !this.isTeammate(user, p);
         const clearMate = (isSteal && this.teamMode)
-          ? pool.find((p) => allyOf(p) &&
-            (p.delayed || []).length > 0 && !canModify(p))
+          ? pool.find((p) => allyOf(p) && !canModify(p) && stealPoolOf(p).length > 0)
           : null;
         if (clearMate) {
           // 只拆队友判定区那一张，不再走「挑残血敌人」的兜底
@@ -2466,15 +2469,63 @@
     }
 
     async finishPlayPhase(p) {
-      if (!p || this.aborted || this.over || p.dead) return;
-      const hook = p.skill && p.skill.onPlayPhaseEnd;
-      if (typeof hook !== 'function') return;
-      try {
-        await hook(this, p);
-      } catch (e) {
-        /* 技能异常不影响回合推进 */
-        if (typeof console !== 'undefined' && console.warn) {
-          console.warn('[onPlayPhaseEnd]', e);
+      if (!p) return;
+      if (!this.aborted && !this.over && !p.dead) {
+        const hook = p.skill && p.skill.onPlayPhaseEnd;
+        if (typeof hook === 'function') {
+          try {
+            await hook(this, p);
+          } catch (e) {
+            /* 技能异常不影响回合推进 */
+            if (typeof console !== 'undefined' && console.warn) {
+              console.warn('[onPlayPhaseEnd]', e);
+            }
+          }
+        }
+      }
+      if (this.aborted || this.over) return;
+      // ★「其他角色的出牌阶段结束时」（张松【献图】结算）：即使 p 在本阶段内
+      //   阵亡（对局未结束）也照常通知其他角色，让【献图】按本阶段实际造成
+      //   的伤害结算；阶段被【乐不思蜀】跳过时其他角色没收到开始通知，
+      //   【献图】没有待结算记录 → 这里是无操作。
+      const list = (this.players || []).slice();
+      for (const q of list) {
+        if (this.aborted || this.over) break;
+        if (!q || q === p || q.dead) continue;
+        if (!(q.skill && typeof q.skill.onOtherPlayPhaseEnd === 'function')) continue;
+        if (typeof q.hook !== 'function') continue;
+        try {
+          await q.hook('onOtherPlayPhaseEnd', this, p);
+        } catch (e) {
+          /* 技能异常不影响回合推进 */
+          if (typeof console !== 'undefined' && console.warn) {
+            console.warn('[onOtherPlayPhaseEnd]', e);
+          }
+        }
+      }
+    }
+
+    /**
+     * ★「其他角色的出牌阶段开始时」（张松【献图】）广播：
+     *   在 actor 自己的 onPlayPhaseStart 之后调用（此时 actor 的
+     *   playPhaseDamageDealt 已清零、出牌阶段尚未开始任何操作）。
+     */
+    async notifyOtherPlayPhaseStart(actor) {
+      if (!actor || this.aborted || this.over) return;
+      let list = null;
+      if (typeof this.sameTimingOrder === 'function') list = this.sameTimingOrder();
+      if (!Array.isArray(list) || !list.length) list = (this.players || []).slice();
+      for (const q of list) {
+        if (this.aborted || this.over) break;
+        if (!q || q === actor || q.dead) continue;
+        if (!(q.skill && typeof q.skill.onOtherPlayPhaseStart === 'function')) continue;
+        if (typeof q.hook !== 'function') continue;
+        try {
+          await q.hook('onOtherPlayPhaseStart', this, actor);
+        } catch (e) {
+          if (typeof console !== 'undefined' && console.warn) {
+            console.warn('[onOtherPlayPhaseStart]', e);
+          }
         }
       }
     }
@@ -2490,8 +2541,13 @@
       //   翦灭 / 渐营 / 晏如）；角色专属的（剑合 / 三陈）由
       //   skill.onPlayPhaseStart 钩子自己清。
       if (typeof p.resetPlayScoped === 'function') p.resetPlayScoped();
+      // ★【献图】（张松）：「其于此阶段造成的伤害」记账（Game.damage 累加）
+      p.playPhaseDamageDealt = 0;
       const hookPlayStart = p.skill && p.skill.onPlayPhaseStart;
       if (typeof hookPlayStart === 'function') await hookPlayStart(this, p);
+      // ★「其他角色的出牌阶段开始时」（张松【献图】）：在其他角色自己的
+      //   onPlayPhaseStart 之后、出牌阶段正式操作之前逐个询问 / 结算
+      await this.notifyOtherPlayPhaseStart(p);
       if (SGS.log) SGS.log(p.name + '【出牌阶段】开始。');
 
       if (SGS.isDecider(p)) {
@@ -3728,7 +3784,10 @@
           const ally = SGS.aiAlly ? SGS.aiAlly(this, user, target)
             : !!(this.teamMode && typeof this.isTeammate === 'function' &&
               this.isTeammate(user, target));
-          pool = SGS.Zones.stealPool(target, ally);
+          // ★ AI 走 ai.stealPool：队友判定区的【闪电】按局势评估要不要拆
+          pool = (this.ai && typeof this.ai.stealPool === 'function')
+            ? this.ai.stealPool(this, user, target)
+            : SGS.Zones.stealPool(target, ally);
         }
         if (opts.horseOnly) {
           pool = pool.filter((e) => e.zone === 'equip' &&
@@ -5389,6 +5448,13 @@
         ? Infinity : SGS.Equipment.damageCap(target);
       const total = before > cap ? cap : before;
       const capped = before > cap;
+      // ★【献图】（张松）：记录「当前出牌阶段角色」本阶段造成的伤害合计
+      //   （阶段结束时与交给其的牌数比较）。绝情只是失去体力不算造成伤害；
+      //   护甲抵扣不影响伤害点数；铁索传导的每一段都计入同一来源的合计。
+      if (!asLoss && total > 0 && source &&
+          this.phase === 'play' && this.actor === source) {
+        source.playPhaseDamageDealt = (source.playPhaseDamageDealt || 0) + total;
+      }
       // ── ③ 体力变化事件（伤害事件内嵌；流程：体力变化前 → 体力变化时 → 体力变化后）
       //   体力变化前：占位（暂无技能钩子；预留给「扣血前」类效果）
       //   体力变化时：★ 护甲（2026-12-30 新机制）—— 有护甲的角色因「受到伤害」

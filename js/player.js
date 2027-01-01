@@ -426,6 +426,24 @@
       return undefined;
     },
     /**
+     * ★「其他角色的出牌阶段**开始时**」（张松【献图】）：
+     *   Game.phasePlay 在轮到自己出牌阶段开始时（先跑自己的 onPlayPhaseStart），
+     *   再按顺序对其他存活角色调用本钩子；走 player.hook 形式，
+     *   实现签名 (player, game, actor)，actor = 开始出牌阶段的角色。
+     */
+    async onOtherPlayPhaseStart(player, game, actor) {
+      return undefined;
+    },
+    /**
+     * ★「其他角色的出牌阶段**结束时**」（张松【献图】）：
+     *   Game.finishPlayPhase 在该角色出牌阶段收尾时对其他存活角色逐个调用
+     *   （即使 actor 本阶段阵亡、只要对局未结束也照常通知）；
+     *   走 player.hook 形式，实现签名 (player, game, actor)。
+     */
+    async onOtherPlayPhaseEnd(player, game, actor) {
+      return undefined;
+    },
+    /**
      * ★「摸牌阶段**摸牌之前**」（鲁肃【好施】的「多摸两张」）：
      *   Game.phaseDraw 直接以 (game, player, need) 调用；角色返回**本阶段
      *   实际要摸的张数**（返回非数字 / 负数时按原 need 处理）。

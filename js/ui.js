@@ -1067,7 +1067,7 @@
         if (ex.classList) ex.classList.add('hidden');
       });
       this.syncJzLogUI();
-      // ★ 每局回到默认值：AI 托管关闭、【伤逝/渐营】自动摸牌勾选。
+      // ★ 每局回到默认值：AI 托管关闭、【伤逝/渐营/强识】自动摸牌勾选。
       //   放在 bindGame（新开一局的唯一入口）里重置，避免上一局的勾选残留。
       if (SGS.Options) {
         SGS.Options.autoTakeover = false;
@@ -1375,8 +1375,9 @@
     autoSkillNamesOf(player) {
       const titles = String((player && player.skill && player.skill.titles) || '');
       const all = [
-        // 伤逝 / 渐营 / 闭月：到点自动摸牌，勾选语义是「自动摸牌」
-        '伤逝', '渐营', '闭月',
+        // 伤逝 / 渐营 / 闭月 / 强识：到点自动摸牌，勾选语义是「自动摸牌」
+        // （强识默认勾选：使用同类别牌直接摸；取消后每次询问是否摸）
+        '伤逝', '渐营', '闭月', '强识',
         // 洛神：勾选语义是「自动获得牌并重复此流程」（默认勾上）
         '洛神',
         // 称象 / 涯角 / 利驭 / 反馈 / 鬼才 / 归心 / 张角雷击鬼道 / 曹丕行殇放逐：
@@ -1446,7 +1447,7 @@
       if (name) {
         // 伤逝 / 渐营 / 闭月 / 洛神的效果是「自动摸牌」，其余是「到点自动发动」——
         // 标签按技能区分，玩家一眼能看出勾了会怎样。
-        const isDraw = name === '伤逝' || name === '渐营' || name === '闭月';
+        const isDraw = name === '伤逝' || name === '渐营' || name === '闭月' || name === '强识';
         const label = names.join(' / ');
         if (skillLabel) {
           // ★【洛神】的勾选语义只作用于「判定结果有效后是否重复」，
