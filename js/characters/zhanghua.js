@@ -136,16 +136,43 @@
     return SGS.Zones.find(player, card.id);
   }
 
-  /* ── 剑合：把一组牌「重铸」（置入弃牌堆 + 摸一张） ─────────── */
+  /* ── 剑合：把一组牌「重铸」（一次性置入弃牌堆 + 一次性摸等量牌） ─── */
 
   async function reforgeList(game, player, cards) {
-    for (const card of cards) {
-      if (!card) continue;
+    // 2027-01-01：多张牌的重铸改为一次性全部置入弃牌堆、一次性摸等量的牌
+    // （不再逐张「弃一张摸一张」）；发动者与目标（二选一选重铸）共用本函数。
+    const list = (cards || []).filter(Boolean);
+    if (!list.length) return;
+    if (game && game.aborted) return;
+    for (const card of list) {
       await game.presentCard(card, player, { dest: 'showcase', note: '重铸' });
-      // ★ 重铸 = 置入弃牌堆，不算「弃置」（不触发【法箓】）
-      await game.discardConsumed(player, card);
-      const got = await game.drawCards(player, 1);
-      log(player.name + ' 重铸【' + card.name + '】，摸了 ' +
+    }
+    // ★ 重铸 = 置入弃牌堆，不算「弃置」（不触发【法箓】）；
+    //   素材可能来自装备区 → 统一走 removeCard + deck.discard，
+    //   装备牌离手再补结算「失去装备区里的牌」（白银狮子等）。
+    const done = [];
+    const lostEquips = [];
+    for (const card of list) {
+      const entry = (SGS.Zones && SGS.Zones.findConversionCard)
+        ? SGS.Zones.findConversionCard(player, card.id) : null;
+      if (!entry) continue;
+      const removed = player.removeCard(card.id);
+      const zone = player.lastRemovedZone ? player.lastRemovedZone() : null;
+      if (player.clearRemovedZone) player.clearRemovedZone();
+      const real = removed || card;
+      game.deck.discard(real);
+      done.push(real);
+      if (zone && zone.zone === 'equip') lostEquips.push(real);
+    }
+    for (const real of lostEquips) {
+      if (typeof game.onEquipmentLost === 'function') {
+        await game.onEquipmentLost(player, real);
+      }
+    }
+    if (done.length > 0) {
+      if (typeof game.settleHandBelowX === 'function') await game.settleHandBelowX();
+      const got = await game.drawCards(player, done.length);
+      log(player.name + ' 重铸 ' + done.length + ' 张牌（一次性置入弃牌堆），摸了 ' +
         got.length + ' 张牌。', 'sys');
     }
   }
