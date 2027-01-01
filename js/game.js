@@ -609,9 +609,16 @@
         //   同档再按残血优先；非军争模式所有目标同档（0），顺序与旧版一致。
         const tierOf = (p) => (this.ai && typeof this.ai.targetPriority === 'function')
           ? this.ai.targetPriority(user, p) : 0;
+        // ★（AI 优化 · 魔吕布方案③）夺炁目标摊开：魔吕布选单目标时改用
+        //   SGS.MoLvBuAI.targetScore（残血 + 夺炁没拿过 / 能收掉 / 狂搭档
+        //   首伤 / 击杀狂搭档拿全部炁）；其它角色仍按 (hp, maxHp)。
+        const moAI = (SGS.MoLvBuAI && typeof SGS.MoLvBuAI.targetScore === 'function' &&
+          user && typeof user.hasSkill === 'function' && user.hasSkill('夺炁'))
+          ? SGS.MoLvBuAI : null;
+        const sortKey = (p) => (tierOf(p) * 20) +
+          (moAI ? moAI.targetScore(this, user, p, this.ai) : (p.hp || 0));
         pool = pool.slice().sort((a, b) =>
-          (tierOf(a) - tierOf(b)) ||
-          (a.hp || 0) - (b.hp || 0) || (b.maxHp || 0) - (a.maxHp || 0));
+          (sortKey(a) - sortKey(b)) || ((b.maxHp || 0) - (a.maxHp || 0)));
         target = target || pool[0] || targets[0];
         await SGS.sleep(60);
       }

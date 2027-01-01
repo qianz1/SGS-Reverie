@@ -2494,9 +2494,19 @@
         const slot = SGS.Equipment.slotOf(c.type);
         return !!(slot && player.equips && player.equips[slot]);
       };
-      const rankOf = (c) => (dupEquip(c) ? 2.5
-        : deadCard(c) ? 9
-          : (rank[c && c.type] ?? 1));
+      // ★（AI 优化 · 魔吕布方案④）保炁：手里带「炁」的牌是【罡拳】的铺垫素材
+      //   （打出去就把 lastUsedWasQi 翻成 true → 接火杀），弃牌时抵掉 rank（往后排）。
+      //   取值 / 是否启用由 SGS.MoLvBuAI.qiKeepValue 决定（A/B 实测后定的），
+      //   返回 0 即不保；其它角色恒为 0。
+      const qiKeep = (c) => (SGS.MoLvBuAI && typeof SGS.MoLvBuAI.qiKeepValue === 'function')
+        ? Number(SGS.MoLvBuAI.qiKeepValue(player, c) || 0) : 0;
+      const rankOf = (c) => {
+        const base = (dupEquip(c) ? 2.5
+          : deadCard(c) ? 9
+            : (rank[c && c.type] ?? 1));
+        const qk = qiKeep(c);
+        return qk > 0 ? base - qk : base;
+      };
       // ★【藏拙】：本回合未用锦囊时锦囊牌不计入手牌上限，AI 弃牌应优先
       //   从「计入上限」的牌里挑 —— 否则弃了免计牌，有效张数不变，主循环
       //   会再问一次，白白多弃牌。

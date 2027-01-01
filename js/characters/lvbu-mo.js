@@ -271,6 +271,15 @@
 
   function sortKuangCandidates(game, player, others) {
     const ai = game && game.ai;
+    // ★（AI 优化 · 方案②）搭档评分：优先 SGS.MoLvBuAI.kuangTargetScore
+    //   （敌方看「残余炁 / 残血 / 对方卖血技能是负分」，队友只有卖血给牌
+    //   收益够高才值得绑定成「狂」）；模块缺失时退回旧排序。
+    if (SGS.MoLvBuAI && typeof SGS.MoLvBuAI.kuangTargetScore === 'function') {
+      const score = (p) => SGS.MoLvBuAI.kuangTargetScore(game, player, p, ai);
+      return others.slice().sort((a, b) =>
+        (score(b) - score(a)) || (a.hp || 0) - (b.hp || 0) ||
+        (b.maxHp || 0) - (a.maxHp || 0));
+    }
     const isEnemy = (p) => {
       if (ai && typeof ai.isEnemy === 'function') return ai.isEnemy(player, p);
       if (game && game.teamMode && typeof game.isTeammate === 'function') {
@@ -388,6 +397,12 @@
         aiChoice(game, player, scene) {
           if (!game || !player ||
               !SGS.canUseSkillAction(player, '狂魔', scene, game)) return null;
+          // ★（AI 优化 · 方案②）入魔时机：不再有主动技就秒入 —— 本回合
+          //   打得出伤害才入魔（打不出就留到后面的出牌阶段，免得入魔后
+          //   轮末没造成伤害白掉 1 点体力）。夺炁额外回合与正常回合同一判据。
+          if (SGS.MoLvBuAI && typeof SGS.MoLvBuAI.shouldEnterMo === 'function') {
+            return SGS.MoLvBuAI.shouldEnterMo(game, player, game.ai) ? '狂魔' : null;
+          }
           return '狂魔';
         },
         async run(game, player) {
@@ -559,11 +574,20 @@
       allyHp: 1.0,      // 队友被火杀命中掉 1 血的代价
       allyLow: 2.6,     // 队友只剩 1 血（会被打进濒死 / 被收掉）的代价
       allyLord: 3.0,    // 队友是主公（军争）的代价
+      allyKill: 40,     // 会打死队友（含主公）的代价 —— 基本等于「绝不」
+      allyDuoqi: 0.5,   // 打队友也能触发夺炁（队友名下还有炁 → 白拿一张）
       duoqi: 0.6,       // 夺炁：本回合还没被夺炁过的敌人 → 首次伤害白拿一张「炁」
-      kuang: 1.0,       // 狂魔：对「狂」搭档的首次伤害 +1
-      lethal: 0.45,     // 命中即可收掉（hp ≤ 1）
+      kuang: 1.0,       // 已并入伤害点数（对狂搭档首次伤害 +1），旧值保留作参照
+      lethal: 0.45,     // 命中即可收掉（实际掉血 ≥ 其体力）
+      killKuangBase: 1.2,    // 击杀「狂」搭档的基础加成（获得其全部炁 + 重新指定）
+      killKuangPerQi: 0.4,   // 击杀「狂」搭档时每张残余「炁」的加成（最多 4 张初始牌）
+      kuangAdj: 1.0,         // 狂搭档评分的「相邻」加成（罡拳火杀只能打相邻 → +1 伤得打得到）
       maxMat: 1.9       // 素材代价硬上限（再贵就不拆了）
     };
+    // ★（01-01）卖血 / 给牌技能收益表已独立成通用文件 `data/sellblood-values.js`
+    //   （`SGS.SellBloodValues`：称象 / 筹策 / 归心 / 穿屋 / 反馈 / 奸雄 / 放逐 / 真仪·勾陈）；
+    //   本模块的 sellBloodGain 只是转发，数值全部改那个文件。
+    //   沮授【矢北】（本回合首次受伤回 1 血）是「掉血抵扣」不是卖血收益，仍写在 allyHitCost 里。
     // 决斗素材绝不花的锦囊（原实现只排了前 4 种，实测顺手 / 过河 / 乐 / 兵粮也被当素材烧了）
     const AVOID_TRICK = ['wuzhong', 'wuxiekeji', 'taoyuan', 'wugufengdeng',
       'shunshou', 'guohe', 'lebusishu', 'bingliangcunduan'];
@@ -642,22 +666,115 @@
           t.hook('cannotBeTarget', game, player, { type: 'sha' }, 'sha')));
     }
 
-    /** 火杀命中敌人一刀值多少（1 点伤害 + 狂魔加伤 + 夺炁首伤 + 残血可收） */
-    function enemyHitValue(player, t, dmg) {
+    /** 目标名下还剩几张「炁」（未被魔吕布自己拿走的）—— 0 张时夺炁 / 击杀拿炁都不成立 */
+    function qiLeftOf(game, player, t) {
+      if (!game || !player || !t || t.seat == null) return 0;
+      try {
+        return qiLocations(game, t.seat).filter((x) => x && x.card && !ownedBy(player, x.card)).length;
+      } catch (e) { return 0; }
+    }
+
+    /**
+     * 角色挨 dmg 点伤害时「卖血 / 给牌」技能带来的收益 —— **从魔吕布（我方）视角、已按敌我翻转**：
+     *   正 = 打这一下对我方有利；负 = 对我方不利（详情见 `sellBloodGain` 上方注释）。
+     * 数值全部在通用表 `data/sellblood-values.js`（`SGS.SellBloodValues.gain(t, dmg, isFire, ctx)`）：
+     *   称象 0.9/伤、筹策 0.8/伤、反馈 0.6/伤、奸雄 0.7/次、放逐 0.7/次、真仪·勾陈 0.9/次（属性伤 + 有勾陈标记）、
+     *   穿屋 = 0.3 × 张华攻击范围（上限 0.9，穿屋已失则 0）、
+     *   归心 = 每个敌方角色 0.6 − 每个己方其他角色（含魔吕布）0.2，奇数次翻面 −1.0，逐点结算。
+     * 表里的数都是「被打者自己受伤能赚多少」的量级（正数），正负由 `gain()` 按
+     * `ai.isEnemy(魔吕布, t)` 统一翻转：t 是队友 → 正；t 是敌人 → 负。
+     * ctx 带上 game / player，动态项（归心数人头、穿屋看攻击范围）与敌我翻转才拿得到场上信息。
+     */
+    function sellBloodGain(t, dmg, isFire, ctx) {
+      if (!t || typeof t.hasSkill !== 'function' || !(dmg > 0)) return 0;
+      const SV = SGS.SellBloodValues;
+      if (!SV || typeof SV.gain !== 'function') return 0;
+      return SV.gain(t, dmg, isFire, ctx || {});
+    }
+
+    /** 火杀命中敌人一刀值多少（伤害点数 + 夺炁首伤 + 残血可收 + 击杀狂搭档拿全部炁） */
+    function enemyHitValue(game, player, t, dmg) {
       let v = dmg;
-      if (player.kuangActive && String(player.kuangSeat) === String(t.seat) &&
-          !player.kuangDealFirst) v += T.kuang;
       const hit = player.duoqiHitSeats || {};
-      if (!hit[String(t.seat)]) v += T.duoqi;
-      if ((t.hp || 0) <= 1) v += T.lethal;
+      const qiN = qiLeftOf(game, player, t);
+      if (!hit[String(t.seat)] && qiN > 0) v += T.duoqi;     // 名下没炁了就不再白拿
+      const hpLoss = Math.max(0, dmg - Math.max(0, t.armor || 0));
+      if (hpLoss >= (t.hp || 0) && hpLoss > 0) {
+        v += T.lethal;
+        // 狂魔：击杀「狂」搭档 → 一次拿走其名下所有残余「炁」（最多 4 张初始牌）
+        if (player.kuangActive && String(player.kuangSeat) === String(t.seat) && qiN > 0) {
+          v += T.killKuangBase + T.killKuangPerQi * qiN;
+        }
+      }
       return v;
     }
 
-    /** 火杀误伤队友一刀的代价（按伤害点数放大） */
-    function allyHitCost(t, dmg) {
+    /**
+     * 火杀误伤队友一刀的代价（★ 方案① 追加：把队友自身价值算进去）：
+     *   ① 先扣护甲（被护甲吃掉的部分不掉血）→ 掉血 hpLoss；
+     *   ② 【矢北】沮授本回合首次受伤回复 1 点体力 → 首次掉血再减 1；
+     *   ③ 掉血 × 每点代价（1.0；队友 ≤ 1 血 2.6；主公 3.0）；掉血 ≥ 其体力（会打死队友）→ 40；
+     *   ④ 减去卖血 / 给牌技能的队伍收益（sellBloodGain）—— 收益高到盖过掉血时返回负数
+     *      （此时由 evalHuosha 计入「收益」侧，即打队友反而赚）。
+     */
+    function allyHitCost(game, player, t, dmg, isFire) {
+      const armor = Math.max(0, t.armor || 0);
+      let hpLoss = Math.max(0, dmg - armor);
+      if (hpLoss > 0 && typeof t.hasSkill === 'function' && t.hasSkill('矢北') &&
+          !((t.turnDamageCount || 0) > 0)) {
+        hpLoss = Math.max(0, hpLoss - 1);        // 矢北：本回合首次受伤回 1 血
+      }
+      if (hpLoss >= (t.hp || 0)) {
+        if (hpLoss > 0) return T.allyKill;       // 会打死队友 —— 绝不
+        hpLoss = 0;
+      }
       let c = (t.hp || 0) <= 1 ? T.allyLow : T.allyHp;
       if (t.isLord || t.identity === 'lord') c = Math.max(c, T.allyLord);
-      return c * dmg;
+      let cost = hpLoss * c;
+      // 潘淑【威仪】队友：受伤者体力 ≤ 潘淑体力时可令其回复 1 点（每名角色限一次）
+      if (isFire && game) {
+        const pan = (game.players || []).find((p) => p && p !== player && p !== t && !p.dead &&
+          typeof p.hasSkill === 'function' && p.hasSkill('威仪'));
+        if (pan && isEnemyOf(game.ai, player, pan) === false && (pan.hp || 0) >= (t.hp || 0)) {
+          cost = Math.max(0, cost - T.allyHp);   // 潘淑把这一刀回上去
+        }
+      }
+      cost -= sellBloodGain(t, dmg, isFire, { game: game, player: player, ai: game && game.ai });
+      return cost;
+    }
+
+    /**
+     * 火杀期望：相邻每个目标按「能不能落地 + 出手里能当闪的张数（八卦 0.5）」算命中概率；
+     * 命中后按「伤害（1 + 酒 + 藤甲 + 对狂搭档首伤 +1）」（对狂搭档的 +1 同样落在队友身上）。
+     *   · 敌人：enemyHitValue（dmg + 夺炁 + 残血收人头 + 击杀狂搭档拿全部炁）
+     *   · 队友：allyHitCost（护甲 / 矢北 / 卖血技能收益都算进去，可为负 = 反而赚）
+     *           + 魔吕布自己的【夺炁】（打队友首伤同样拿其一张炁）计 allyDuoqi
+     */
+    function evalHuosha(game, player, ai, mat, extraJiu) {
+      const eff = { type: 'huosha', damageType: 'fire', color: mat && mat.color, suit: mat && mat.suit };
+      const adj = adjOf(game, player);
+      const baseDmg = 1 + ((player.jiuBuff || extraJiu) ? 1 : 0);
+      let gain = 0, loss = 0;
+      adj.forEach((t) => {
+        if (!ai || typeof ai.shaLandsOn !== 'function' || !ai.shaLandsOn(player, t, eff)) return;
+        const p = Math.max(0, 1 - Math.min(1, dodgeOf(t)));
+        if (p <= 0) return;
+        const sp = armorOf(t);
+        let dmg = baseDmg + ((sp && sp.fireVulnerable) ? 1 : 0);   // 藤甲：火伤 +1
+        if (player.kuangActive && String(player.kuangSeat) === String(t.seat) &&
+            !player.kuangDealFirst) dmg += 1;                       // 狂魔：对狂搭档首次伤害 +1
+        if (isEnemyOf(ai, player, t)) {
+          gain += p * enemyHitValue(game, player, t, dmg);
+        } else {
+          const c = allyHitCost(game, player, t, dmg, true);
+          if (c >= 0) loss += p * c; else gain += p * (-c);
+          // 夺炁：对队友首次伤害照样拿其一张「炁」（队友名下还有炁才成立）
+          if (!(player.duoqiHitSeats || {})[String(t.seat)] && qiLeftOf(game, player, t) > 0) {
+            gain += p * T.allyDuoqi;
+          }
+        }
+      });
+      return { gain: gain, loss: loss, adj: adj };
     }
 
     /** 装备区 + 手牌里所有装备牌（罡拳火杀的素材候选） */
@@ -706,27 +823,6 @@
       if (!cur) return true;
       if (cur.type === c.type) return true;
       return equipPower(c) >= equipPower(cur);
-    }
-
-    /**
-     * 火杀期望：相邻每个目标按「能不能落地 + 出手里能当闪的张数（八卦 0.5）」
-     * 算命中概率；命中后按 伤害（1 + 酒 + 藤甲） 乘上「敌方收益 / 队友代价」。
-     */
-    function evalHuosha(game, player, ai, mat, extraJiu) {
-      const eff = { type: 'huosha', damageType: 'fire', color: mat && mat.color, suit: mat && mat.suit };
-      const adj = adjOf(game, player);
-      const baseDmg = 1 + ((player.jiuBuff || extraJiu) ? 1 : 0);
-      let gain = 0, loss = 0;
-      adj.forEach((t) => {
-        if (!ai || typeof ai.shaLandsOn !== 'function' || !ai.shaLandsOn(player, t, eff)) return;
-        const p = Math.max(0, 1 - Math.min(1, dodgeOf(t)));
-        if (p <= 0) return;
-        const sp = armorOf(t);
-        const dmg = baseDmg + ((sp && sp.fireVulnerable) ? 1 : 0);   // 藤甲：火伤 +1
-        if (isEnemyOf(ai, player, t)) gain += p * enemyHitValue(player, t, dmg);
-        else loss += p * allyHitCost(t, dmg);
-      });
-      return { gain: gain, loss: loss, adj: adj };
     }
 
     /** 选出最优素材并算净收益（不管 lastUsedWasQi / 出杀次数 —— 那是调用方的事） */
@@ -809,7 +905,10 @@
     /**
      * 决斗动作（lastUsedWasQi = false 时的分支）：
      *   目标：只打「对手手牌【杀】数 ≤ 我方可用杀数」的敌人（对手先出杀，我方
-     *   杀数 ≥ 对方才赢）；优先狂搭档（首次伤害 +1）/ 对方杀少 / 血少。
+     *   杀数 ≥ 对方才赢）；评分（越小越优先）：
+     *     − 击杀「狂」搭档且其名下还有炁 → 一次拿走全部（最多 4 张初始牌）
+     *     − 狂搭档首次伤害 +1 / 夺炁还没拿过的（且其名下还有炁）
+     *     + 对方杀数 × 0.45 + 体力 × 0.3（杀少、血少优先）
      *   素材：排除高价值锦囊；炁锦囊优先（决斗完还能接火杀）→ 闪电 → 铁索 →
      *   其它伤害锦囊；同档按 ai.pickDiscards 的弃牌序位。
      */
@@ -831,15 +930,20 @@
       const shaOf = (t) => (t.hand || []).filter((c) => c && SGS.Cards.isSha(c.type)).length;
       const cand = foes.filter((t) => shaOf(t) <= mySha);
       if (!cand.length) return null;
-      const firstBonus = (t) => (player.kuangActive &&
-        String(player.kuangSeat) === String(t.seat) && !player.kuangDealFirst) ? 0 : 1;
-      cand.sort((a, b) => {
-        const fa = firstBonus(a), fb = firstBonus(b);
-        if (fa !== fb) return fa - fb;
-        const sa = shaOf(a), sb = shaOf(b);
-        if (sa !== sb) return sa - sb;
-        return (a.hp || 0) - (b.hp || 0) || (b.maxHp || 0) - (a.maxHp || 0);
-      });
+      const hitSeats = player.duoqiHitSeats || {};
+      const scoreOf = (t) => {
+        let sc = 0;
+        const qiN = qiLeftOf(game, player, t);
+        const isKuang = player.kuangActive && String(player.kuangSeat) === String(t.seat);
+        const hp = (t.hp || 0) - Math.max(0, t.armor || 0);   // 决斗 1 伤：护甲吃掉则打不死
+        if (isKuang && !player.kuangDealFirst) sc -= 1.0;              // 狂搭档首次 +1 伤
+        if (!hitSeats[String(t.seat)] && qiN > 0) sc -= 0.6;            // 夺炁还没拿过
+        if (isKuang && hp <= 1 && qiN > 0) sc -= (T.killKuangBase + T.killKuangPerQi * qiN);
+        sc += shaOf(t) * 0.45 + (t.hp || 0) * 0.3;
+        return sc;
+      };
+      cand.sort((a, b) => (scoreOf(a) - scoreOf(b)) ||
+        (b.maxHp || 0) - (a.maxHp || 0));
       const target = cand[0];
       const order = (ai && typeof ai.pickDiscards === 'function')
         ? (ai.pickDiscards(player, hand.length) || []) : [];
@@ -857,13 +961,151 @@
       return { mat: ranked[0], target: target };
     }
 
+    /* ══════════════════════════════════════════════════════════════════
+     * ★ 方案②：狂魔入魔时机（b）+ 搭档评分（可考虑卖血 / 给牌队友）
+     * ══════════════════════════════════════════════════════════════════ */
+
+    /**
+     * 本回合能不能造成伤害（入魔判据，夺炁额外回合与正常回合同一口径）：
+     *   ① 罡拳火杀此刻就位（lastUsedWasQi && 火杀净收益达标）或可铺垫（炁牌 → 火杀）；
+     *   ② 罡拳决斗有合格目标（对手杀数 ≤ 我方）；
+     *   ③ 手里有能落地的【杀】（ai.canLandSha）；
+     *   ④ 手里有能放的伤害锦囊（南蛮 / 万箭 / 火攻 / 决斗，canUse.ok 且 trickWorthForTeam）。
+     */
+    function canDealDamageThisTurn(game, player, ai) {
+      if (!game || !player || player.dead || game.over) return false;
+      const A = ai || game.ai;
+      if (nextAction(game, player, A)) return true;
+      if (A && typeof A.canLandSha === 'function' && A.canLandSha(game, player)) return true;
+      const hand = player.hand || [];
+      return hand.some((c) => {
+        if (!c || !SGS.Cards.isTrick(c.type)) return false;
+        if (['nanman', 'wanjian', 'huogong', 'juedou'].indexOf(c.type) < 0) return false;
+        const chk = SGS.Tricks.canUse(game, player, c);
+        if (!chk || !chk.ok) return false;
+        if (A && typeof A.trickWorthForTeam === 'function' && !A.trickWorthForTeam(game, player, c)) return false;
+        return true;
+      });
+    }
+
+    /** 入魔时机：本回合打得出伤害才入魔（打不出就等到后面的出牌阶段） */
+    function shouldEnterMo(game, player, ai) {
+      if (!player || player.kuangActive) return false;
+      return canDealDamageThisTurn(game, player, ai);
+    }
+
+    /**
+     * 狂魔搭档评分（越大越优先）：
+     *   · 敌人：基础 3.0 + 残余炁（击杀一次拿走）×0.18 + 已损体力×0.15
+     *           − 对方卖血收益×0.8（给他 +1 伤 = 送牌）− 军争 targetPriority×0.25 − 矢北 0.4；
+     *   · 队友（仅 ai.isTeammate 认定）：0.6 + 卖血收益×1.5，卖血收益 < 0.4 再 −1.5
+     *           （没卖血能力的不绑）；主公 −2.0；自己 ≤ 2 血 −0.8（怕队友的狂 +1 反噬）；
+     *   · 军争身份未定的（isTeammate 为假）一律 −5（不把不确定的人绑成「狂」）。
+     */
+    function kuangTargetScore(game, player, t, ai) {
+      if (!t || t === player || t.dead || !game) return -99;
+      const A = ai || game.ai;
+      // ★ 相邻加成：魔吕布的【罡拳】火杀只能打相邻角色（全伤害 +1 的收益要靠这一刀打出来），
+      //   实测（2v2 同种子 80 局）：绑非相邻的敌人当「狂」→ 胜率 25%，绑相邻的 → 53%。
+      const adj = (SGS.adjacentPlayers ? (SGS.adjacentPlayers(game, player) || []) : []);
+      const isAdj = adj.indexOf(t) >= 0;
+      const isEnemy = isEnemyOf(A, player, t);
+      if (isEnemy) {
+        let sc = 3.0;
+        const qiN = qiLeftOf(game, player, t);
+        sc += qiN * 0.18;                                   // 击杀后一次拿走其剩余炁
+        sc += Math.max(0, (t.maxHp || 0) - (t.hp || 0)) * 0.15;   // 残血更好击杀
+        // 敌方卖血技 → 给他 +1 伤是送牌：sellBloodGain 对敌人返回负值（他赚 = 我方亏），
+        //   sc 越大越不优先，所以这里是「+= 负值」= 扣分
+        sc += sellBloodGain(t, 1, false, { game: game, player: player, ai: A }) * 0.8;
+        if (A && typeof A.targetPriority === 'function') {
+          const tp = Number(A.targetPriority(player, t));
+          if (isFinite(tp)) sc -= tp * 0.25;
+        }
+        if (typeof t.hasSkill === 'function' && t.hasSkill('矢北')) sc -= 0.4;
+        if (isAdj) sc += T.kuangAdj;
+        return sc;
+      }
+      const isMate = !!(A && typeof A.isTeammate === 'function' && A.isTeammate(player, t));
+      if (!isMate) return -5;                               // 军争身份未定 → 不当狂
+      const sb = sellBloodGain(t, 1, false, { game: game, player: player, ai: A });
+      let sc = 0.6 + sb * 1.5 + (isAdj ? T.kuangAdj : 0);
+      if (sb < 0.4) sc -= 1.5;                              // 没有卖血收益的队友基本不绑
+      if (t.isLord || t.identity === 'lord') sc -= 2.0;     // 主公不绑
+      if ((player.hp || 0) <= 2) sc -= 0.8;                 // 自己残血：怕狂 +1 反噬
+      return sc;
+    }
+
+    /* ══════════════════════════════════════════════════════════════════
+     * ★ 方案③：夺炁目标摊开 + 击杀狂搭档一次拿全部炁
+     *   targetScore：ai.js selectTarget 的 AI 排序里，魔吕布的「单目标选择」
+     *   （杀 / 决斗 / 火攻 / 借刀 …）综合评分（越小越优先）：
+     *     体力（原有口径：残血优先）
+     *     − 1.2  本回合还没夺过炁、且其名下还有炁（摊开伤害，每人都摸一张）
+     *     − 1.5  这一下能收掉（掉血 ≥ 体力，含护甲抵扣）
+     *     − 0.6  狂搭档首次伤害 +1
+     *     − (1.5 + 0.5×残余炁)  能击杀狂搭档 → 一次拿走其全部「炁」（最多 4 张）
+     *   非敌方（军争未定身份）只按体力排，不加任何夺炁分。
+     * ══════════════════════════════════════════════════════════════════ */
+    function targetScore(game, player, t, ai) {
+      if (!t) return 0;
+      let sc = (t.hp || 0);
+      if (!player || player.dead) return sc;
+      const A = ai || (game && game.ai);
+      if (!isEnemyOf(A, player, t)) return sc;
+      const qiN = qiLeftOf(game, player, t);
+      const armor = Math.max(0, t.armor || 0);
+      const hpLoss = Math.max(0, 1 - armor);
+      const lethal = hpLoss >= (t.hp || 0);
+      if (!((player.duoqiHitSeats || {})[String(t.seat)]) && qiN > 0) sc -= 1.2;
+      if (lethal) sc -= 1.5;
+      if (player.kuangActive && String(player.kuangSeat) === String(t.seat)) {
+        if (!player.kuangDealFirst) sc -= 0.6;
+        if (lethal && qiN > 0) sc -= (1.5 + 0.5 * qiN);
+      }
+      return sc;
+    }
+
+    /* ══════════════════════════════════════════════════════════════════
+     * ★ 方案④：pickDiscards 保炁
+     *   qiKeepValue(player, card) > 0 → 弃牌阶段把手里带「炁」的牌往后排
+     *   （抵掉同样数值的 rank：非炁的杀先弃、炁杀留住）。实测决定是否启用，
+     *   由 ai.js pickDiscards 读取；值为 0 即不保。
+     * ══════════════════════════════════════════════════════════════════ */
+    /**
+     * 弃牌阶段是否「保炁」（把手里带「炁」的牌往后排，留给罡拳当铺垫素材）：
+     *   同种子 A/B 200 对 ×4 模式实测（胜局合计）：不保 542 / 保炁（0.9）538
+     *   —— 持平略偏不保（保炁让 2v2 火杀 416→426 次，但胜局没多），按实测取 0（不保）。
+     *   机制保留：`SGS.MoLvBuAI.setQiKeep(v)` 可随时打开（ai.js pickDiscards 动态读）。
+     */
+    let QI_KEEP = 0;
+    function qiKeepValue(player, card) {
+      if (!(QI_KEEP > 0)) return 0;
+      if (!player || !card || card.qi == null) return 0;
+      if (typeof player.hasSkill === 'function' && !player.hasSkill('夺炁')) return 0;
+      return QI_KEEP;
+    }
+
     return {
       nextAction: nextAction,
       fireAction: fireAction,
       duelAction: duelAction,
       evalHuosha: evalHuosha,
       matCost: matCost,
-      equipPower: equipPower
+      equipPower: equipPower,
+      // ★ 方案① 追加：打队友的队友价值评估（卖血技 / 护甲 / 矢北 / 夺炁）
+      sellBloodGain: sellBloodGain,
+      allyHitCost: allyHitCost,
+      // ★ 方案②：入魔时机 + 搭档评分
+      canDealDamageThisTurn: canDealDamageThisTurn,
+      shouldEnterMo: shouldEnterMo,
+      kuangTargetScore: kuangTargetScore,
+      // ★ 方案③：夺炁目标摊开
+      targetScore: targetScore,
+      // ★ 方案④：保炁
+      qiKeepValue: qiKeepValue,
+      setQiKeep: function (v) { QI_KEEP = Number(v) || 0; },
+      getQiKeep: function () { return QI_KEEP; }
     };
   })();
   SGS.MoLvBuAI = MLB_AI;

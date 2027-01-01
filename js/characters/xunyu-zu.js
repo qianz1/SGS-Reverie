@@ -31,6 +31,10 @@
  *       手牌并列最多 / 同名牌并列最多时由对应选择者定：并列最多 → 荀彧选；
  *       并列同名 → 被弃牌的角色选（AI 只在**并列的那几组**里挑弃牌价值最低的
  *       一组，不会拿全手牌最该丢的单张来定组 —— 见 pickSameNameCards）。
+ *       ★ AI 选择（2027-01-01，见 SGS.XunYuZuAI）：
+ *         · ①非目标角色 = 按「多出来的 1 张给谁更值」打分（自己 / 队友 / 敌人）；
+ *         · ②伤害 or 弃牌 = 统一打分（护甲、卖血表、队友代价、同名牌组卡值）；
+ *         · ②并列手牌最多 = 按同一打分取收益最大者（同分偏敌人）。
  *     · 状态：player.dinganGotSeats = { 座位: true }（resetTurnScoped 每回合清）。
  *     · ★ 与【蹈节】在同一张牌上同时触发时（例：自己使用的【无懈可击】正好是
  *       本回合第二次），与荀采 / 荀攸同款：**由玩家选择先发动哪个**，AI 默认
@@ -54,11 +58,11 @@
  *          含自己；绝情这类「失去体力」不算受到伤害）→ 你将手牌**调整**
  *          至体力上限（不足则摸至，超出则弃至 —— 用户口径）。
  *     · 「一名其他角色」不含自己（交给自己的口径不成立）。
- *     · ★ AI 给牌（用户口径 2026-12-28）：交给**队友**时把「颜色最多的那一色」牌
- *       **全部**交出去 —— 同色白回 1 点体力，且张数一旦大于本回合受伤角色数，
- *       手牌会被调整回体力上限（多交不多亏，能给的全给）；这一色凑不满 X 张、
- *       或交出后不会触发手牌调整（多交纯白送）时，只交最该丢的那 X 张。
- *       1v1 这类没有队友的局，只交最该丢的 X 张，不多送。
+ *     · ★ AI 给牌（2027-01-01 优化，见 SGS.XunYuZuAI.funingPlan；取代 12-28 的
+ *       「颜色最多的一色全给」硬编码）：交给谁 / 给多少 / 给哪一色 / 发不发动
+ *       全部按净收益（量纲 1 血 = 1.0、1 张未知牌 = 0.3）枚举取最优 ——
+ *       自己放弃的牌 vs 对队友的用处 / 对敌人的卡值、手牌调整补回的牌、
+ *       同色回血、以及「喂成手牌最多」与定安② 的联动（敌人 +0.45 / 队友 −0.40）。
  *
  *   蹈节（宗族技，锁定技）
  *     · 每回合（所有角色每回合，resetTurnScoped 清 daoJieUsed）首次使用
@@ -162,7 +166,9 @@
   /**
    * 选一名「非目标角色」：不在目标里、本回合还没因定安摸过。
    * ★ 候选里**包括荀彧自己**（用户口径：非目标角色可以是自己 → 自己摸两张）。
-   * 真人从候选里点一名（只有一名则直接用）；AI 优先队友，没有队友时选自己。
+   * 真人从候选里点一名（只有一名则直接用）。
+   * ★ AI（2027-01-01 优化，取代旧「优先队友、无队友选自己」的硬编码）：
+   *   按「多出来的这 1 张给谁更值」打分 —— 见 SGS.XunYuZuAI.mateScore。
    */
   async function pickDinganMate(game, player, targets) {
     const pool = (game.players || []).filter((p) =>
@@ -177,12 +183,14 @@
       });
       if (pick) return pick;
     }
-    const ally = pool.find((p) => p !== player && isAlly(game, player, p));
-    if (ally) return ally;
+    if (SGS.XunYuZuAI && typeof SGS.XunYuZuAI.pickDinganMate === 'function') {
+      const picked = SGS.XunYuZuAI.pickDinganMate(game, player, pool);
+      if (picked) return picked;
+    }
     return pool.indexOf(player) >= 0 ? player : pool[0];
   }
 
-  /** 手牌最多的其他角色（并列最多时由荀彧选；AI 优先敌人） */
+  /** 手牌最多的其他角色（并列最多时由荀彧选；AI 按 SGS.XunYuZuAI.dinganValue 取收益最大） */
   async function pickDinganVictim(game, player) {
     const others = aliveOthers(game, player);
     if (!others.length) return null;
@@ -196,6 +204,10 @@
         noCancel: true
       });
       if (pick) return pick;
+    }
+    if (SGS.XunYuZuAI && typeof SGS.XunYuZuAI.pickDinganVictim === 'function') {
+      const picked = SGS.XunYuZuAI.pickDinganVictim(game, player, pool);
+      if (picked) return picked;
     }
     const foe = pool.find((p) => !isAlly(game, player, p));
     return foe || pool[0];
@@ -267,17 +279,18 @@
     return res.cards.length;
   }
 
-  /** AI：伤害还是弃牌？（敌方先砍，队友则只拆牌） */
+  /**
+   * AI：伤害还是弃牌？（2027-01-01 优化：统一打分，见 SGS.XunYuZuAI.dinganValue）
+   *   —— 伤害分 = 削血 / 击杀 / 打队友的代价 / 护甲抵扣 / 卖血表；
+   *      弃牌分 = 被弃那组同名牌的卡值（队友取负）。
+   *   旧的「敌方手牌≥2 就弃牌、队友一律弃牌」硬编码已移除（弃 1 张换 1 点伤害血亏）。
+   */
   function aiDinganChoice(game, player, victim) {
     if (!victim) return 'damage';
-    const ally = isAlly(game, player, victim);
-    const hand = (victim.hand || []).length;
-    if (ally) return 'discard';
-    // 手牌很少 / 没牌可弃 → 直接砍
-    if (hand < 2) return 'damage';
-    // 残血敌人优先补刀，否则拆掉他最多的同名牌
-    if (victim.hp <= 1) return 'damage';
-    return 'discard';
+    if (SGS.XunYuZuAI && typeof SGS.XunYuZuAI.dinganValue === 'function') {
+      return SGS.XunYuZuAI.dinganValue(game, player, victim).mode;
+    }
+    return (victim.hand || []).length ? 'discard' : 'damage';
   }
 
   async function dingan(player, game, user, card, info) {
@@ -363,79 +376,22 @@
 
   /* ── 抚宁 ───────────────────────────────────────────────── */
 
-  /** AI：这一轮要不要发动抚宁？ */
-  function aiWantsFuning(game, player, X) {
-    const total = cardCount(player);
-    if (total < X) return false;
-    const hand = (player.hand || []).length;
-    const maxHp = player.maxHp || 3;
-    const damaged = (game.turnDamagedSeats && game.turnDamagedSeats.size) || 0;
-    // ① 能凑出同色 X 张 → 白回 1 点体力，值得
-    const pool = (player.hand || []).slice();
-    const reds = pool.filter((c) => colorOf(c) === 'red').length;
-    const blacks = pool.length - reds;
-    if (reds >= X || blacks >= X) return true;
-    // ② 交的牌数能超过「本回合受伤角色数」且手牌偏低 → 换一次调整
-    if (X > damaged && hand <= maxHp) return true;
-    // ③ 手牌明显超出体力上限 → 顺手甩出去
-    if (hand > maxHp + 1) return true;
-    return false;
-  }
-
-  /** 按 AI 弃牌估值排序：最该丢的排在最前（与弃牌阶段同一口径） */
-  function byDiscardValue(game, player, pool) {
-    const out = pool.slice();
-    if (!out.length || !game || !game.ai ||
-        typeof game.ai.pickDiscards !== 'function') return out;
-    const ids = game.ai.pickDiscards(player, (player.hand || []).length) || [];
-    const rank = new Map();
-    ids.forEach((id, i) => rank.set(String(id), i));
-    const rankOf = (c) => {
-      const k = String(c && c.id);
-      return rank.has(k) ? rank.get(k) : 999;    // 装备牌不在弃牌序列里 → 排最后
-    };
-    out.sort((a, b) => rankOf(a) - rankOf(b));
-    return out;
-  }
-
   /**
-   * AI 选【抚宁】要交的牌（用户口径 2026-12-28）。
-   * ★ 交给**队友**：取手牌里「颜色最多的那一色」，把这一色**全部**交出去
-   *   —— 同色 → 白回 1 点体力；张数大于本回合受伤角色数时还会把手牌调整回
-   *   体力上限（调整是「恰好调到上限」，所以这一色交多少都不影响自己最后的
-   *   手牌数，能给的全给）。
-   *   · 这一色凑不满 X 张 → 换另外一色试；两色都不够 → 走兜底。
-   *   · 这一色张数 ≤ 受伤角色数（交出后不会触发手牌调整）→ 只交最该丢的 X 张，
-   *     剩下的留在手里，多交纯白送。
-   * ★ 交给敌人（1v1 之类没有队友的局）：只交最该丢的 X 张，不多送。
-   * ★ 兜底（凑不出同色 X 张）：手牌按弃牌价值从低到高取 X 张，不够再动装备。
+   * ★ AI 抚宁（2027-01-01 优化，取代 2026-12-28 的「颜色最多的一色全给」硬编码）：
+   *   「交给谁 / 给多少 / 给哪一色 / 发不发动」全部由 SGS.XunYuZuAI.funingPlan
+   *   按统一净收益决定（量纲：1 点体力 = 1.0，1 张未知牌 = 0.3）：
+   *     · 手牌调整（给 > 本回合受伤角色数）：自己手牌补回体力上限 → 每补 1 张 +0.3；
+   *     · 同色回血：按当前体力 0 / 1 / 2 / ≥3 分别值 3.5 / 2.0 / 1.2 / 0.8；
+   *     · 队友：看「这张牌对队友的用处 − 自己舍不得」；
+   *     · 敌人：看「喂低价值牌换定安② 落到他头上」的联动，扣掉牌值；
+   *     · 把队友喂成「唯一手牌最多」要扣定安反噬分。
+   *   旧函数（aiWantsFuning / pickAiFuningCards / byDiscardValue）已删除。
    */
-  function pickAiFuningCards(game, player, X, toAlly) {
-    const hand = (player.hand || []).slice();
-    const equips = (SGS.Equipment && typeof SGS.Equipment.allCards === 'function')
-      ? (SGS.Equipment.allCards(player) || []) : [];
-    if (toAlly) {
-      const damaged = (game.turnDamagedSeats && game.turnDamagedSeats.size) || 0;
-      const tally = { red: [], black: [] };
-      hand.forEach((c) => {
-        const k = colorOf(c);
-        if (k) tally[k].push(c);
-      });
-      // 颜色最多的一色（并列时优先红：红牌更耐打，交给队友不算亏）
-      const order = tally.red.length >= tally.black.length
-        ? ['red', 'black'] : ['black', 'red'];
-      for (const color of order) {
-        const batch = byDiscardValue(game, player, tally[color]);
-        if (batch.length < X) continue;              // 这一色凑不满，换另一色
-        // 张数 > 受伤角色数 → 手牌会调整回体力上限，交多少都不亏 → 全给
-        if (batch.length > damaged) return batch.slice();
-        return batch.slice(0, X);                    // 不触发调整 → 只交够数
-      }
-    }
-    // 兜底：手牌挑最该丢的 X 张（凑不出同色 → 回不了血，尽量少亏），不够再动装备
-    const out = byDiscardValue(game, player, hand).slice(0, X);
-    if (out.length < X) out.push.apply(out, equips.slice(0, X - out.length));
-    return out;
+  function aiWantsFuning(game, player, X) {
+    const plan = (SGS.XunYuZuAI && typeof SGS.XunYuZuAI.funingPlan === 'function')
+      ? SGS.XunYuZuAI.funingPlan(game, player, X) : null;
+    return !!(plan && plan.net > 0 && plan.target && plan.cards &&
+      plan.cards.length >= X);
   }
 
   /** 把手牌弃至 / 摸至目标张数 */
@@ -486,6 +442,7 @@
     }
 
     let yes = false;
+    let plan = null;                 // AI：交给谁 / 给什么牌 / 净收益（SGS.XunYuZuAI.funingPlan）
     if (SGS.isDecider(player)) {
       yes = await game.askOptional(player, {
         name: '抚宁', context: 'funing',
@@ -494,12 +451,16 @@
           '张数大于本回合受到过伤害的角色数则你把手牌调整至体力上限。',
         yes: '发动', no: '不发动'
       });
+    } else if (SGS.XunYuZuAI && typeof SGS.XunYuZuAI.funingPlan === 'function') {
+      plan = SGS.XunYuZuAI.funingPlan(game, player, X);
+      yes = !!(plan && plan.net > 0 && plan.target && plan.cards &&
+        plan.cards.length >= X);
     } else {
       yes = aiWantsFuning(game, player, X);
     }
     if (!yes || game.aborted || game.over || player.dead) return;
 
-    // ① 选目标：一名其他角色（真人点选；AI 优先队友）
+    // ① 选目标：一名其他角色（真人点选；AI 用 funingPlan 选出的 target）
     const others = aliveOthers(game, player);
     if (!others.length) {
       log('【抚宁】：没有其他角色可以接收。', 'sys');
@@ -513,7 +474,7 @@
         noCancel: true
       });
     }
-    if (!target) target = others.find((p) => isAlly(game, player, p)) || others[0];
+    if (!target) target = (plan && plan.target) || others[0];
     if (!target) return;
 
     // ② 选牌：至少 X 张，可含装备区（上限 = 手里 + 装备的全部）
@@ -537,10 +498,13 @@
         if (c && cards.indexOf(c) < 0) cards.push(c);
       });
     } else {
-      // AI：交给队友时把「颜色最多的那一色」全部交出去（同色白回 1 血；
-      //     张数超过本回合受伤角色数还会把手牌摸回体力上限 → 多交不多亏）
-      const toAlly = target !== player && isAlly(game, player, target);
-      const pick = pickAiFuningCards(game, player, X, toAlly);
+      // ★ AI（2027-01-01 优化）：给哪些牌由 funingPlan 统一按净收益选好
+      //   （同一目标下同色 / 混色 / 含装备 的批次全枚举，含队友牌值 / 定安联动）
+      const pick = (plan && plan.target === target && plan.cards)
+        ? plan.cards
+        : ((SGS.XunYuZuAI && typeof SGS.XunYuZuAI.funingPlan === 'function')
+          ? ((SGS.XunYuZuAI.funingPlan(game, player, X, target) || {}).cards || [])
+          : []);
       pick.forEach((c) => {
         if (c && cards.indexOf(c) < 0) cards.push(c);
       });
@@ -697,6 +661,432 @@
     }
     return true;
   }
+
+  /* ======================================================================
+   * 族荀彧专属 AI：SGS.XunYuZuAI（2027-01-01）
+   *   定安① 选「非目标角色」（多出来的 1 张给谁）
+   *   定安② 手牌最多者：伤害 or 弃同名牌；并列最多时挑谁
+   *   抚宁   交给谁 / 给多少 / 给哪一色 / 发不发动（全部按净收益）
+   *   （蹈节在 js/clanskills/daojie.js 统一实现，AI 口径未改）
+   *
+   * ★ 量纲（与 data/sellblood-values.js 的卖血表同源）：1 点体力 = 1.0；
+   *   1 张未知牌 = 0.3 —— 卖血表里称象 0.9 / 筹策 0.8 高于单张，是因为它们
+   *   附带选牌 / 天妒判红给先辅角色两张等额外收益。下面的卡值、代价、收益
+   *   全部用同一套量纲，返回的都是「我方（荀彧一方）的收益」：正 = 赚、负 = 亏。
+   *
+   * ① 定安②（dinganValue）：伤害分 vs 弃牌分，取大者
+   *    伤害分（敌方） = 扣护甲后的 hpLoss × 1.0 + 打进濒死/击杀 +1.5 − own(卖血表)
+   *                    （own = 对方受伤自身能赚的：曹操有牌伤害 0.7 → 打曹操只剩 0.3；
+   *                      定安的伤害是技能伤害、无牌可拿 → 传 noCard: true，曹操奸雄只摸 1 张
+   *                      = 0.3 → 打曹操 0.7、队友曹操 −0.7（2 杀 −0.6 就不打，改弃牌）；
+   *                      护甲全挡 → hpLoss 0，只剩 −own；张华穿屋等按表扣）
+   *    伤害分（队友） = own − hpLoss × 代价（1 血 1.0 / 2 血 1.4 / 1 血 2.6 /
+   *                    主公 3.0 / 致死 40）→ 队友曹操便宜，队友残血很贵
+   *    弃牌分         = 被弃那组同名牌的 Σ 卡值（并列组按「被弃者会挑最低的一组」估）；
+   *                    敌方取正、队友取负。→ 弃 1 张(0.3) 换 1 点伤害(1.0) 不再发生；
+   *                    弃 4 杀(1.2) / 3 桃(1.35) 才值得弃牌。
+   *    弃牌分 ≥ 伤害分 → 弃牌（并列偏向弃牌：不触发卖血 / 受伤后技能）。
+   *
+   * ② 定安② 受害者（pickDinganVictim）：并列手牌最多时按「① 的最佳收益」取最大，
+   *    同分偏敌人。
+   *
+   * ③ 定安①（mateScore）：多出来的 1 张给谁 ——
+   *    自己：手牌 < 体力上限 0.42 / 刚好 = 上限 0.32 / 溢出 0.20；
+   *    队友：0.30 +（手牌 < 体力 0.08）−（给了就成唯一手牌最多 0.25 定安反噬）；
+   *    敌人：−1.5。
+   *
+   * ④ 抚宁（funingPlan）：对每个候选目标 × 每套候选批次（红 / 黑 / 全部含装备）
+   *    按净收益挑最优（给 n 张，n 从 X 枚举到池子全满）：
+   *      · 自己失去的牌：卡值（队友视角换成「这张牌对队友的用处」）
+   *      · 队友：+（对队友用处 − 自己舍不得）；队友手牌+1 ≤ 体力 → 拿得住 +0.06，
+   *        否则 −0.08；队友技能额外加成（强识同类别 +0.15 / 龙魂♥ +0.15 /
+   *        咆哮的杀 +0.06 / 奇策 +0.05）
+   *      · 敌人：−（自己舍不得 + 对敌人的卡值）→ 只剩低价值牌（闪电 0.05、
+   *        借刀 0.14、铁索 0.18、多余装备 0.24…）才可能送
+   *      · 手牌调整（给牌数 > 本回合受伤角色数）：自己手牌补回体力上限 →
+   *        每补 1 张 +0.3（「给越多越赚」的来源；给得少但会触发调整时更明显）
+   *      · 同色回血：hp 0 / 1 / 2 / ≥3 时分别值 3.5 / 2.0 / 1.2 / 0.8
+   *      · 定安联动（topInfo，比较对象 = 除荀彧和目标外的存活者手牌最多者）：
+   *        敌人「喂」成手牌最多（并列也算，并列时定安② 会挑敌人）+0.45；
+   *        队友被喂成唯一手牌最多（给之前不是）−0.40
+   *    净收益 > 0 才发动。军争按「T 是队友的后验概率 q」做期望加权：
+   *      q × 队友口径净收益 + (1 − q) × 敌人口径净收益（同一批牌分别按两种口径算，
+   *      候选批次 = 两种口径各自排好序的前缀；非军争 q ∈ {0, 1} → 退化成纯分支）。
+   *      开局主忠后验只有 0.25 这种「大概率不是队友」的猜测期，不会满额兑现队友
+   *      加成 / 定安联动，只有回血 / 补到上限这种硬收益才给；q ≥ 0.6 记 ally 供日志。
+   * ====================================================================== */
+  const XY_AI = (function () {
+    const CFG = {
+      hp: 1.0,                  // 1 点体力
+      card: 0.3,                // 1 张未知牌（与 sellblood-values.js 同量纲）
+      enemyKill: 1.5,           // 敌方被打进濒死 / 击杀
+      allyKill: 40,
+      allyHit: { hp: 1.0, low2: 1.4, low1: 2.6, lord: 3.0 },
+      healAt: [3.5, 2.0, 1.2, 0.8],   // 回复 1 点体力的价值：hp 0 / 1 / 2 / ≥3
+      mate: {
+        self: 0.32, selfNeed: 0.42, selfFull: 0.20,
+        ally: 0.30, allyRoom: 0.08, allyTop: 0.25, enemy: -1.5
+      },
+      funing: {
+        allyTop: 0.40,          // 把队友喂成唯一手牌最多 → 定安② 反噬
+        enemyTop: 0.45,         // 把敌人喂成手牌最多 → 定安② 落到他头上
+        allyRoom: 0.06,         // 队友拿得住（手牌 +1 ≤ 体力）
+        allyOverflow: -0.08,    // 队友拿了要弃
+        blend: true             // 军争按「队友概率 q」期望加权（见 funingPlan）
+      },
+      allyProb: 0.6             // 军争：主忠后验 ≥ 0.6 才当队友
+    };
+    /* 卡值（hp 量纲，1 张未知牌 = 0.3）：好牌略高于 0.3，废牌远低于 0.3 */
+    const CARD_VAL = {
+      tao: 0.45, wuzhong: 0.45, shunshou: 0.38, guohe: 0.38,
+      juedou: 0.36, wanjian: 0.34, nanman: 0.34, taoyuan: 0.34,
+      huogong: 0.34, chubuyi: 0.34,
+      shan: 0.33, jiu: 0.32, sha: 0.30, huosha: 0.30, leisha: 0.30,
+      wuxiekeji: 0.30, wugufengdeng: 0.30,
+      lebusishu: 0.22, bingliangcunduan: 0.22,
+      tiesuolianhuan: 0.18, jiedaosharen: 0.14,
+      shandian: 0.05
+    };
+    const EQUIP_VAL = 0.24;
+
+    function cardVal(c) {
+      if (!c) return 0;
+      const C = SGS.Cards || {};
+      const t = c.type;
+      if (typeof C.isEquip === 'function' && C.isEquip(t)) return EQUIP_VAL;
+      if (Object.prototype.hasOwnProperty.call(CARD_VAL, t)) return CARD_VAL[t];
+      if (typeof C.isDelayed === 'function' && C.isDelayed(t)) return 0.2;
+      return CFG.card;
+    }
+
+    /** 这张牌对角色 T 的「技能额外用处」（队友加、敌人同样加 → 送给敌人更亏） */
+    function skillCardBonus(T, card) {
+      if (!T || !card || typeof T.hasSkill !== 'function') return 0;
+      const C = SGS.Cards || {};
+      let b = 0;
+      if (T.hasSkill('强识') && T.qiangshiCategory && typeof C.categoryOf === 'function' &&
+          C.categoryOf(card.type) === T.qiangshiCategory) b += 0.15;
+      if (T.hasSkill('龙魂') && card.suit === '\u2665') b += 0.15;
+      if (T.hasSkill('咆哮') && /sha$/.test(String(card.type || ''))) b += 0.06;
+      if (T.hasSkill('奇策')) b += 0.05;
+      return b;
+    }
+
+    /** 这张牌交到队友 T 手里值多少（卡值 + 技能加成 + 拿不拿得住） */
+    function allyCardVal(T, card) {
+      let v = cardVal(card);
+      if (!T || !card) return v;
+      v += skillCardBonus(T, card);
+      const handN = (T.hand || []).length;
+      const cap = Math.max(0, T.hp || 0);
+      if (handN + 1 <= cap) v += CFG.funing.allyRoom;
+      else v += CFG.funing.allyOverflow;
+      return v;
+    }
+
+    /** 军争按身份后验、其他模式按公开阵营：T 是队友的概率（0~1） */
+    function allyProb(game, player, other) {
+      if (!other || other === player) return 1;
+      if (!game || !game.identityMode) return isAlly(game, player, other) ? 1 : 0;
+      const ai = game.ai;
+      const JZ = SGS.Junzheng;
+      const campOf = (r) => (JZ && typeof JZ.campOf === 'function') ? JZ.campOf(r) : r;
+      const myCamp = campOf(player.identity || '');
+      if (myCamp === 'renegade') return 0;
+      let known = null;
+      if (other.identity === 'lord' || other.isLord) known = 'lord';
+      else if (other.identityRevealed && other.identity) known = other.identity;
+      else if (other.dead) known = other.identity || null;
+      if (!known && ai && typeof ai.knownRole === 'function') known = ai.knownRole(player, other);
+      if (known) return campOf(known) === myCamp ? 1 : 0;
+      const p = (ai && typeof ai.beliefProbs === 'function') ? ai.beliefProbs(player, other) : null;
+      if (!p) return 0;
+      if (myCamp === 'lord') return (p.lord || 0) + (p.loyal || 0);
+      if (myCamp === 'rebel') return p.rebel || 0;
+      return 0;
+    }
+
+    /** 给对方 T 喂 addHandN 张手牌后，T 在定安②（手牌最多的其他角色）里的位置 */
+    function topInfo(game, player, T, addHandN) {
+      const rest = ((game && game.players) || []).filter((p) =>
+        p && !p.dead && p !== player && p !== T);
+      if (!rest.length) {
+        // 只有荀彧和 T 两人（1v1）：定安② 只能落到 T 头上，给牌不改变目标
+        return { before: false, after: false, geBefore: false, geAfter: false, maxOther: 0 };
+      }
+      let mx = 0;
+      rest.forEach((p) => { mx = Math.max(mx, (p.hand || []).length); });
+      const before = (T.hand || []).length;
+      const after = before + Math.max(0, addHandN || 0);
+      return {
+        before: before > mx, after: after > mx,
+        geBefore: before >= mx, geAfter: after >= mx,
+        maxOther: mx
+      };
+    }
+
+    /**
+     * 卖血表：受害者 t 自己受伤 1 点能赚多少（量纲与卡值一致；无表/无技能 → 0）。
+     * ★ 定安的伤害是技能伤害（没有「造成伤害的牌」）→ 传 noCard: true：
+     *   曹操【奸雄】只能摸 1 张（0.3）而拿不到牌（有牌时表里是 0.7），
+     *   否则会把「打曹操」估得比实际便宜 0.4（队友曹操被多打、敌人曹操被少打）。
+     */
+    function sellOwn(game, player, victim) {
+      try {
+        if (SGS.SellBloodValues && typeof SGS.SellBloodValues.own === 'function') {
+          const v = Number(SGS.SellBloodValues.own(victim, 1, false,
+            { game: game, player: player, ai: game && game.ai, noCard: true }));
+          return isFinite(v) ? v : 0;
+        }
+      } catch (e) { /* 卖血表异常不影响定安决策 */ }
+      return 0;
+    }
+
+    /* ── ① 定安②：伤害 vs 弃牌 ─────────────────────────────── */
+
+    /** 手牌里「最多的同名牌」分组；并列时按被弃者会挑的最低卡值组估 */
+    function bestSameNameValue(hand) {
+      const buckets = Object.create(null);
+      (hand || []).forEach((c) => {
+        const n = cardNameOf(c);
+        if (!n) return;
+        (buckets[n] || (buckets[n] = [])).push(c);
+      });
+      const names = Object.keys(buckets);
+      if (!names.length) return null;
+      const max = Math.max.apply(null, names.map((n) => buckets[n].length));
+      let minSum = Infinity;
+      names.forEach((n) => {
+        if (buckets[n].length !== max) return;
+        let s = 0;
+        buckets[n].forEach((c) => { s += cardVal(c); });
+        if (s < minSum) minSum = s;
+      });
+      if (!isFinite(minSum)) return null;
+      return { max: max, value: minSum };
+    }
+
+    /**
+     * 定安② 对 victim 的两种处理打分（我方视角收益）。
+     * @returns { mode:'damage'|'discard', dmg:number, disc:number, best:number }
+     */
+    function dinganValue(game, player, victim) {
+      const out = { mode: 'damage', dmg: 0, disc: 0, best: 0 };
+      if (!victim) return out;
+      const ally = isAlly(game, player, victim);
+      const hand = victim.hand || [];
+      const own = sellOwn(game, player, victim);
+      const hp = victim.hp || 0;
+      const armor = Math.max(0, victim.armor || 0);
+      const hpLoss = Math.max(0, 1 - Math.min(armor, 1));
+      if (ally) {
+        let coef = CFG.allyHit.hp;
+        if (hpLoss > 0 && hp - hpLoss <= 0) coef = CFG.allyKill;
+        else if (hp <= 1) coef = CFG.allyHit.low1;
+        else if (victim.isLord || victim.identity === 'lord') coef = CFG.allyHit.lord;
+        else if (hp <= 2) coef = CFG.allyHit.low2;
+        out.dmg = own - hpLoss * coef;
+      } else {
+        let s = hpLoss * CFG.hp - own;
+        if (hpLoss > 0 && hp - hpLoss <= 0) s += CFG.enemyKill;
+        out.dmg = s;
+      }
+      const grp = hand.length ? bestSameNameValue(hand) : null;
+      if (grp) out.disc = ally ? -grp.value : grp.value;
+      out.best = grp ? Math.max(out.dmg, out.disc) : out.dmg;
+      // 没牌可弃 → 只能伤害；弃牌分 ≥ 伤害分 → 弃牌（并列时躲开卖血 / 受伤后技能）
+      //   （1e-9 容差：1.0 − 0.7 = 0.30000000000000004 这种浮点误差按并列处理）
+      out.mode = (grp && out.disc >= out.dmg - 1e-9) ? 'discard' : 'damage';
+      return out;
+    }
+
+    /** 定安② 手牌并列最多：按 dinganValue 的最佳收益挑；同分偏敌人 */
+    function pickDinganVictim(game, player, pool) {
+      let best = null, bs = -Infinity;
+      (pool || []).forEach((p) => {
+        const r = dinganValue(game, player, p);
+        let s = r.best;
+        if (s === bs && best && !isAlly(game, player, p) && isAlly(game, player, best)) {
+          s += 1e-6;
+        }
+        if (s > bs) { bs = s; best = p; }
+      });
+      return best;
+    }
+
+    /* ── ② 定安①：选非目标角色（多出来的 1 张给谁）────────────── */
+
+    function mateScore(game, player, p) {
+      if (!p) return -Infinity;
+      if (p === player) {
+        const hand = (player.hand || []).length;
+        const maxHp = player.maxHp || 3;
+        if (hand < maxHp) return CFG.mate.selfNeed;
+        if (hand >= maxHp + 1) return CFG.mate.selfFull;
+        return CFG.mate.self;
+      }
+      if (isAlly(game, player, p)) {
+        let v = CFG.mate.ally;
+        if ((p.hand || []).length < (p.hp || 0)) v += CFG.mate.allyRoom;
+        const t = topInfo(game, player, p, 1);
+        if (t.after && !t.before) v -= CFG.mate.allyTop;
+        return v;
+      }
+      return CFG.mate.enemy;
+    }
+
+    function pickDinganMate(game, player, pool) {
+      let best = null, bs = -Infinity;
+      (pool || []).forEach((p) => {
+        const s = mateScore(game, player, p);
+        if (s > bs) { bs = s; best = p; }
+      });
+      return best;
+    }
+
+    /* ── ③ 抚宁：给谁 / 给多少 / 给哪一色 ───────────────────── */
+
+    function healWorth(player) {
+      const hp = (player && player.hp) || 0;
+      if (hp <= 0) return CFG.healAt[0];
+      if (hp === 1) return CFG.healAt[1];
+      if (hp === 2) return CFG.healAt[2];
+      return CFG.healAt[3];
+    }
+
+    /** 单张牌的「给牌代价」：队友 = 自己舍不得 − 队友用处；敌人 = 自己舍不得 + 对方得益 */
+    function giveCost(T, c, ally) {
+      const ov = cardVal(c);
+      if (ally) return ov - allyCardVal(T, c);
+      return ov + cardVal(c) + skillCardBonus(T, c);
+    }
+
+    /** 给 T 这组牌的净收益（我方视角） */
+    function planNet(game, player, T, ally, cards, hand, damaged, heal, maxHp) {
+      const n = cards.length;
+      const handCount = hand.length;
+      let handN = 0;
+      cards.forEach((c) => { if (hand.indexOf(c) >= 0) handN++; });
+      const adjust = n > damaged;
+      let net = 0;
+      cards.forEach((c) => {
+        const ov = cardVal(c);
+        if (ally) net += allyCardVal(T, c) - ov;
+        else net -= (ov + cardVal(c) + skillCardBonus(T, c));
+      });
+      // 手牌调整（给牌数 > 本回合受伤角色数）→ 手牌恰好调到体力上限
+      if (adjust) {
+        const after = handCount - handN;
+        if (after < maxHp) net += (maxHp - after) * CFG.card;
+      }
+      // 同色 → 回 1 点体力（自己回，与交给谁无关）
+      const colors = cards.map(colorOf);
+      const same = colors.length > 0 && colors[0] &&
+        colors.every((x) => x === colors[0]);
+      if (same) net += heal;
+      // 定安② 联动（手牌最多）
+      const t = topInfo(game, player, T, handN);
+      let top = 0;
+      if (ally) {
+        if (t.after && !t.before) top = -CFG.funing.allyTop;
+      } else {
+        if (t.geAfter && !t.geBefore) top = CFG.funing.enemyTop;
+      }
+      net += top;
+      return { net: net, handN: handN, adjust: adjust, same: same, top: top };
+    }
+
+    /**
+     * 抚宁的 AI 总决策：对每个候选目标 × 每套候选批次（红 / 黑 / 全部含装备）
+     * × 每个给牌数 n（从 X 到池子全满）算净收益，返回最优方案。
+     * @param {object} onlyTarget 可选：只评这一个目标（真人已选定目标时的兜底）
+     * @returns { target, ally, prob, cards, net, adjust, same, top } | null
+     */
+    function funingPlan(game, player, X, onlyTarget) {
+      if (!game || !player || player.dead || !(X >= 1)) return null;
+      const hand = (player.hand || []).slice();
+      const equips = (SGS.Equipment && typeof SGS.Equipment.allCards === 'function')
+        ? (SGS.Equipment.allCards(player) || []) : [];
+      if (hand.length + equips.length < X) return null;
+      const maxHp = player.maxHp || 3;
+      const damaged = (game.turnDamagedSeats && game.turnDamagedSeats.size) || 0;
+      const heal = healWorth(player);
+      let targets = aliveOthers(game, player);
+      if (onlyTarget) targets = targets.filter((p) => p === onlyTarget);
+      let best = null;
+      const pools = [
+        hand.filter((c) => colorOf(c) === 'red'),
+        hand.filter((c) => colorOf(c) === 'black'),
+        hand.concat(equips)
+      ];
+      targets.forEach((T) => {
+        const prob = allyProb(game, player, T);
+        const ally = prob >= CFG.allyProb;
+        // ★ 军争期望值口径：把牌交给 T 的净收益按「T 是队友的概率 q」加权：
+        //   q × 队友口径收益 + (1 − q) × 敌人口径收益（同样的牌、同样的回血 /
+        //   调整 / 定安联动项，只换「这张牌给对方值多少」的算法）。
+        //   非军争 q ∈ {0, 1} → 退化成纯队友 / 纯敌人分支，与逐张排序完全等价；
+        //   军争开局 q = 0.25 这类「多数可能是敌人」的猜测期，就不会满额兑现
+        //   队友加成 / 敌人联动，只有收益足够硬（残血回血、补到上限）才给。
+        const q = CFG.funing.blend ? Math.max(0, Math.min(1, prob)) : (ally ? 1 : 0);
+        const cand = [];
+        const seen = new Set();
+        [true, false].forEach((mode) => {
+          pools.forEach((list) => {
+            if (list.length < X) return;
+            const ranked = list.map((c) => ({ c: c, cost: giveCost(T, c, mode) }));
+            ranked.sort((a, b) => a.cost - b.cost);
+            for (let n = X; n <= ranked.length; n++) {
+              const key = ranked.slice(0, n).map((x) => String(x.c.id)).join(',');
+              if (seen.has(key)) continue;
+              seen.add(key);
+              cand.push(ranked.slice(0, n).map((x) => x.c));
+            }
+          });
+        });
+        // 兜底：若两种口径的排序在「同价并列」上出现差异，候选里至少各有其一
+        pools.forEach((list) => {
+          if (list.length < X) return;
+          for (let n = X; n <= list.length; n++) {
+            const key = list.slice(0, n).map((x) => String(x.id)).join(',');
+            if (seen.has(key)) continue;
+            seen.add(key);
+            cand.push(list.slice(0, n));
+          }
+        });
+        cand.forEach((cards) => {
+          const rA = planNet(game, player, T, true, cards, hand, damaged, heal, maxHp);
+          const rE = planNet(game, player, T, false, cards, hand, damaged, heal, maxHp);
+          const net = q === 1 ? rA.net : (q === 0 ? rE.net : q * rA.net + (1 - q) * rE.net);
+          const r = ally ? rA : rE;
+          if (!best || net > best.net + 1e-9) {
+            best = {
+              target: T, ally: ally, prob: prob, cards: cards,
+              net: net, adjust: r.adjust, same: r.same, top: r.top
+            };
+          }
+        });
+      });
+      return best;
+    }
+
+    return {
+      CFG: CFG,
+      CARD_VAL: CARD_VAL,
+      cardVal: cardVal,
+      skillCardBonus: skillCardBonus,
+      allyCardVal: allyCardVal,
+      allyProb: allyProb,
+      bestSameNameValue: bestSameNameValue,
+      dinganValue: dinganValue,
+      pickDinganVictim: pickDinganVictim,
+      mateScore: mateScore,
+      pickDinganMate: pickDinganMate,
+      funingPlan: funingPlan,
+      healWorth: healWorth
+    };
+  })();
+  SGS.XunYuZuAI = XY_AI;
 
   /* ── 角色数据 ───────────────────────────────────────────── */
 

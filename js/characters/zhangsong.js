@@ -32,9 +32,10 @@
  *       牌数 → 张松失去 1 点体力（走 Game.loseHp，原因 '献图'）。
  *     · 交给牌：presentHandBatch（手牌 / 装备区统一离场），装备区牌另走
  *       Game.onEquipmentLost（白银狮子 / 枭姬等照常结算）。
- *     · AI（SGS.ZhangSongAI）：只对队友、张松 ≥ 2 血才考虑；按 actor 本阶段的
- *       伤害期望（含要交出去的牌）决定不发动 / 摸 1 / 摸 2；交牌按「对 actor 的
- *       用处 − 自己舍不得」挑。
+ *     · AI（SGS.ZhangSongAI）：只对队友；按「期望净收益 = 摸牌 + 交牌净用处 −
+ *       自己掉血代价 × 掉血概率」决定不发动 / 摸 1 / 摸 2（2027-01-01 改：不再
+ *       要求「几乎不掉血」优先，张松自己那 1 点体力按统一量纲计成本、与收益均衡）；
+ *       交牌按「对 actor 的用处 − 自己舍不得」挑。
  *
  * 立绘 assets/characters/SHU-ZhangSong.webp；
  * 语音 SHU-ZhangSong_QiangShi0 / _XianTu0 / _ZhenWang（后补，探测失败静默跳过）。
@@ -394,11 +395,17 @@
    *     只换不比自己身上差的那件（同名 / 品质 ≥ / 连弩特例 / 低血换白银狮子）。
    *     由 ai.js 的 pickEquipCard 在常规选装之后调用。
    *   · xiantuCount(game, player, actor) → 0 | 1 | 2
-   *     献图发不发动、摸几张：只对队友；张松 1 血绝不赌；按 actor 本阶段能造成的
-   *     伤害期望 E 判（能落地的杀按命中张数、酒 / 伤害锦囊 / 无中、并把要交出去
-   *     的牌也算进 E；南蛮 / 万箭按敌方真实手牌逐人判、锦囊合计按敌方手里的
-   *     无懈量打折、actor 1 血时不算酒）：E ≥ 1.8 摸 2、E ≥ 0.9 摸 1；
-   *     张松 2 血时阈值各 +0.3。
+   *     献图发不发动、摸几张：只对队友；对 n = 1, 2 各算期望净收益（统一量纲，2027-01-01 晚三轮口径：
+   *     **1 点体力 = 1.0、1 张未知牌 = 0.5、对面受 1 点伤害 = 1.0**）：
+   *       收益 = 伤害 × 1.0（actor 本阶段「确定命中」的伤害：已扣【闪】的杀 + 酒，S.trickFactor=0 不吃锦囊期望）
+   *            + 0.5 × n（献图摸 n 张给 n 张，团队净增 n 张未知牌）
+   *            + 进攻型武将加成（data/xiantu-targets.js：flat + perCard × n）
+   *       代价 = P(actor 本阶段伤害 < n) × 张松自己失去 1 点体力的代价（= 1.0；1 血且无【桃】× hp1NoTao；
+   *        带卖血技则扣卖血表 own）
+   *       例：actor 能打 1 点伤害、给 2 张牌 → 1 + 1 − 1 = 1（纯赚）；能打 2 点 → 2 + 1 = 3（不掉血）。
+   *     净收益最大的 n 且 > minNet (0.8) 才发动。
+   *     概率 = 杀命中（已扣闪，含酒）当确定部分 + 锦囊 / 过牌期望按泊松估；
+   *     不再用「E ≥ 1.8 / 0.9 才发动、1 血绝不发动」的保守硬门槛。
    *   · xiantuGive(game, player, actor, n) → 牌数组（恰好 n 张）
    *     交牌 = 「对 actor 的用处 − 自己舍不得」：actor 能落地的杀 / 有杀时的酒 /
    *     受伤时的桃 / 空槽装备 / 能用的锦囊加分；自己这边按 pickDiscards 的弃牌
@@ -409,10 +416,21 @@
     // 强识每用一张同类牌摸 1 张，摸到同类还能接着用，密度只做轻量的续链估计。
     const DENS = { basic: 85 / 160, trick: 50 / 160, equip: 25 / 160 };
     const CATS = ['basic', 'trick', 'equip'];
-    // 献图的伤害期望 / 阈值（合成用例 + 同种子 A/B 校准）
+    // 献图：期望净收益口径（2027-01-01 改：不再用「E ≥ 阈值 = 几乎不掉血」的保守门槛，
+    //   而是「收益 − 期望掉血代价」）。
+    //   2027-01-01 晚三轮按用户统一量纲：1 点体力 = 1.0、1 张未知牌 = 0.5、对面受 1 点伤害 = 1.0
+    //   → 「1 血换 2 张未知牌」= 打平，2 张及以上才赚；见 xiantuCount。
     const S = {
-      need1: 0.9, need2: 1.8, lowHpAdd: 0.3,
-      jiu: 1.0, wuzhong: 0.3,
+      HP: 1.0,                         // 1 点体力（掉 1 滴血 = −1.0）
+      CARD: 0.5,                       // 1 张未知牌（献图交给队友 1 张 = +0.5）
+      DMG: 1.0,                        // 对面受 1 点伤害 = +1.0
+      trickFactor: 0,                  // 锦囊 / 过牌期望伤害计入「收益」的系数（0 = 只算确定的杀 / 酒命中；1 = 连期望一起算）
+      hp1NoTao: 3.0,                   // 1 血且手里没【桃】时掉血 = 濒死，代价 = HP × 3.0（有桃按 HP）
+      varScale: 1.0,                   // 锦囊部分泊松离散度（1 = 均值）
+      riskScale: 1.0,                  // P(伤害不足) 的保守放大系数（封顶 1）
+      minNet: 0.8,                     // 净收益 > minNet 才发动（≈ 要「稳定净赚 ≥ 0.8」才出手，滤掉擦边赌）
+      useOffense: true,                // 是否吃 data/xiantu-targets.js 的进攻型武将加成
+      jiu: 1.0, wuzhong: 0.3,          // actorDamage 的伤害期望系数
       juedou: 0.45, nanman: 0.45, wanjian: 0.45, huogong: 0.45, jiedao: 0.25
     };
 
@@ -625,7 +643,12 @@
      *   · 锦囊合计再按「敌方手里能当无懈可击用的牌数」打折（1 张 ×0.55，2 张 ×0.35，≥3 张 ×0.25）。
      */
     function actorDamage(game, actor, ai, extra) {
-      if (!game || !actor || actor.dead || !ai) return 0;
+      return actorDamageParts(game, actor, ai, extra).total;
+    }
+
+    /** actorDamage 的拆分版：{ sha（已扣闪的确定命中 + 酒）, trick（伤害锦囊 / 过牌的期望）, total } */
+    function actorDamageParts(game, actor, ai, extra) {
+      if (!game || !actor || actor.dead || !ai) return { sha: 0, trick: 0, total: 0 };
       const hand = (actor.hand || []).filter(Boolean).concat((extra || []).filter(Boolean));
       const armorOf = (p) => (SGS.Equipment && typeof SGS.Equipment.armorSpec === 'function')
         ? SGS.Equipment.armorSpec(p) : null;
@@ -693,8 +716,7 @@
         });
         trick *= wx >= 3 ? 0.25 : (wx === 2 ? 0.35 : (wx === 1 ? 0.55 : 1));
       }
-      dmg += trick;
-      return dmg;
+      return { sha: dmg, trick: trick, total: dmg + trick };
     }
 
     /* ── 献图：交牌打分 ───────────────────────────────────────── */
@@ -733,13 +755,26 @@
       return 0.1;
     }
 
+    /** 交给 actor 1 张牌的进攻型武将额外加成（data/xiantu-targets.js；无表 / 关闭 → 0） */
+    function offensePerCard(actor) {
+      if (!S.useOffense || !SGS.XianTuTargets || typeof SGS.XianTuTargets.perCard !== 'function') return 0;
+      const v = Number(SGS.XianTuTargets.perCard(actor));
+      return isFinite(v) ? v : 0;
+    }
+
+    /** 对 actor 发动一次献图的固定额外加成（data/xiantu-targets.js；无表 / 关闭 → 0） */
+    function offenseFlat(actor) {
+      if (!S.useOffense || !SGS.XianTuTargets || typeof SGS.XianTuTargets.flat !== 'function') return 0;
+      const v = Number(SGS.XianTuTargets.flat(actor));
+      return isFinite(v) ? v : 0;
+    }
+
     /**
-     * 献图交哪 n 张：score = 对 actor 的用处 − 自己舍不得。
+     * 交牌打分（按 s 从高到低）：s = 对 actor 的用处 − 自己舍不得（+ 进攻型武将按张加成）。
      * 自己这边按 pickDiscards 的弃牌序位（越靠前越不值钱 → 越该交出去）；
      * 装备区里正在生效的牌不给序位（成本 1.1），手牌凑不齐 n 张时才轮到。
      */
-    function xiantuGive(game, player, actor, n) {
-      if (!game || !player || !actor || !(n > 0)) return [];
+    function giveScored(game, player, actor) {
       const ai = game.ai || null;
       const pool = allOwnCards(player);
       if (!pool.length) return [];
@@ -751,18 +786,74 @@
         if (idx >= 0) return ((idx + 0.5) / L) * 0.9;   // 0 ~ 0.9
         return 1.1;                                      // 装备区里正在生效的
       };
+      // 进攻型 perCard 对每张牌都是同一常数、不改交牌排序（只影响「献不献 / 摸几张」→ 计入 xiantuCount）
       const scored = pool.map((card, i) => ({
         card: card, i: i,
         s: (ai ? usableToActor(game, actor, card, ai) : 0) - costOf(card)
       }));
       scored.sort((a, b) => (b.s - a.s) || (a.i - b.i));
-      return scored.slice(0, n).map((x) => x.card);
+      return scored;
+    }
+
+    /** 献图交哪 n 张 */
+    function xiantuGive(game, player, actor, n) {
+      if (!game || !player || !actor || !(n > 0)) return [];
+      return giveScored(game, player, actor).slice(0, n).map((x) => x.card);
+    }
+
+    /* ── 献图：期望净收益（收益 vs 自己的掉血代价）────────────── */
+
+    /**
+     * 张松自己失去 1 点体力的代价（统一量纲 1 点体力 = S.HP = 1.0；2027-01-01 晚三轮用户口径）：
+     *   hp ≥ 2 → 1.0；hp = 1 且手里有【桃】→ 1.0；hp = 1 且没有【桃】（濒死）→ 1.0 × hp1NoTao (3.0)。
+     *   若他自己带卖血 / 受伤收益类技能（通用卖血表 own > 0）则从代价里扣掉 ——
+     *   掉血对他反而是收益的那部分。
+     */
+    function selfHpCost(game, player, ai) {
+      if (!player) return S.HP;
+      const hp = player.hp || 0;
+      const hand = player.hand || [];
+      const hasTao = hand.some((c) => c && c.type === 'tao');
+      let c = S.HP;
+      if (hp <= 1 && !hasTao) c = S.HP * S.hp1NoTao;
+      try {
+        if (SGS.SellBloodValues && typeof SGS.SellBloodValues.own === 'function') {
+          const own = Number(SGS.SellBloodValues.own(player, 1, false,
+            { game: game, player: player, ai: ai, noCard: true }));
+          if (isFinite(own)) c = Math.max(0, c - own);
+        }
+      } catch (e) { /* 卖血表异常不影响献图决策 */ }
+      return c;
+    }
+
+    /**
+     * actor 本阶段造成的伤害 D < n 的概率：sha 部分当作已扣过【闪】的确定伤害 D0，
+     * 锦囊 / 过牌部分按均值 = trick × varScale 的泊松分布估（相互独立）。
+     */
+    function probBelow(parts, n) {
+      const d0 = Math.max(0, (parts && parts.sha) || 0);
+      if (d0 >= n - 1e-9) return 0;
+      const need = Math.ceil(n - d0 - 1e-9);
+      const lam = Math.max(0, ((parts && parts.trick) || 0) * S.varScale);
+      let p = 0, term = Math.exp(-lam);
+      for (let k = 0; k < need; k++) {
+        if (k > 0) term *= lam / k;
+        p += term;
+      }
+      // riskScale：对「杀命中」估计过于乐观的保守系数（P 统一放大，封顶 1）
+      return Math.max(0, Math.min(1, p * S.riskScale));
     }
 
     /**
      * 献图发不发动、摸几张：0 = 不发动，1 / 2 = 摸几张交几张。
-     *   · 不是队友 / 张松 1 血 → 0；张松 2 血 → 阈值各 +0.3；
-     *   · 先试 n=2（E ≥ need2），不够再看 n=1（E ≥ need1），都不够就不发动。
+     *   · 只对队友；张松自己 0 血 / 已阵亡 → 0；
+     *   · 对 n = 1, 2 各算一遍「净收益」（统一量纲：1 点体力 = 1.0、1 张未知牌 = 0.5、对面 1 点伤害 = 1.0）：
+     *       收益 = S.DMG × 确定命中伤害（parts.sha = 已扣【闪】的杀 + 酒；parts.trick × trickFactor(0)）
+     *            + S.CARD × n（献图摸 n 张、给出 n 张 → 团队净增 n 张未知牌 = 0.5 × n）
+     *            + 进攻型武将加成（offenseFlat + offensePerCard × n，见 data/xiantu-targets.js）
+     *       代价 = P(actor 本阶段伤害 < n) × selfHpCost（掉 1 滴血 = 1.0）
+     *     例：actor 能打 1 点伤害、给 2 张 → 1 + 1 − 1 = 1（纯赚）；能打 2 点 → 2 + 1 = 3（不掉血）。
+     *     净收益最大的 n 且 > minNet (0.8) 才发动。
      */
     function xiantuCount(game, player, actor) {
       if (!game || !player || !actor || actor === player) return 0;
@@ -770,25 +861,39 @@
       const ai = game.ai || null;
       if (!ai) return 0;
       if (!isAlly(game, player, actor)) return 0;
-      const hp = player.hp || 0;
-      if (hp <= 1) return 0;                          // 1 血失去体力 = 濒死，绝不赌
-      const margin = (hp === 2) ? S.lowHpAdd : 0;     // 2 血更保守
-      for (let n = 2; n >= 1; n--) {
+      if ((player.hp || 0) <= 0) return 0;
+      const hpCost = selfHpCost(game, player, ai);
+      const offFlat = offenseFlat(actor);
+      const offPer = offensePerCard(actor);
+      let best = 0, bestNet = S.minNet;
+      for (let n = 1; n <= 2; n++) {
         const gift = xiantuGive(game, player, actor, n);
         if (gift.length < n) continue;
-        const E = actorDamage(game, actor, ai, gift);
-        if (E >= (n === 2 ? S.need2 : S.need1) + margin) return n;
+        const parts = actorDamageParts(game, actor, ai, gift);
+        // 收益里的「对面受伤害」= 确定命中部分（已扣【闪】的杀 + 酒），锦囊期望伤害只进风险不进收益
+        //   （S.trickFactor 默认 0：锦囊「能打出来」不确定，不当成已到手的伤害；调 1 = 连期望一起算）
+        const expDmg = Math.max(0, Number(parts.sha) || 0) +
+          S.trickFactor * Math.max(0, Number(parts.trick) || 0);
+        const gain = S.DMG * expDmg + S.CARD * n + offFlat + offPer * n;
+        const risk = probBelow(parts, n) * hpCost;
+        const net = gain - risk;
+        if (net > bestNet) { bestNet = net; best = n; }
       }
-      return 0;
+      return best;
     }
 
     return {
+      CFG: S,
       qiangshiPick: qiangshiPick,
       surplusEquip: surplusEquip,
       equipPower: equipPower,
       xiantuCount: xiantuCount,
       xiantuGive: xiantuGive,
-      actorDamage: actorDamage
+      giveScored: giveScored,
+      actorDamage: actorDamage,
+      actorDamageParts: actorDamageParts,
+      selfHpCost: selfHpCost,
+      probBelow: probBelow
     };
   })();
   SGS.ZhangSongAI = ZS_AI;
