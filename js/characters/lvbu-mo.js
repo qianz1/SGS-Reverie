@@ -515,5 +515,358 @@
     }
   };
 
+  /* =====================================================================
+   * 魔吕布 AI（SGS.MoLvBuAI）：【罡拳】出牌顺序优化（「抢跑」）
+   *
+   *   ai.js 的 useCards 是「吃桃 → 装备 → 锦囊 → 酒 → 杀」的通用节奏，每一步
+   *   都会改写 player.lastUsedWasQi（上一张「使用」的牌是不是「炁」）。等通用
+   *   流程走到最后一步（9.5 useGangquan）时：
+   *     · 「上一张是炁 → 装备当火杀」的窗口早被第 2 步穿装备 / 第 3 步锦囊 /
+   *       第 4 步酒冲掉了（同种子实测：阶段开始已可火杀的 46 次里只打出来 3 次）；
+   *     · 只剩「锦囊当决斗」偶尔能成，而且素材还会把顺手 / 过河 / 乐 / 兵粮
+   *       这类高价值锦囊白白花掉。
+   *   本模块只管【罡拳】这一条线，不改整体出牌顺序：
+   *   · ai.js 在 useCards 开头（吃桃之前）与出杀之前各调一次 tryGangquanRush；
+   *   · 9.5 的 useGangquan 也改为调用本模块（收尾兜底）。
+   *
+   *   导出：
+   *   · nextAction(game, player, ai) → { kind:'huosha', mat, plan }
+   *       | { kind:'jiu'|'tao'|'equip'|'trick', card } | null
+   *     ① 上一张为炁 → 直接火杀（fireAction：净收益够才打）；
+   *     ② 否则看手里有没有「炁」牌能把状态翻成 true 并立刻接上火杀：
+   *        炁酒（喝下去既是炁又给火杀 +1 伤）> 炁桃（受伤时）> 炁装备（不降级
+   *        地穿上）> 可用的炁锦囊；每一步都用 potentialFire 口径验过「值才打」。
+   *   · fireAction(game, player, ai) → { mat, cost, gain, loss, net } | null
+   *     火杀评估：相邻每个目标按「能不能落地（ai.shaLandsOn）+ 手里能当【闪】
+   *     的张数（八卦阵算 0.5）+ 藤甲火伤 +1 / 酒 +1」算命中概率；
+   *     敌人一刀值 = 伤害 +（狂魔：对搭档首次伤害 +1）+（夺炁：本回合还没
+   *     伤害过的敌人首次伤害拿一张「炁」+0.6）+（残血可收 +0.45）；
+   *     队友一刀 = 掉血代价（普通 1.0 / 只剩 1 血 2.6 / 主公 3.0）。
+   *     ★ 邻座有队友不再一票否决：敌方期望 − 队友误伤期望 − 素材代价
+   *       ≥ T.minNet 就照打（队友手里有【闪】躲得掉 → 误伤期望按概率衰减）。
+   *     素材 = 可当火杀的装备里 matCost 最低的一张：同槽多余装备 0.15 最便宜；
+   *     空槽能穿的 / 身上穿着的按 0.5 + 0.35×装备品质；连弩（手里还有多张杀 /
+   *     想吃连弩的角色）与残血时的白银狮子绝不拆。
+   *   · duelAction(game, player, ai) → { mat, target } | null
+   *     决斗：只打「对手杀数 ≤ 我方杀数」的敌人（对手先出杀 → 我方杀数 ≥ 对方
+   *     才赢），优先狂搭档 / 对方杀少 / 血少；素材排除高价值锦囊（无中 / 无懈 /
+   *     桃园 / 五谷 / 顺手 / 过河 / 乐 / 兵粮），优先炁锦囊（决斗结算完仍是
+   *     「上一张为炁」→ 能接火杀）。
+   * ===================================================================== */
+  const MLB_AI = (function () {
+    const T = {
+      minNet: 0.1,      // 火杀净收益门槛：敌方期望 − 队友误伤期望 − 素材代价 ≥ 它才打
+      allyHp: 1.0,      // 队友被火杀命中掉 1 血的代价
+      allyLow: 2.6,     // 队友只剩 1 血（会被打进濒死 / 被收掉）的代价
+      allyLord: 3.0,    // 队友是主公（军争）的代价
+      duoqi: 0.6,       // 夺炁：本回合还没被夺炁过的敌人 → 首次伤害白拿一张「炁」
+      kuang: 1.0,       // 狂魔：对「狂」搭档的首次伤害 +1
+      lethal: 0.45,     // 命中即可收掉（hp ≤ 1）
+      maxMat: 1.9       // 素材代价硬上限（再贵就不拆了）
+    };
+    // 决斗素材绝不花的锦囊（原实现只排了前 4 种，实测顺手 / 过河 / 乐 / 兵粮也被当素材烧了）
+    const AVOID_TRICK = ['wuzhong', 'wuxiekeji', 'taoyuan', 'wugufengdeng',
+      'shunshou', 'guohe', 'lebusishu', 'bingliangcunduan'];
+    // 决斗素材同档排序（越小越先当素材）：闪电 > 铁索 > 伤害锦囊 > 其它
+    const TRICK_RANK = {
+      shandian: 0, tiesuolianhuan: 1, juedou: 2, nanman: 2, wanjian: 2,
+      huogong: 2, jiedaosharen: 2
+    };
+    // 「炁」锦囊当触发牌时的先后（与 ai.pickTrick 的优先级同表）
+    const TRIGGER_TRICK_PRI = {
+      wuzhong: 0, wugufengdeng: 0.5, huogong: 0.6, lebusishu: 0.9,
+      bingliangcunduan: 0.95, shandian: 1, taoyuan: 1, shunshou: 2, guohe: 3,
+      juedou: 4, wanjian: 5, nanman: 6, jiedaosharen: 8, tiesuolianhuan: 8.5
+    };
+
+    // 传入牌型字符串（'qinggangjian' 等）——调用处统一写 isEquip(c.type)
+    const isEquip = (type) => !!(type && SGS.Cards && SGS.Cards.isEquip(type));
+    const qiOf = (c) => !!(c && c.qi != null);
+
+    /* ── 装备品质（与张松 AI 的 equipPower 同口径，独立一份免得跨角色依赖）── */
+
+    function equipPower(card) {
+      if (!card) return 0;
+      const e = (SGS.Cards && typeof SGS.Cards.equipOf === 'function')
+        ? (SGS.Cards.equipOf(card.type) || {}) : {};
+      if (e.slot === 'weapon') {
+        let v = (e.range || 1) * 0.8;
+        if (e.unlimitedSha) v += 1.6;   // 诸葛连弩：多刀
+        if (e.guanshi) v += 0.6;
+        if (e.qinglong) v += 0.6;
+        if (e.qilin) v += 0.5;
+        if (e.zhangba) v += 0.4;
+        if (e.hanbing) v += 0.4;
+        if (e.cixiong) v += 0.3;
+        if (e.guding) v += 0.3;
+        if (e.fangtian) v += 0.2;
+        return v;
+      }
+      if (e.slot === 'armor') {
+        if (e.bagua) return 3.0;             // 八卦阵
+        if (e.blocksBlackSha) return 2.4;    // 仁王盾
+        if (e.loseHeal) return 2.2;          // 白银狮子
+        if (e.fireVulnerable) return 1.8;    // 藤甲
+        return 2.0;
+      }
+      return 1.0;                            // 坐骑：同槽效果等价
+    }
+
+    /* ── 小工具 ─────────────────────────────────────────────────────── */
+
+    function armorOf(p) {
+      return (SGS.Equipment && typeof SGS.Equipment.armorSpec === 'function')
+        ? SGS.Equipment.armorSpec(p) : null;
+    }
+
+    function isEnemyOf(ai, player, t) {
+      if (ai && typeof ai.isEnemy === 'function') return ai.isEnemy(player, t);
+      return t !== player;
+    }
+
+    /** 目标手里能当【闪】的牌数（八卦阵额外算 0.5 张） */
+    function dodgeOf(t) {
+      let d = 0;
+      (t.hand || []).forEach((c) => {
+        if (c && typeof t.canUseAsShan === 'function' && t.canUseAsShan(c)) d++;
+      });
+      const sp = armorOf(t);
+      if (sp && sp.bagua) d += 0.5;
+      return d;
+    }
+
+    /** 相邻角色（存活、可被选为目标）——与引擎 useSha 的 adjacentOnly 同口径 */
+    function adjOf(game, player) {
+      return (SGS.adjacentPlayers(game, player) || []).filter((t) => t && !t.dead &&
+        !(typeof t.hook === 'function' &&
+          t.hook('cannotBeTarget', game, player, { type: 'sha' }, 'sha')));
+    }
+
+    /** 火杀命中敌人一刀值多少（1 点伤害 + 狂魔加伤 + 夺炁首伤 + 残血可收） */
+    function enemyHitValue(player, t, dmg) {
+      let v = dmg;
+      if (player.kuangActive && String(player.kuangSeat) === String(t.seat) &&
+          !player.kuangDealFirst) v += T.kuang;
+      const hit = player.duoqiHitSeats || {};
+      if (!hit[String(t.seat)]) v += T.duoqi;
+      if ((t.hp || 0) <= 1) v += T.lethal;
+      return v;
+    }
+
+    /** 火杀误伤队友一刀的代价（按伤害点数放大） */
+    function allyHitCost(t, dmg) {
+      let c = (t.hp || 0) <= 1 ? T.allyLow : T.allyHp;
+      if (t.isLord || t.identity === 'lord') c = Math.max(c, T.allyLord);
+      return c * dmg;
+    }
+
+    /** 装备区 + 手牌里所有装备牌（罡拳火杀的素材候选） */
+    function equipMats(player) {
+      const pool = (SGS.Zones && typeof SGS.Zones.conversionCards === 'function')
+        ? SGS.Zones.conversionCards(player).map((e) => e.card)
+        : (player.hand || []).slice();
+      return (pool || []).filter((c) => c && isEquip(c.type));
+    }
+
+    /**
+     * 这张装备当火杀素材的「机会成本」（越大越舍不得）：
+     *   · 同槽已经有不比它差的装备 → 多余装备 0.15（最便宜）；
+     *   · 能换掉身上更差的 → 换装牌，按品质差算；
+     *   · 空槽能穿的 / 身上正穿着的 → 0.5 + 0.35 × 装备品质；
+     *   · 连弩（多杀核心）与残血时的白银狮子 → 9（不拆）。
+     */
+    function matCost(player, c) {
+      const slot = (SGS.Equipment && SGS.Equipment.slotOf) ? SGS.Equipment.slotOf(c.type) : null;
+      const cur = (slot && player.equips) ? player.equips[slot] : null;
+      const pw = equipPower(c);
+      const inHand = (player.hand || []).indexOf(c) >= 0;
+      if (inHand) {
+        if (cur && cur.type !== c.type && equipPower(cur) < pw) {
+          return 0.45 + 0.25 * (pw - equipPower(cur));
+        }
+        if (cur) return 0.15;            // 同名 / 身上已有更好的 → 多余装备
+        return 0.5 + 0.35 * pw;          // 空槽：本来能穿
+      }
+      // 身上穿着的
+      if (c.type === 'zhugeliannu') {
+        const shaN = (player.hand || []).filter((x) => x && SGS.Cards.isSha(x.type)).length;
+        const seeker = SGS.Equipment && SGS.Equipment.wantsCrossbow &&
+          SGS.Equipment.wantsCrossbow(player);
+        if (shaN >= 2 || seeker) return 9;   // 多刀核心
+      }
+      if (c.type === 'baiyinshizi' && (player.hp || 0) * 2 < (player.maxHp || 0)) return 9;
+      return 0.5 + 0.35 * pw;
+    }
+
+    /** 穿上这件装备不会降级：空槽 / 同名 / 品质不低于身上那件 */
+    function wearOk(player, c) {
+      const slot = (SGS.Equipment && SGS.Equipment.slotOf) ? SGS.Equipment.slotOf(c.type) : null;
+      if (!slot) return false;
+      const cur = player.equips ? player.equips[slot] : null;
+      if (!cur) return true;
+      if (cur.type === c.type) return true;
+      return equipPower(c) >= equipPower(cur);
+    }
+
+    /**
+     * 火杀期望：相邻每个目标按「能不能落地 + 出手里能当闪的张数（八卦 0.5）」
+     * 算命中概率；命中后按 伤害（1 + 酒 + 藤甲） 乘上「敌方收益 / 队友代价」。
+     */
+    function evalHuosha(game, player, ai, mat, extraJiu) {
+      const eff = { type: 'huosha', damageType: 'fire', color: mat && mat.color, suit: mat && mat.suit };
+      const adj = adjOf(game, player);
+      const baseDmg = 1 + ((player.jiuBuff || extraJiu) ? 1 : 0);
+      let gain = 0, loss = 0;
+      adj.forEach((t) => {
+        if (!ai || typeof ai.shaLandsOn !== 'function' || !ai.shaLandsOn(player, t, eff)) return;
+        const p = Math.max(0, 1 - Math.min(1, dodgeOf(t)));
+        if (p <= 0) return;
+        const sp = armorOf(t);
+        const dmg = baseDmg + ((sp && sp.fireVulnerable) ? 1 : 0);   // 藤甲：火伤 +1
+        if (isEnemyOf(ai, player, t)) gain += p * enemyHitValue(player, t, dmg);
+        else loss += p * allyHitCost(t, dmg);
+      });
+      return { gain: gain, loss: loss, adj: adj };
+    }
+
+    /** 选出最优素材并算净收益（不管 lastUsedWasQi / 出杀次数 —— 那是调用方的事） */
+    function pickFire(game, player, ai, extraJiu) {
+      if (!adjOf(game, player).length) return null;
+      const mats = equipMats(player);
+      if (!mats.length) return null;
+      let best = null;
+      mats.forEach((c) => {
+        const cost = matCost(player, c) - (qiOf(c) ? 0.05 : 0);   // 炁素材略优先（打完还是炁）
+        if (!best || cost < best.cost) best = { mat: c, cost: cost };
+      });
+      if (!best || best.cost > T.maxMat) return null;
+      const ev = evalHuosha(game, player, ai, best.mat, extraJiu);
+      const net = ev.gain - ev.loss - best.cost;
+      return { mat: best.mat, cost: best.cost, gain: ev.gain, loss: ev.loss, net: net };
+    }
+
+    /** 火杀动作（要求此刻 lastUsedWasQi = true 且还有出杀次数） */
+    function fireAction(game, player, ai) {
+      if (!player || player.dead || !game || game.over) return null;
+      if (!player.lastUsedWasQi) return null;
+      if (typeof player.canPlaySha === 'function' && !player.canPlaySha()) return null;
+      const r = pickFire(game, player, ai, false);
+      if (!r || r.gain <= 0 || r.net < T.minNet) return null;
+      return r;
+    }
+
+    /**
+     * 抢跑下一步：{ kind:'huosha', mat, plan } | { kind:'jiu'|'tao'|'equip'|'trick', card } | null
+     */
+    function nextAction(game, player, ai) {
+      if (!player || player.dead || !game || game.over) return null;
+      if (typeof player.hasSkill === 'function' && !player.hasSkill('罡拳')) return null;
+      if (player.lastUsedWasQi) {
+        const f = fireAction(game, player, ai);
+        return f ? { kind: 'huosha', mat: f.mat, plan: f } : null;
+      }
+      // 还没「炁」：看能不能先打一张「炁」牌把状态翻成 true、紧接着接火杀
+      if (typeof player.canPlaySha === 'function' && !player.canPlaySha()) return null;
+      const hand = player.hand || [];
+      const qiCards = hand.filter(qiOf);
+      if (!qiCards.length) return null;
+      const blocked = (c) => !!(ai && typeof ai.heartBlocked === 'function' && ai.heartBlocked(player, c));
+      // ① 炁酒：还没喝酒 / 没酒 buff——喝下去既是炁又给火杀 +1 伤（按喝了酒重算）
+      if (!player.jiuUsed && !player.jiuBuff) {
+        const jiu = qiCards.find((c) => c.type === 'jiu' && !blocked(c));
+        if (jiu) {
+          const pj = pickFire(game, player, ai, true);
+          if (pj && pj.gain > 0 && pj.net >= T.minNet) return { kind: 'jiu', card: jiu };
+        }
+      }
+      // 其余触发牌按「当前状态」验一次：打完能接上值的火杀才铺垫
+      const pre = pickFire(game, player, ai, false);
+      if (!pre || pre.gain <= 0 || pre.net < T.minNet) return null;
+      // ② 炁桃：受伤时（满血吃不了）
+      if ((player.hp || 0) < (player.maxHp || 0)) {
+        const tao = qiCards.find((c) => c.type === 'tao' && !blocked(c));
+        if (tao) return { kind: 'tao', card: tao };
+      }
+      // ③ 炁装备：穿上去不降级（穿完它自己就在装备区，照样能当火杀素材）
+      const eq = qiCards.find((c) => isEquip(c.type) && wearOk(player, c) && !blocked(c));
+      if (eq) return { kind: 'equip', card: eq };
+      // ④ 炁锦囊：合法且 AI 认为值得打（trickWorthForTeam），按 pickTrick 的优先级挑
+      const trickOk = (c) => {
+        if (!SGS.Cards.isTrick(c.type)) return false;
+        if (c.type === 'wuxiekeji') return false;
+        const chk = SGS.Tricks.canUse(game, player, c);
+        if (!chk || !chk.ok) return false;
+        if (ai && typeof ai.trickWorthForTeam === 'function' &&
+            !ai.trickWorthForTeam(game, player, c)) return false;
+        return true;
+      };
+      const trList = qiCards.filter((c) => trickOk(c))
+        .sort((a, b) => (TRIGGER_TRICK_PRI[a.type] ?? 9) - (TRIGGER_TRICK_PRI[b.type] ?? 9));
+      if (trList.length) return { kind: 'trick', card: trList[0] };
+      return null;
+    }
+
+    /**
+     * 决斗动作（lastUsedWasQi = false 时的分支）：
+     *   目标：只打「对手手牌【杀】数 ≤ 我方可用杀数」的敌人（对手先出杀，我方
+     *   杀数 ≥ 对方才赢）；优先狂搭档（首次伤害 +1）/ 对方杀少 / 血少。
+     *   素材：排除高价值锦囊；炁锦囊优先（决斗完还能接火杀）→ 闪电 → 铁索 →
+     *   其它伤害锦囊；同档按 ai.pickDiscards 的弃牌序位。
+     */
+    function duelAction(game, player, ai) {
+      if (!player || player.dead || !game || game.over) return null;
+      if (player.lastUsedWasQi) return null;
+      const hand = player.hand || [];
+      const tricks = hand.filter((c) => c && SGS.Cards.isTrick(c.type) &&
+        AVOID_TRICK.indexOf(c.type) < 0 &&
+        typeof player.canUseAsType === 'function' && player.canUseAsType(c, 'juedou'));
+      if (!tricks.length) return null;
+      const legal = SGS.Tricks.canUse(game, player, { type: 'juedou', name: '决斗' });
+      if (!legal || !legal.ok || !legal.targets || !legal.targets.length) return null;
+      const foes = legal.targets.filter((t) => t && t !== player && !t.dead &&
+        isEnemyOf(ai, player, t));
+      if (!foes.length) return null;
+      const mySha = hand.filter((c) => c &&
+        typeof player.canUseAsSha === 'function' && player.canUseAsSha(c)).length;
+      const shaOf = (t) => (t.hand || []).filter((c) => c && SGS.Cards.isSha(c.type)).length;
+      const cand = foes.filter((t) => shaOf(t) <= mySha);
+      if (!cand.length) return null;
+      const firstBonus = (t) => (player.kuangActive &&
+        String(player.kuangSeat) === String(t.seat) && !player.kuangDealFirst) ? 0 : 1;
+      cand.sort((a, b) => {
+        const fa = firstBonus(a), fb = firstBonus(b);
+        if (fa !== fb) return fa - fb;
+        const sa = shaOf(a), sb = shaOf(b);
+        if (sa !== sb) return sa - sb;
+        return (a.hp || 0) - (b.hp || 0) || (b.maxHp || 0) - (a.maxHp || 0);
+      });
+      const target = cand[0];
+      const order = (ai && typeof ai.pickDiscards === 'function')
+        ? (ai.pickDiscards(player, hand.length) || []) : [];
+      const pos = (c) => {
+        const i = order.findIndex((id) => String(id) === String(c.id));
+        return i < 0 ? 999 : i;
+      };
+      const ranked = tricks.slice().sort((a, b) => {
+        const qa = qiOf(a) ? 0 : 1, qb = qiOf(b) ? 0 : 1;
+        if (qa !== qb) return qa - qb;
+        const ra = TRICK_RANK[a.type] ?? 3, rb = TRICK_RANK[b.type] ?? 3;
+        if (ra !== rb) return ra - rb;
+        return pos(a) - pos(b);
+      });
+      return { mat: ranked[0], target: target };
+    }
+
+    return {
+      nextAction: nextAction,
+      fireAction: fireAction,
+      duelAction: duelAction,
+      evalHuosha: evalHuosha,
+      matCost: matCost,
+      equipPower: equipPower
+    };
+  })();
+  SGS.MoLvBuAI = MLB_AI;
+
   Characters[data.id] = Object.assign({}, data, { skill: skill });
 })(typeof window !== 'undefined' ? window : globalThis);

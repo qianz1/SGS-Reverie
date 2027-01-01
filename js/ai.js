@@ -1213,6 +1213,16 @@
       const canUse = (n) => hold <= 0 ||
         ((player.hand || []).length - (n || 1)) >= hold;
 
+      // ★（AI 优化）魔吕布·罡拳「抢跑」（见 tryGangquanRush / SGS.MoLvBuAI）：
+      //   进阶段「上一张是炁」的状态还在 → 趁早把火杀打出去；或者手里有「炁」
+      //   牌能铺垫（炁酒 / 炁桃 / 炁装备 / 炁锦囊）→ 先打它再接火杀。
+      //   不然第 1 步吃桃、第 2 步装备、第 3 步锦囊、第 4 步酒都会把状态冲掉。
+      if (SGS.MoLvBuAI && typeof player.hasSkill === 'function' &&
+          player.hasSkill('罡拳') && canUse(1)) {
+        await this.tryGangquanRush(player);
+        if (g.over || player.dead) return;
+      }
+
       // 1) 受伤就吃桃（满血不吃）；★【龙魂】没有真【桃】时可用 ♥ 当【桃】
       //    ★ 吃桃不受用牌保留线（canUse）限制：回血优先于存牌升上限
       // ★ 云外镜：吃桃时机由专属规划器管（skill.aiSkipTao）→ 两步自动吃桃都跳过
@@ -1344,6 +1354,16 @@
             if (g.over) return;
           }
         }
+      }
+
+      // 3.8) ★（AI 优化）魔吕布·罡拳「抢跑」第二次：装备 / 锦囊都打完后再看一眼 ——
+      //      最后一张用的是「炁」（新穿的炁装备 / 用掉的炁锦囊 / 摸到再用的炁牌）→
+      //      直接装备当火杀；或者手里还剩能用出去的「炁」牌 → 先铺垫再火杀。
+      //      赶在第 4 步喝酒 / 第 5 步出杀之前：抢掉出杀次数之前把火杀打出去。
+      if (SGS.MoLvBuAI && typeof player.hasSkill === 'function' &&
+          player.hasSkill('罡拳') && canUse(1)) {
+        await this.tryGangquanRush(player);
+        if (g.over || player.dead) return;
       }
 
       // 4) 出杀前喝【酒】：本回合限一次，为下一张【杀】伤害 +1。
@@ -1481,57 +1501,73 @@
     }
 
     /**
-     * ★【罡拳】AI：按 player.lastUsedWasQi 走对应分支。
-     *   · 火杀：只打相邻敌人，素材优先手牌里最没用的装备，其次装备区的牌；
-     *   · 决斗：只用价值较低的锦囊（不把无中 / 无懈 / 桃园 / 五谷浪费掉），
-     *     有敌人目标才用；打完后「上一张牌」可能变成炁，下一轮自动切换分支。
+     * ★（AI 优化）魔吕布·罡拳「抢跑」：把「上一张是炁 → 装备牌当火杀」的窗口
+     *   从 useCards 末尾（9.5）提到最前面 —— 通用流程第 1 步吃桃、第 2 步穿装备、
+     *   第 3 步锦囊、第 4 步喝酒都会改写 player.lastUsedWasQi，等走到 9.5 时机
+     *   早没了（同种子实测：阶段开始已可火杀的 46 次里只打出来 3 次）。
+     *   每一步都问 SGS.MoLvBuAI.nextAction：
+     *     · 已满足火杀（lastUsedWasQi = true）→ 用「机会成本最低的装备」打火杀；
+     *     · 还没满足、但手里有「炁」牌可当触发牌（炁酒 > 炁桃 > 炁装备 > 炁锦囊）
+     *       → 先把它打出去（状态翻成「上一张 = 炁」），下一拍自动接火杀；
+     *     · 邻座有队友也照打：评估 敌方期望 − 队友误伤期望 − 素材代价 ≥ 阈值 才打。
+     *   由 useCards 开头（吃桃前）与出杀之前各调用一次；9.5 的 useGangquan 兜底。
+     */
+    async tryGangquanRush(player) {
+      const g = this.game;
+      const M = SGS.MoLvBuAI;
+      if (!M || !g || !player || player.dead || g.over) return;
+      if (typeof player.hasSkill !== 'function' || !player.hasSkill('罡拳')) return;
+      const sig = () => [player.lastUsedWasQi ? 1 : 0, (player.hand || []).length,
+        player.shaUsed || 0, player.hp || 0, player.jiuUsed ? 1 : 0,
+        player.jiuBuff ? 1 : 0].join(',');
+      for (let guard = 0; guard < 6; guard++) {
+        if (g.over || player.dead) return;
+        const act = M.nextAction(g, player, this);
+        if (!act) return;
+        const before = sig();
+        if (act.kind === 'huosha') {
+          const ok = await g.useSha(player, act.mat, true, null, {
+            convertTo: 'huosha', skillName: '罡拳', adjacentOnly: true
+          });
+          if (!ok) return;
+        } else if (act.kind === 'jiu') {
+          await g.useJiu(player, act.card);
+        } else if (act.kind === 'tao') {
+          await g.useTao(player, act.card);
+        } else if (act.kind === 'equip') {
+          await g.useEquip(player, act.card);
+        } else if (act.kind === 'trick') {
+          const ok = await SGS.Tricks.use(g, player, act.card);
+          if (!ok) return;
+        } else return;
+        await SGS.sleep(360);
+        if (g.over || player.dead) return;
+        if (sig() === before) return;    // 状态没变 → 收手，防止空转
+      }
+    }
+
+    /**
+     * ★【罡拳】收尾（步骤 9.5）：通用牌都打完后按 player.lastUsedWasQi 走对应分支。
+     *   真正「抢跑」的部分在 useCards 开头 / 出杀前的 tryGangquanRush；这里兜底。
+     *   口径统一交给 SGS.MoLvBuAI（魔吕布角色文件）：
+     *     · 火杀 → fireAction：相邻每个目标按命中概率算期望，邻座有队友时
+     *       比较「敌方收益 vs 队友掉血代价 + 素材代价」，净收益够才打；
+     *     · 决斗 → duelAction：只打杀数不高于我方的敌人（对手先出杀），素材不花
+     *       顺手 / 过河 / 乐 / 兵粮 / 无中 / 无懈 这些高价值锦囊，炁锦囊优先
+     *       （决斗完 lastUsedWasQi 还是 true → 还能接火杀）。
      */
     async useGangquan(player) {
       const g = this.game;
-      if (!g || !player || player.dead || g.over) return;
+      const M = SGS.MoLvBuAI;
+      if (!M || !g || !player || player.dead || g.over) return;
       if (typeof player.hasSkill !== 'function' || !player.hasSkill('罡拳')) return;
-      const enemy = (t) => this.isEnemy(player, t);
       for (let guard = 0; guard < 4; guard++) {
         if (g.over || player.dead) return;
         if (player.lastUsedWasQi) {
           // —— 装备牌当火【杀】（相邻角色全部成为目标，不再二选一）——
-          if (!player.canPlaySha()) return;
-          const adj = (SGS.adjacentPlayers(g, player) || [])
-            .filter((t) => t && !t.dead &&
-              !(typeof t.hook === 'function' &&
-                t.hook('cannotBeTarget', g, player, { type: 'sha' }, 'sha')));
-          if (!adj.length) return;
-          // ★ 相邻角色都会被打到：有相邻队友时不发动（AI 绝不误伤队友）
-          if (adj.some((t) => !enemy(t))) return;
-          const pool = (SGS.Zones && SGS.Zones.conversionCards)
-            ? SGS.Zones.conversionCards(player).map((e) => e.card)
-            : (player.hand || []).slice();
-          const eq = pool.filter((c) => c && SGS.Cards.isEquip(c.type) &&
-            player.canUseAsType(c, 'sha'));
-          if (!eq.length) return;
-          let mat = null;
-          const handEq = eq.filter((c) => (player.hand || []).indexOf(c) >= 0);
-          if (handEq.length) {
-            const order = this.pickDiscards(player, player.hand.length)
-              .map((id) => player.hand.find((c) => String(c.id) === String(id)))
-              .filter((c) => c && SGS.Cards.isEquip(c.type) &&
-                player.canUseAsType(c, 'sha'));
-            mat = order[0] || handEq[0];
-          }
-          if (!mat && player.equips) {
-            for (const k of ['horseMinus', 'horsePlus', 'armor', 'weapon']) {
-              const c = player.equips[k];
-              if (c && SGS.Cards.isEquip(c.type) &&
-                  player.canUseAsType(c, 'sha')) { mat = c; break; }
-            }
-          }
-          if (!mat) return;
-          const eff = {
-            type: 'huosha', damageType: 'fire', color: mat.color, suit: mat.suit
-          };
-          const hit = adj.filter((t) => this.shaLandsOn(player, t, eff));
-          if (!hit.length) return;
-          const ok = await g.useSha(player, mat, true, null, {
+          const f = M.fireAction(g, player, this);
+          if (!f) return;
+          const ok = await g.useSha(player, f.mat, true, null, {
             convertTo: 'huosha', skillName: '罡拳', adjacentOnly: true
           });
           if (!ok) return;
@@ -1539,32 +1575,15 @@
           continue;
         }
         // —— 锦囊牌当【决斗】——
-        const allow = ['wuzhong', 'wuxiekeji', 'taoyuan', 'wugufengdeng'];
-        const tricks = (player.hand || []).filter((c) => c &&
-          SGS.Cards.isTrick(c.type) && allow.indexOf(c.type) < 0 &&
-          player.canUseAsType(c, 'juedou'));
-        if (!tricks.length) return;
-        const probe = { type: 'juedou', name: '决斗' };
-        const legal = SGS.Tricks.canUse(g, player, probe);
-        if (!legal.ok || !legal.targets || !legal.targets.length) return;
-        const foes = legal.targets.filter((t) => t !== player && enemy(t));
-        if (!foes.length) return;
-        const target = foes.slice().sort((a, b) =>
-          (a.hp || 0) - (b.hp || 0) || (b.maxHp || 0) - (a.maxHp || 0))[0];
-        const orderIdx = this.pickDiscards(player, player.hand.length);
-        let mat = null;
-        for (const id of orderIdx) {
-          const c = player.hand.find((x) => String(x.id) === String(id));
-          if (c && tricks.indexOf(c) >= 0) { mat = c; break; }
-        }
-        mat = mat || tricks[0];
-        const asCard = Object.assign({}, mat, {
+        const d = M.duelAction(g, player, this);
+        if (!d) return;
+        const asCard = Object.assign({}, d.mat, {
           type: 'juedou', name: '决斗', viaSkill: true
         });
         if (!SGS.Tricks.canUse(g, player, asCard).ok) return;
         const ok = await SGS.Tricks.use(g, player, asCard, {
-          realCard: mat, asName: '决斗', asType: 'juedou',
-          skillName: '罡拳', chosenTargets: [target]
+          realCard: d.mat, asName: '决斗', asType: 'juedou',
+          skillName: '罡拳', chosenTargets: [d.target]
         });
         if (!ok) return;
         await SGS.sleep(380);
@@ -1656,9 +1675,12 @@
         .filter((c) => bihun || team || !(c.type === 'taoyuan' && player.hp >= player.maxHp))
         // ★ 张华【弼昏】限制期：不走常规打敌方价值判断，改走弼昏专用过滤
         //   （不用 AOE；只挑有队友/自己合法目标的锦囊）。
-        .filter((c) => bihun
-          ? this.bihunTrickWorth(game, player, c)
+        .filter((c) => bihun ? this.bihunTrickWorth(game, player, c)
           : (!team || this.trickWorthForTeam(game, player, c)))
+        // ★ 云外镜：开【桃园结义】前先看会不会把自己回进死区（1/4 → 2/4，
+        //   M = 2h：镜转调不动体力 / 相生不触发 / 净空 d = 0）→ 宁可不开。
+        //   1v1 不走 trickWorthForTeam，所以这条单独放在这里（两种模式都管）。
+        .filter((c) => bihun || c.type !== 'taoyuan' || !this.ywjTaoyuanTrap(player))
         // ★ 敌方有司马懿（【鬼才】可改判）时绝不使用【闪电】：判定牌能被改成
         //   ♠2~9，电死的是自己。
         // ★ 己方（含自己）已被连了两人及以上时也不用：闪电判定造成的是
@@ -1762,8 +1784,24 @@
       });
     }
 
-    /** 桃园结义：己方缺失体力总和 > 敌方时才用 */
+    /**
+     * ★ 云外镜开【桃园结义】会不会把自己回进死区：
+     *   M = 2(h + 1)（1/4 → 2/4、6/3 → 6/4 …）—— 死区里镜转调不动体力、
+     *   相生不触发、净空 d = 0，只能靠桃 / 挨打 / 浮生脱身 → 不开桃园。
+     *   反例：4/2（已在死区）→ 4/3，是脱身，不拦。
+     */
+    ywjTaoyuanTrap(player) {
+      if (!player || !SGS.YunWaiJingAI || typeof player.hasSkill !== 'function' ||
+          !player.hasSkill('镜转')) return false;
+      const h = player.hp || 0, M = player.maxHp || 0;
+      return h < M && M === 2 * (h + 1);
+    }
+
+    /** 桃园结义：己方缺失体力总和 > 敌方时才用；云外镜不想被回进死区 */
     taoyuanWorthForTeam(game, player) {
+      // ★ 云外镜：桃园回血也会改自己的体力 —— 1/4 回成 2/4 正好落进死区
+      //   （M = 2h：镜转调不动体力、相生不触发、净空 d = 0）→ 宁可不开。
+      if (this.ywjTaoyuanTrap(player)) return false;
       let ally = 0, foe = 0;
       (game.players || []).forEach((p) => {
         if (!p || p.dead || p.isDead()) return;

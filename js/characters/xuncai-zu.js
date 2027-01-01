@@ -29,7 +29,7 @@
  *     · 每轮**每种花色**首次**使用一张该花色的牌、并且这张牌完整结算完毕后**
  *       （Game.settleUsedCard → onUseCardSettled，不限阶段）：
  *       ① 令此牌**唯一目标**（同张华【弼昏】口径：targets 恰好一名）进入连环状态；
- *       ② 重铸此花色**所有**手牌（逐张置入弃牌堆并摸一张，不算弃置）；
+ *       ② 重铸此花色**所有**手牌（多张一次性全部置入弃牌堆、一次性摸等量牌，不算弃置）；
  *       ③ 「若皆如此做」（横置了角色 且 重铸了牌）→ 你摸一张牌。
  *     · ★ 装备牌的目标 = 使用者自己；此时牌已在装备区，**不会重铸它自己**。
  *     · ★【闪】的目标是即将抵消的【杀】、【无懈可击】的目标是即将抵消的
@@ -326,18 +326,33 @@
       chained = true;             // 已连环也算「令其进入连环状态」执行过
     }
 
-    // ★ 重铸此花色所有**手牌**（逐张：置入弃牌堆 + 摸一张，不算弃置）。
+    // ★ 重铸此花色所有**手牌**（2027-01-01 改：多张牌一次性全部置入弃牌堆、
+    //   一次性摸等量的牌，不再逐张「弃一张摸一张」）。
     //   此时这张刚使用的牌已经离开手牌区（杀 / 桃 / 锦囊在弃牌堆，装备在
-    //   装备区），所以**它自己不会被重铸**。
+    //   装备区），所以**它自己不会被重铸**。重铸不是弃置，不触发【法箓】。
     const same = (player.hand || []).filter((c) => c.suit === suit);
-    let reforged = 0;
+    const toReforge = [];
     for (const c of same) {
       if (!(player.hand || []).some((x) => x.id === c.id)) continue;
       await game.presentCard(c, player, { dest: 'showcase', note: '点盏重铸' });
-      await game.discardConsumed(player, c);
-      const got = await game.drawCards(player, 1);
-      log(player.name + ' 重铸【' + c.name + '】，摸了 ' + got.length + ' 张牌。', 'sys');
-      reforged++;
+      toReforge.push(c);
+    }
+    const done = [];
+    for (const c of toReforge) {
+      // 展示中途可能被插入结算移走：只重铸仍在手里的
+      if (!(player.hand || []).some((x) => x.id === c.id)) continue;
+      const removed = player.removeCard(c.id);
+      const real = removed || c;
+      game.deck.discard(real);
+      done.push(real);
+    }
+    const reforged = done.length;
+    if (reforged > 0) {
+      // 手牌一次性减少后，统一做一次「手牌数变为 1」的插入结算判定
+      if (typeof game.settleHandBelowX === 'function') await game.settleHandBelowX();
+      const got = await game.drawCards(player, reforged);
+      log(player.name + ' 重铸 ' + reforged + ' 张牌（一次性置入弃牌堆），摸了 ' +
+        got.length + ' 张牌。', 'sys');
     }
 
     if (chained && reforged > 0) {

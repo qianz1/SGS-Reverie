@@ -125,14 +125,30 @@
       '手牌（' + batch.length + ' 张），令体力上限' + (pick === 'red' ? '+1' : '-1') +
       '，将【净空】改为' + ELEMENT_NAME[newElement] + '伤害。', 'sys');
 
-    // 重铸这一色所有手牌：逐张置入弃牌堆并摸一张（重铸不是「弃置」；
-    // 重铸过程中新摸到的牌不在 batch 里，不会再被重铸）。
+    // 重铸这一色所有手牌（2027-01-01 改：多张牌一次性全部置入弃牌堆、
+    // 一次性摸等量的牌，不再逐张「弃一张摸一张」）。
+    // 重铸不是「弃置」（不触发【法箓】）；先全部移出再统一摸牌，
+    // 所以新摸到的牌不在 batch 里，也不会被重铸。
+    const toReforge = [];
     for (const c of batch) {
       if (!c || (player.hand || []).indexOf(c) < 0) continue;
       await game.presentCard(c, player, { dest: 'showcase', note: '相生重铸' });
-      await game.discardConsumed(player, c);
-      log(player.name + ' 重铸【' + c.name + '】，摸一张牌。', 'sys');
-      await game.drawCards(player, 1);
+      toReforge.push(c);
+    }
+    const done = [];
+    for (const c of toReforge) {
+      if (!c || (player.hand || []).indexOf(c) < 0) continue;
+      const removed = player.removeCard(c.id);
+      const real = removed || c;
+      game.deck.discard(real);
+      done.push(real);
+    }
+    if (done.length > 0) {
+      if (game.over || game.aborted) return;
+      if (typeof game.settleHandBelowX === 'function') await game.settleHandBelowX();
+      const got = await game.drawCards(player, done.length);
+      log(player.name + ' 重铸 ' + done.length + ' 张牌（一次性置入弃牌堆），摸了 ' +
+        got.length + ' 张牌。', 'sys');
       if (game.over || game.aborted || player.dead) return;
     }
 
