@@ -1019,6 +1019,64 @@
       return true;      // 这张牌已被取消，操作本身处理完毕
     }
     const mode = SGS.Cards.targetOf(card.type).mode;
+    // ★【谜夜】（鬼金羊）：当你成为一张牌的唯一目标时，可以取消之。
+    //   唯一目标 = chosen 恰好一名角色（含自己对自己使用的锦囊）。
+    //   被取消的锦囊仍算「使用过」：牌照常展示并进弃牌堆（延时锦囊不置入
+    //   判定区），走 noteUsedCard / beforeUseCardSettle / settleUsedCard，
+    //   然后跳过无懈询问与全部效果。
+    if (chosen.length === 1 && chosen[0] &&
+        typeof game.tryCancelSoleTarget === 'function') {
+      const cancelled = await game.tryCancelSoleTarget(user, [chosen[0]], real, {
+        asType: opts.asType || card.type,
+        cardName: card.name,
+        mode: mode,
+        suit: opts.suit || undefined
+      });
+      if (cancelled) {
+        if (realCards && realCards.length > 1 && typeof game.presentCards === 'function') {
+          await game.presentCards(realCards, user, { asName: opts.asName || null });
+        } else {
+          await game.presentCard(real, user, { dest: 'showcase', asName: opts.asName || null });
+        }
+        if (realCards && realCards.length > 1) {
+          for (const rc of realCards) await game.discardConsumed(user, rc);
+        } else {
+          await game.discardConsumed(user, real);
+        }
+        if (game.noteUsedCard) {
+          await game.noteUsedCard(user, real, {
+            asType: opts.asType || card.type,
+            suit: opts.suit || undefined,
+            targets: [chosen[0]]
+          });
+        }
+        if (typeof game.beforeUseCardSettle === 'function') {
+          await game.beforeUseCardSettle(user, real, {
+            suit: opts.suit || undefined,
+            asType: opts.asType || card.type,
+            targets: [chosen[0]],
+            cards: realCards ? realCards.slice() : [real],
+            skillName: opts.skillName || null
+          });
+        }
+        log(user.name + ' 使用的【' + card.name + '】被【谜夜】取消，置入弃牌堆。', 'sys');
+        if (game.ui && typeof game.ui.render === 'function') game.ui.render(game);
+        await SGS.sleep(160);
+        if (typeof game.waitHandBelowXSettled === 'function') await game.waitHandBelowXSettled();
+        else if (typeof game.settleHandBelowX === 'function') await game.settleHandBelowX();
+        if (typeof game.settleUsedCard === 'function') {
+          await game.settleUsedCard(user, real, {
+            asType: opts.asType || card.type,
+            suit: opts.suit || undefined,
+            targets: [chosen[0]],
+            cards: realCards ? realCards.slice() : undefined,
+            skillName: opts.skillName || null
+          });
+        }
+        if (game.ui && typeof game.ui.render === 'function') game.ui.render(game);
+        return true;
+      }
+    }
     // ★ 非延时锦囊共用一份无懈上下文；单体在生效前问一次，群体在各自函数里逐个问。
     //   延时锦囊在使用时置入判定区，无懈留到该角色判定阶段、亮判定牌前再问。
     const wxCtx = game.createWuXieCtx(card, user, chosen.length);

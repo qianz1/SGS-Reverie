@@ -227,7 +227,11 @@
     '相生': 'XiangSheng',
     '皆空': 'JieKong',
     '净空': 'JingKong',
-    '浮生': 'FuSheng'
+    '浮生': 'FuSheng',
+    // ★ 宿影暗渡·鬼金羊（幻）（影渡 / 长星 / 谜夜；素材后补自动生效）
+    '影渡': 'YingDu',
+    '长星': 'ChangXing',
+    '谜夜': 'MiYe'
   };
 
   let bgm = null;

@@ -467,7 +467,7 @@
         const jzTip = $('room-jz-tip');
         if (jzTip) {
           jzTip.textContent = '军争身份局 · ' + (count === 8 ? '八人' : '五人') +
-            '配置 · 身份随机分配 · 主公 5 选 1 明置，其余 3 选 1 暗选 · 不足由 AI 补位';
+            '配置 · 身份随机分配 · 主公 6 选 1 明置，其余 4 选 1 暗选 · 不足由 AI 补位';
         }
       } else if (kind === 'ddz') {
         const lord = $('room-slot-lord');
@@ -751,8 +751,8 @@
         kicker.innerHTML = '<i></i>CHARACTER SELECT &nbsp;/&nbsp; 军争 · 联机选将<i></i>';
       }
       setText('jz-pick-sub', isLord
-        ? '主公候选 5 选 1 · 选毕即明置'
-        : '你的候选 3 选 1 · 全体选毕后同时明置');
+        ? '主公候选 6 选 1 · 选毕即明置'
+        : '你的候选 4 选 1 · 全体选毕后同时明置');
       const lordChar = data.lordCharId
         ? ((SGS.Characters || {})[data.lordCharId] || null) : null;
       const info = $('jz-pick-info');
@@ -1966,7 +1966,7 @@
     /**
      * 军争联机开局：
      *   · 身份随机分给各座位（一号位必为主公），房间位置随机映射到座位；
-     *   · 候选将池全局不放回（主公 5 选 1，其余 3 选 1）；
+     *   · 候选将池全局不放回（主公 6 选 1，其余 4 选 1）；
      *   · 主公先选并明置，其余玩家随后暗选，全员选毕（空位 AI 补选）建局。
      */
     startJunzheng() {
@@ -2040,9 +2040,9 @@
       } else if (this.jzState === 'lord' && !isLord) {
         tip = '主公正在选择武将…';
       } else if (this.jzState === 'lord' && isLord) {
-        tip = '你是主公 · 候选 5 选 1 · 选毕即明置';
+        tip = '你是主公 · 候选 6 选 1 · 选毕即明置';
       } else if (this.jzState === 'others') {
-        tip = '你的候选 3 选 1 · 选毕后同时明置';
+        tip = '你的候选 4 选 1 · 选毕后同时明置';
       } else {
         tip = '等待其他玩家…';
       }

@@ -100,8 +100,8 @@
     }
 
     /**
-     * ★ 军争（单机）：人数 / 身份设置 → 军争选将（主公 5 选 1 明置，其余
-     *   3 选 1 暗选，全员选毕后同时明置）→ 建局。
+     * ★ 军争（单机）：人数 / 身份设置 → 军争选将（主公 6 选 1 明置，其余
+     *   4 选 1 暗选，全员选毕后同时明置）→ 建局。
      */
     async function startJunzhengFlow() {
       if (!SGS.Junzheng || !SGS.Game) {
@@ -124,14 +124,14 @@
         return (ch && (ch.displayName || ch.name)) || r;
       };
 
-      // ① 主公先选（5 张候选）并明置
+      // ① 主公先选（6 张候选）并明置
       if (humanSeat === 1) {
         const cards = jzCards(plan.candidates[1]);
         const picked = await ui.waitJunzhengPick(cards, {
           role: 'lord',
           seat: humanSeat,
           title: '你是主公 · 选择武将',
-          sub: '主公候选 5 选 1 · 选毕即明置',
+          sub: '主公候选 6 选 1 · 选毕即明置',
           info: '主公身份已明置；其余身份暗置，阵亡时亮出',
           kicker: '<i></i>CHARACTER SELECT &nbsp;/&nbsp; 军争 · 主公选将<i></i>'
         });
@@ -140,14 +140,14 @@
         const lordCards = jzCards(plan.candidates[1]);
         picks[1] = SGS.Junzheng.aiPick(lordCards.map(function (c) { return c.id; }));
       }
-      // ② 其余玩家（含玩家本人）各从 3 张候选暗选
+      // ② 其余玩家（含玩家本人）各从 4 张候选暗选
       if (humanSeat !== 1) {
         const cards = jzCards(plan.candidates[humanSeat]);
         const picked = await ui.waitJunzhengPick(cards, {
           role: plan.roles[humanSeat - 1],
           seat: humanSeat,
           title: '选择你的武将',
-          sub: '你的候选 3 选 1 · 全员选毕后同时明置',
+          sub: '你的候选 4 选 1 · 全员选毕后同时明置',
           // 主公已明置的武将以角色框展示（lordCharId），提示区只写自己的身份
           lordCharId: picks[1],
           info: '你的身份：' +
@@ -157,7 +157,7 @@
         });
         picks[humanSeat] = picked || (cards[0] && cards[0].id);
       }
-      // ③ 其余 AI 各自从 3 张候选里选一名（结果暗置，开局同时明置）
+      // ③ 其余 AI 各自从 4 张候选里选一名（结果暗置，开局同时明置）
       for (let seat = 2; seat <= plan.count; seat++) {
         if (seat === humanSeat || picks[seat]) continue;
         picks[seat] = SGS.Junzheng.aiPick(plan.candidates[seat]);

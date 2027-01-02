@@ -81,13 +81,15 @@
   }
 
   /**
-   * 候选将池（全局不放回）：主公 5 张（1 名常备主公技武将 + 4 名普通武将），
-   * 其余座位各 3 张。
+   * 候选将池（全局不放回）：主公 6 张（1 名常备主公技武将 + 5 名普通武将），
+   * 其余座位各 4 张（2027-01-02 各身份选将池 +1：原 5 / 3）。
    * ★ 幻势力（云外镜）不进入 AI 的选将池（用户口径 2026-12-30）：
    *   humanSeats 里的座位是玩家 → 候选池从全池抽（可能抽到幻）；
    *   其余座位是 AI → 候选池从「排除幻」的池里抽。未传 humanSeats 时全按玩家算。
    */
   function dealCandidates(count, rng, humanSeats) {
+    const LORD_CAND = 6;
+    const OTHER_CAND = 4;
     const mayHuan = (seat) => Array.isArray(humanSeats) && humanSeats.indexOf(seat) >= 0;
     const all = shuffle(allCharIds(), rng);
     const noHuan = all.filter((id) => !isHuanChar(id));
@@ -103,18 +105,18 @@
           lordPool.push(lordChars[0]);
           used[lordChars[0]] = true;
         }
-        // 4 名普通武将（不足 4 时用剩余任意武将补齐）
+        // 5 名普通武将（不足时用剩余任意武将补齐）→ 主公共 6 张候选
         const fillers = normalChars.concat(lordChars.slice(1));
-        for (let i = 0; i < fillers.length && lordPool.length < 5; i++) {
+        for (let i = 0; i < fillers.length && lordPool.length < LORD_CAND; i++) {
           const id = fillers[i];
           if (used[id]) continue;
           used[id] = true;
           lordPool.push(id);
         }
-        candidates[1] = shuffle(lordPool, rng);         // 主公 5 张候选
+        candidates[1] = shuffle(lordPool, rng);         // 主公 6 张候选
       } else {
         const pick = [];
-        for (let i = 0; i < list.length && pick.length < 3; i++) {
+        for (let i = 0; i < list.length && pick.length < OTHER_CAND; i++) {
           const id = list[i];
           if (used[id]) continue;
           used[id] = true;
@@ -141,8 +143,8 @@
    * 生成本地单机军争开局计划：
    *   · 玩家选定身份（主公 / 忠臣 / 反贼 / 内奸）；其余身份随机分给 AI；
    *   · 主公固定一号位；其余座位随机，按逆时针（座位号递增）行动；
-   *   · 武将池全局不放回：主公先获 5 张候选（1 名常备主公技武将 + 4 名普通
-   *     武将），其余每名角色依次获 3 张；未选中的候选弃置，不再给别人。
+   *   · 武将池全局不放回：主公先获 6 张候选（1 名常备主公技武将 + 5 名普通
+   *     武将），其余每名角色依次获 4 张；未选中的候选弃置，不再给别人。
    * @param {object} opts { count: 5|8, playerRole: 'lord'|'loyal'|'rebel'|'renegade',
    *                        rng?: Function }
    * @returns {{count:number, humanSeat:number, roles:string[],
@@ -193,7 +195,7 @@
   /**
    * 联机军争牌桌开局计划：与玩家视角无关，按座位 1..count 给出身份与候选将池。
    *   · 一号位必为主公（其余身份随机）；
-   *   · 候选全局不放回：主公 5 张（1 名常备主公技武将 + 4 名普通），其余座位各 3 张。
+   *   · 候选全局不放回：主公 6 张（1 名常备主公技武将 + 5 名普通），其余座位各 4 张。
    * @returns {{count:number, roles:string[], candidates:Object<number,string[]>, lordSeat:number}}
    */
   function createTablePlan(opts) {
@@ -213,7 +215,7 @@
       roles[0] = roles[li];
       roles[li] = t;
     }
-    // 候选将池：全局不放回（主公 5 张：1 名常备主公技武将 + 4 名普通；其余座位各 3 张）
+    // 候选将池：全局不放回（主公 6 张：1 名常备主公技武将 + 5 名普通；其余座位各 4 张）
     // ★ opts.aiSeats（可选）= AI 空位对应的座位号数组：这些座位的候选池排除幻势力；
     //   未传时所有座位都按玩家算（仍可抽到幻）。
     const aiSeats = Array.isArray(opts.aiSeats) ? opts.aiSeats.map(Number) : [];

@@ -1722,6 +1722,14 @@
           if (ja !== jb) return ja - jb;
           return (priority[a.type] ?? 9) - (priority[b.type] ?? 9);
         });
+      // ★（AI 优化）费祎【和衷】：手里挂有「大于 X / 小于 Y」参照点数时，把「多结算」
+      //   机会优先留给高价值锦囊，并可推迟铁索 / 借刀等低收益锦囊偷吃加成（决策口径
+      //   全在 feiyi.js 的 SGS.FeiYiAI；返回 undefined = 未启用，走下方通用逻辑）。
+        if (SGS.FeiYiAI && typeof SGS.FeiYiAI.pickTrick === 'function' &&
+            typeof player.hasSkill === 'function' && player.hasSkill('和衷')) {
+        const fyCard = SGS.FeiYiAI.pickTrick(game, player, this);
+        if (fyCard !== undefined) return fyCard || null;
+      }
       return list.find((c) => SGS.Tricks.canUse(game, player, c).ok) || null;
     }
 

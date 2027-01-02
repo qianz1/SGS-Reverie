@@ -468,6 +468,18 @@
       return undefined;
     },
     /**
+     * ★「当你成为一张牌的唯一目标时，你可以取消之」（鬼金羊【谜夜】）：
+     *   (player, game, user, card, info) → 返回 true = 取消这张牌。
+     *   调用点：Game.tryCancelSoleTarget()，由 Game.useSha（目标最终确定、
+     *   流离之后，成为目标后钩子之前）、Tricks.use（牌离手前）与
+     *   Game.useTao / useJiu / useEquip（唯一目标是自己时）调用。
+     *   被取消的牌仍算「使用过」：照常走 noteUsedCard / beforeUseCardSettle /
+     *   settleUsedCard，然后跳过牌的全部效果。
+     */
+    async cancelSoleTarget(player, game, user, card, info) {
+      return false;
+    },
+    /**
      * ★「当你成为锦囊牌的目标时」（云外镜【浮生】）：含**普通锦囊与延时锦囊**。
      *   (player, game, user, card, { asType, cardName, mode, delayed })。
      *   与 onBecomeTarget 的区别：后者只认【杀】和普通锦囊（鲁肃【好施】），
@@ -849,6 +861,14 @@
       this.jingzhuanUsed = false;
       this.jingzhuanCount = 0;     // 已发动次数 Y（皆空「视为未发动」时归零）
       this.xiangshengUsed = false;
+      // ★【鬼金羊】：影渡（宿影阵枚数 / 本轮已获得次数）/ 长星（本阶段限次、
+      //   上一出牌阶段以此法指定的目标座位）/ 谜夜（本轮已发动）
+      this.suyingCount = 0;
+      this.suyingGainedRound = 0;
+      this.longxingUsed = false;
+      this.longxingPhaseUsed = false;
+      this.longxingLastSeat = null;
+      this.miyeUsed = false;
       this._skillView = null;
     }
 
@@ -1223,6 +1243,10 @@
       }
       // ★【狂魔】（魔吕布）：「本轮造成过伤害」按轮清零
       this.kuangRoundDealt = false;
+      // ★【鬼金羊】：影渡「每轮限 X 次（X = 存活角色数）」的本轮已获得次数；
+      //   【谜夜】每轮限一次（宿影阵 / 长星上一阶段目标是跨轮状态，不在这里清）
+      this.suyingGainedRound = 0;
+      this.miyeUsed = false;
     }
   }
 

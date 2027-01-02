@@ -1033,6 +1033,8 @@ body input, body textarea, body [contenteditable="true"] {
 .hm-token[data-tone="kuang"]   { background: linear-gradient(160deg, #e06a5a, #4a1218); border-color: rgba(255,172,150,.85); }
 /* 【好施】受保护者（水蓝）：与四象 / 狂魔区分开 */
 .hm-token[data-tone="haoshi"]  { background: linear-gradient(160deg, #6fb7e0, #17324a); border-color: rgba(180,225,255,.85); }
+/* 【影渡】宿影阵（墨夜幽金）：与四象 / 狂魔 / 好施区分开 */
+.hm-token[data-tone="suying"]  { background: linear-gradient(160deg, #8d7b4f, #1b1a2e); border-color: rgba(240,214,150,.85); }
 
 .hero-hand-count {
   position: absolute; left: 5px; bottom: 3px;

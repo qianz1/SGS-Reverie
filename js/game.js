@@ -1669,6 +1669,45 @@
      * @param {object} card   实体牌（结算用真牌）
      * @param {object} opts   { suit, asType, targets, targetCard, cards, skillName }
      */
+    /**
+     * ★「成为一张牌的唯一目标时，可以取消之」（鬼金羊【谜夜】）的统一询问入口：
+     *   targets 恰好 1 个角色 → 调该目标的 cancelSoleTarget 钩子，返回 true = 取消。
+     *   调用方负责「牌仍算使用过」的收尾（照常 noteUsedCard / settleUsedCard），
+     *   并跳过这张牌的全部效果；多目标（targets.length !== 1）不询问。
+     * @param {object} user    使用者
+     * @param {Array}  targets 这张牌指定的角色目标
+     * @param {object} card    实体牌（用于日志 / 展示）
+     * @param {object} info    { asType, cardName, mode, suit, ... }
+     * @returns {Promise<boolean>} true = 被取消
+     */
+    async tryCancelSoleTarget(user, targets, card, info) {
+      if (!user || !card || this.aborted || this.over) return false;
+      if (!Array.isArray(targets)) return false;
+      const list = targets.filter(Boolean);
+      if (list.length !== 1) return false;
+      const target = list[0];
+      if (!target || target.dead) return false;
+      if (typeof target.hook !== 'function') return false;
+      const payload = Object.assign({
+        asType: card.type || '',
+        cardName: card.name || '',
+        targets: list.slice()
+      }, info || {});
+      if (typeof SGS.Cards.nameOf === 'function' && payload.asType) {
+        const nm = SGS.Cards.nameOf(payload.asType);
+        if (nm && !payload.cardName) payload.cardName = nm;
+      }
+      try {
+        const result = await target.hook('cancelSoleTarget', this, user, card, payload);
+        if (result) return true;
+      } catch (e) {
+        if (typeof console !== 'undefined' && console.warn) {
+          try { console.warn('[cancelSoleTarget] 技能异常', e); } catch (e2) { /* 忽略 */ }
+        }
+      }
+      return false;
+    }
+
     async settleUsedCard(player, card, opts) {
       if (!player || !card || this.aborted || this.over) return;
       if (typeof player.hook !== 'function') return;
@@ -2961,6 +3000,22 @@
           skillName: opts.skillName || null
         });
       }
+      if (!opts.virtual && typeof this.tryCancelSoleTarget === 'function') {
+        const cancelled = await this.tryCancelSoleTarget(p, [p], real, {
+          asType: opts.asType || 'jiu', cardName: real.name || '酒', mode: 'self', suit: opts.suit
+        });
+        if (cancelled) {
+          // 仍算使用过【酒】：占本回合次数，但不获得伤害加成
+          p.jiuUsed = true;
+          if (typeof this.waitHandBelowXSettled === 'function') await this.waitHandBelowXSettled();
+          this.ui.render(this);
+          await SGS.sleep(120);
+          await this.settleUsedCard(p, real, {
+            suit: opts.suit, asType: opts.asType || 'jiu', targets: [p]
+          });
+          return true;
+        }
+      }
       p.jiuUsed = true;
       p.jiuBuff = true;
       if (SGS.log) {
@@ -3085,6 +3140,28 @@
       const spec = SGS.Cards.equipOf(card.type) || {};
       const old = (p.equips && p.equips[slot]) || null;
 
+      // ★【谜夜】（鬼金羊）：自己对自己使用的装备牌也是「唯一目标是鬼金羊」。
+      //   取消 = 不进装备槽、不替换旧装备；牌照常展示并进弃牌堆（仍算使用过）。
+      if (typeof this.tryCancelSoleTarget === 'function') {
+        const cancelled = await this.tryCancelSoleTarget(p, [p], card, {
+          asType: card.type, cardName: card.name || spec.name || '装备牌', mode: 'self'
+        });
+        if (cancelled) {
+          await this.presentCard(card, p, { dest: 'showcase' });
+          await this.discardConsumed(p, card);
+          await this.beforeUseCardSettle(p, card, {
+            asType: card.type, targets: [p]
+          });
+          await this.waitHandBelowXSettled();
+          this.ui.render(this);
+          await SGS.sleep(120);
+          await this.settleUsedCard(p, card, {
+            asType: card.type, targets: [p]
+          });
+          return true;
+        }
+      }
+
       let equipSfxPlayed = false;
       const playEquipSfx = () => {
         if (equipSfxPlayed) return;
@@ -3204,6 +3281,22 @@
           suit: opts.suit, asType: opts.asType || 'tao', targets: [p],
           skillName: opts.skillName || null
         });
+      }
+      if (!opts.virtual && typeof this.tryCancelSoleTarget === 'function') {
+        // ★【谜夜】（鬼金羊）：自己对自己使用的【桃】也是「唯一目标是鬼金羊」。
+        //   取消 = 不回体力；牌照常展示并进弃牌堆（仍算使用过）。
+        const cancelled = await this.tryCancelSoleTarget(p, [p], real, {
+          asType: opts.asType || 'tao', cardName: card.name || '桃', mode: 'self', suit: opts.suit
+        });
+        if (cancelled) {
+          if (typeof this.waitHandBelowXSettled === 'function') await this.waitHandBelowXSettled();
+          this.ui.render(this);
+          await SGS.sleep(120);
+          await this.settleUsedCard(p, real, {
+            suit: opts.suit, asType: opts.asType || 'tao', targets: [p]
+          });
+          return;
+        }
       }
       await this.healPlayer(p, 1);
       if (SGS.log) {
@@ -4442,6 +4535,32 @@
         }
       }
 
+      // ★【谜夜】（鬼金羊）：当你成为一张牌的唯一目标时，可以取消之。
+      //   时机 = 最终目标确定（含【流离】转移之后）、成为目标后钩子与防具 /
+      //   询问【闪】之前；多目标（方天画戟等）不算唯一目标，不询问。
+      //   被取消的【杀】仍算使用过：牌已弃、次数已计，末尾照常 settleUsedCard。
+      if (target && !target.dead && typeof this.tryCancelSoleTarget === 'function') {
+        const totalTargets = opts.totalTargets || (1 + (extraTargets || []).length);
+        if (totalTargets === 1) {
+          const cancelled = await this.tryCancelSoleTarget(attacker, [target], real, {
+            asType: opts.asType || (SGS.Cards.isSha(card.type) ? card.type : 'sha'),
+            cardName: displayName, mode: 'other', suit: opts.suit
+          });
+          if (cancelled) {
+            if (this.ui && typeof this.ui.render === 'function') this.ui.render(this);
+            await SGS.sleep(120);
+            if (!opts.consumed) {
+              await this.settleUsedCard(attacker, real, {
+                suit: opts.suit,
+                asType: opts.asType || (SGS.Cards.isSha(card.type) ? card.type : 'sha'),
+                targets: [target]
+              });
+            }
+            return true;
+          }
+        }
+      }
+
       // ★「成为【杀】的目标后」：目标侧技能（鲁肃【好施】后段）。
       //   时机 = 目标已最终确定（含【流离】转移之后）、防具判定 / 询问【闪】之前；
       //   流离走了就不再是目标，自然不触发。方天画戟的额外目标在各自的
@@ -4745,7 +4864,9 @@
         await this.useSha(attacker, card, viaSkill, extra,
           { consumed: true, noShaCount: true,
             convertTo: convertTo || undefined, skillName: opts.skillName,
-            adjacentOnly: adjacentOnly, friendly: friendly });
+            adjacentOnly: adjacentOnly, friendly: friendly,
+            // ★【谜夜】：额外目标也知道这张【杀】一共有几个目标（多目标不触发）
+            totalTargets: opts.totalTargets || (1 + extraTargets.length) });
       }
 
       // ★「使用后」：这张【杀】**完整结算完毕**（含所有目标 / 追加结算）。
