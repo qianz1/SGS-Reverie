@@ -59,6 +59,21 @@
   function aiPickNoHuan(list) {
     return noHuanList(list)[0] || '';
   }
+  /**
+   * 均匀档位发牌（2027-01-02）：联机各玩家可选将池按武将强度档位「均匀跨档」。
+   *   parts = 各组张数，例如 2v2 两队 [5, 5]、斗地主 [6, 4, 4]、叫地主 [4, 4, 4, 2]。
+   *   从全部武将里按 data/character-tiers.js 的十档梯队等分取牌 → 每组都横跨强 → 弱，
+   *   各组互不重复，组内顺序已打乱（看不出档位顺序）。
+   *   没有档位表或张数超过武将总数时返回 null，调用方退回原来的「整池洗牌切片」。
+   */
+  function tierSpread(parts, rng) {
+    const T = SGS.CharacterTiers;
+    if (!T || typeof T.dealPools !== 'function') return null;
+    const need = parts.reduce((a, b) => a + b, 0);
+    const pool = charIds();
+    if (need > pool.length) return null;
+    return T.dealPools(pool, parts, rng);
+  }
 
   /* ================= 昵称 / 头像（本地保存） ================= */
   const NICK_KEY = 'sgs_room_nick_v1';
@@ -1581,12 +1596,14 @@
       // ★ 每队 5 张将池，并保证两队不出现同一名武将（场上不会有两个张飞）。
       //   武将总数不足 10 时自动缩到 floor(n/2)，
       //   宁可「4 选 1」也不重复。
+      // ★ 2027-01-02：两队将池按强度档位均匀跨档发牌（data/character-tiers.js），
+      //   没有档位表时退回原来的整池洗牌切片。
       const all = shuffle(charIds());
       const size = Math.max(2, Math.min(POOL_SIZE, Math.floor(all.length / 2)));
-      this.pools = {
-        A: all.slice(0, size),
-        B: all.slice(size, size * 2)
-      };
+      const spread = tierSpread([size, size]);
+      this.pools = spread
+        ? { A: spread[0], B: spread[1] }
+        : { A: all.slice(0, size), B: all.slice(size, size * 2) };
       this.picks = {};
       this.broadcastRoom();
       // 通知每台客机：你的座位 / 队伍
@@ -1618,15 +1635,22 @@
       const all = shuffle(charIds());
       if (this.assignMode === 'call') {
         // 每人先 4 张，另留 2 张给最终竞价成功的地主
+        // ★ 2027-01-02：四组都按强度档位均匀跨档发牌，互不重复（无档位表时退回洗牌切片）
         const farmer = Math.min(DDZ_FARMER_POOL, Math.max(1, Math.floor(all.length / 3)));
         const extra = Math.min(DDZ_LORD_POOL - DDZ_FARMER_POOL,
           Math.max(1, all.length - farmer * 3));
-        this.ddzBase = [
-          all.slice(0, farmer),
-          all.slice(farmer, farmer * 2),
-          all.slice(farmer * 2, farmer * 3)
-        ];
-        this.ddzExtra = all.slice(farmer * 3, farmer * 3 + extra);
+        const spread = tierSpread([farmer, farmer, farmer, extra]);
+        if (spread) {
+          this.ddzBase = [spread[0], spread[1], spread[2]];
+          this.ddzExtra = spread[3] || [];
+        } else {
+          this.ddzBase = [
+            all.slice(0, farmer),
+            all.slice(farmer, farmer * 2),
+            all.slice(farmer * 2, farmer * 3)
+          ];
+          this.ddzExtra = all.slice(farmer * 3, farmer * 3 + extra);
+        }
         this.ddzPools = this.ddzBase.map((arr) => arr.slice());
         this.ddzLordSlot = null;
         this.ddzRoles = null;
@@ -1663,13 +1687,22 @@
         Math.max(2, Math.floor(total * 0.42)));
       const farmerSize = Math.min(DDZ_FARMER_POOL,
         Math.max(1, Math.floor((total - lordSize) / 2)));
-      const pool = all.slice(0, lordSize + farmerSize * 2);
       const farmers = [0, 1, 2].filter((i) => i !== lordSlot);
       this.ddzPools = [];
-      this.ddzPools[lordSlot] = pool.slice(0, lordSize);
-      this.ddzPools[farmers[0]] = pool.slice(lordSize, lordSize + farmerSize);
-      this.ddzPools[farmers[1]] = pool.slice(lordSize + farmerSize,
-        lordSize + farmerSize * 2);
+      // ★ 2027-01-02：地主 / 两名农民的将池按强度档位均匀跨档发牌，三人互不重复；
+      //   没有档位表时退回原来的整池洗牌切片。
+      const spread = tierSpread([lordSize, farmerSize, farmerSize]);
+      if (spread) {
+        this.ddzPools[lordSlot] = spread[0];
+        this.ddzPools[farmers[0]] = spread[1];
+        this.ddzPools[farmers[1]] = spread[2];
+      } else {
+        const pool = all.slice(0, lordSize + farmerSize * 2);
+        this.ddzPools[lordSlot] = pool.slice(0, lordSize);
+        this.ddzPools[farmers[0]] = pool.slice(lordSize, lordSize + farmerSize);
+        this.ddzPools[farmers[1]] = pool.slice(lordSize + farmerSize,
+          lordSize + farmerSize * 2);
+      }
       this.ddzLordSlot = lordSlot;
       this.ddzRoles = {};
       this.ddzRoles[lordSlot] = 'landlord';

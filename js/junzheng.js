@@ -140,6 +140,51 @@
   }
 
   /**
+   * 联机军争的「均匀档位」候选将池（2027-01-02）：
+   * 张数与幻势力规则与 dealCandidates 相同（主公 6 张 = 1 常备主公技 + 5 普通；其余座位各 4 张；
+   * 玩家座位可抽到幻势力、AI 座位排除幻势力；全局不放回），区别只在「怎么挑」：
+   *   · 每个座位挑选前，把「该座位可用且尚未被挑走」的角色按 data/character-tiers.js 的
+   *     强度档位排成梯队（高 → 低），再用 CharacterTiers.dealSpread 从剩余梯队等分成 n 段
+   *     各取 1 张 —— 每个座位的候选都均匀横跨 10 → 1 档（不会有人全拿强将 / 全拿弱将）；
+   *   · 主公位的 1 张常备主公技武将随机取，其余 5 张同样按梯队均匀抽；
+   *   · 返回前每组内部洗牌，面板展示顺序不暴露强弱。
+   * 没有档位表时退回原 dealCandidates（整体洗牌切片）。
+   */
+  function dealCandidatesSpread(count, rng, humanSeats) {
+    const T = SGS.CharacterTiers;
+    if (!T || typeof T.dealSpread !== 'function' || typeof T.rankByTier !== 'function') {
+      return dealCandidates(count, rng, humanSeats);
+    }
+    const LORD_CAND = 6;
+    const OTHER_CAND = 4;
+    const mayHuan = (seat) => Array.isArray(humanSeats) && humanSeats.indexOf(seat) >= 0;
+    const all = allCharIds();
+    const noHuan = all.filter((id) => !isHuanChar(id));
+    const used = Object.create(null);
+    const candidates = {};
+    for (let seat = 1; seat <= count; seat++) {
+      const base = mayHuan(seat) ? all : noHuan;
+      const avail = base.filter((id) => !used[id]);
+      if (seat === 1) {
+        const lordChars = shuffle(avail.filter((id) => isLordChar(SGS.Characters[id])), rng);
+        const normalChars = avail.filter((id) => !isLordChar(SGS.Characters[id]));
+        const lead = lordChars.shift() || null;
+        const ladder = T.rankByTier(normalChars.concat(lordChars), rng);
+        const picks = T.dealSpread(ladder, [LORD_CAND - (lead ? 1 : 0)], rng)[0] || [];
+        const lordPool = lead ? [lead].concat(picks) : picks;
+        lordPool.forEach((id) => { used[id] = true; });
+        candidates[1] = shuffle(lordPool, rng);
+      } else {
+        const ladder = T.rankByTier(avail, rng);
+        const pick = (T.dealSpread(ladder, [OTHER_CAND], rng)[0] || []).slice();
+        pick.forEach((id) => { used[id] = true; });
+        candidates[seat] = pick;
+      }
+    }
+    return candidates;
+  }
+
+  /**
    * 生成本地单机军争开局计划：
    *   · 玩家选定身份（主公 / 忠臣 / 反贼 / 内奸）；其余身份随机分给 AI；
    *   · 主公固定一号位；其余座位随机，按逆时针（座位号递增）行动；
@@ -223,7 +268,7 @@
     for (let s = 1; s <= count; s++) {
       if (aiSeats.indexOf(s) < 0) humanSeats.push(s);
     }
-    const candidates = dealCandidates(count, rng, humanSeats);
+    const candidates = dealCandidatesSpread(count, rng, humanSeats);
     return { count, roles, candidates, lordSeat: 1 };
   }
 
@@ -274,6 +319,7 @@
     isLordChar,
     createPlan,
     createTablePlan,
+    dealCandidatesSpread,
     aiPick,
     evaluateWinner
   };
