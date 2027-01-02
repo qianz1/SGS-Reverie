@@ -368,8 +368,12 @@
     const n = player.suyingCount || 0;
     player.suyingCount = 0;
     syncSuyingMark(player);
-    log('【影渡】：' + player.name + ' 的「宿影阵」达到 ' + n +
-      ' 枚，弃置所有「宿影阵」，获得一名其他角色的一张牌，并重铸至多两张牌。', 'sys');
+    // ★ 技能发动文字（2027-01-02）：格式「角色名 发动【影渡】」供 UI 日志兜底
+    //   识别并播放【影渡】技能大字 / 语音（HUAN-GuiJinYang_YingDu0）；同时显式
+    //   announceSkill 作为双保险（skillFX 自带 700ms 去重，不会重复播）。
+    log(player.name + ' 发动【影渡】，弃置所有「宿影阵」（' + n +
+      ' 枚），获得一名其他角色的一张牌，并重铸至多两张牌。', 'sys');
+    if (typeof game.announceSkill === 'function') game.announceSkill(player, '影渡');
     render(game);
 
     // ① 获得一名其他角色的一张牌

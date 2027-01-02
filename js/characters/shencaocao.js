@@ -87,8 +87,8 @@
       await gainCard(game, player, entry, target);
       gained += 1;
       if (SGS.log) {
-        SGS.log(player.name + ' 发动【归心】，获得 ' + target.name + ' 的【' +
-          SGS.Zones.zoneText(entry) + '·' + entry.card.name + '】。', 'sys');
+        // ★ 牌局记录不显示具体获得了什么牌
+        SGS.log(player.name + ' 发动【归心】，获得 ' + target.name + ' 的一张牌，加入手牌。', 'sys');
       }
       // ★ 拿走装备区的牌 = 该角色「失去装备区里的一张牌」（【白银狮子】回血等）
       if (entry.zone === 'equip' && typeof game.onEquipmentLost === 'function') {

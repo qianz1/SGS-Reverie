@@ -3998,8 +3998,8 @@
         }
       });
       if (SGS.log) {
-        SGS.log(user.name + ' 获得 ' + target.name + ' 的【' +
-          SGS.Zones.zoneText(entry) + '·' + entry.card.name + '】，加入手牌。', 'sys');
+        // ★ 牌局记录不显示具体获得了什么牌（顺手牵羊 / 反馈 / 影渡等拿牌效果统一隐藏牌名与区域）
+        SGS.log(user.name + ' 获得 ' + target.name + ' 的一张牌，加入手牌。', 'sys');
       }
       if (entry.zone === 'equip' && typeof this.onEquipmentLost === 'function') {
         await this.onEquipmentLost(target, entry.card);

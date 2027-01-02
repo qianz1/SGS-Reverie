@@ -1377,8 +1377,8 @@
             if (typeof game.noteHandGained === 'function') {
               game.noteHandGained(user);
             }
-            log(user.name + ' 获得 ' + target.name + ' 的【' +
-              SGS.Zones.zoneText(entry) + '·' + entry.card.name + '】，加入手牌。', 'sys');
+            // ★ 牌局记录不显示具体获得了什么牌（与反馈 / 影渡等拿牌效果统一）
+            log(user.name + ' 获得 ' + target.name + ' 的一张牌，加入手牌。', 'sys');
           } else {
             // ★ 目标身上已经没有牌可选（多结算 / 拆顺队友判定区为空等）：
             //   这一次计结算直接跳过，不弹面板、不空等。
