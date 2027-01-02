@@ -24,6 +24,17 @@
      * 因此不会绕过技能把普通牌乱转化；装备区素材离场由 Game.discardConsumed()
      * 统一处理。
      */
+    /**
+     * ★（AI 优化）鬼金羊【长星】燃料保护：playGuijinyang 在 defer 时机先用牌、
+     *   后用剩余黑牌发长星时，临时把 1 张黑手牌记在 _protectCardId 上，各选牌
+     *   函数（锦囊 / 装备 / 酒 / 杀 / 丈八 / 转化 / 铁索重铸）一律跳过它；
+     *   useCards 结束即清空（try/finally），不影响其它角色。
+     */
+    isProtectedCard(card) {
+      return !!(this._protectCardId && card &&
+        String(card.id) === String(this._protectCardId));
+    }
+
     pickConverted(player, scenes, to) {
       const conv = (player.skill && player.skill.conversions || []).find(
         (c) => (c.scenes || []).indexOf(scenes) >= 0 && c.to === to
@@ -33,7 +44,8 @@
         ? SGS.Zones.conversionCards(player).map((e) => e.card)
         : (player.hand || []).slice();
       const card = pool.find(
-        (c) => SGS.Cards.matchesFrom(c, conv.from) && player.canUseAsType(c, to) &&
+        (c) => !this.isProtectedCard(c) &&
+          SGS.Cards.matchesFrom(c, conv.from) && player.canUseAsType(c, to) &&
           // ★ 神赵云「♥ 少于三张」时 ♥ 牌只留给【桃】用（to === 'tao'）
           !(scenes === 'play' && to !== 'tao' && this.heartBlocked(player, c))
       );
@@ -591,14 +603,15 @@
       // 敌方存活人数必须恰好 1；一个敌人都没有（已分出胜负）也不重铸
       if (this.enemiesOf(player).length !== 1) return null;
       // ① 真【铁索连环】：直接重铸（优先用真牌，转化素材留给别处）
-      const real = player.hand.find((c) => c && c.type === 'tiesuolianhuan');
+      const real = player.hand.find((c) => c && c.type === 'tiesuolianhuan' &&
+        !this.isProtectedCard(c));
       if (real) return { card: real, opts: {} };
       // ②【连环】♣ 转化重铸：只挑「用不掉」的那张
       const sk = player.skill || {};
       const conv = (sk.conversions || []).find(
         (c) => c.to === 'tiesuolianhuan' && c.reforge);
       if (!conv || typeof player.canUseAsType !== 'function') return null;
-      const card = player.hand.find((c) => c &&
+      const card = player.hand.find((c) => c && !this.isProtectedCard(c) &&
         SGS.Cards.matchesFrom(c, conv.from) &&
         player.canUseAsType(c, 'tiesuolianhuan') &&
         this.cardWastedInPlay(game, player, c));
@@ -823,6 +836,17 @@
       if (SGS.LvMengAI && typeof player.hasSkill === 'function' &&
           player.hasSkill('克己')) {
         await this.playLvmeng(player);
+        return;
+      }
+
+      // ★（AI 优化）鬼金羊：专属出牌阶段控制器（长星时机 ↔ 用牌 交替，见
+      //   playGuijinyang）。通用节奏会在出牌阶段一开始就发长星、把满是价值
+      //   的黑牌一起弃光；规划器 SGS.GuiJinYangAI.longxingPlan 先算收益 −
+      //   成本，再决定「立刻发 / 先用牌再用剩余黑牌发 / 不发」。
+      //   （longxing 子开关关闭时走通用流程 → 旧占位 aiChoice / 目标选择。）
+      if (SGS.GuiJinYangAI && SGS.GuiJinYangAI.enabled('longxing') &&
+          typeof player.hasSkill === 'function' && player.hasSkill('长星')) {
+        await this.playGuijinyang(player);
         return;
       }
 
@@ -1165,6 +1189,61 @@
         if (!ok) break;
         if (sig() === before) break;
         await SGS.sleep(240);
+      }
+    }
+
+    /**
+     * ★（AI 优化）鬼金羊：专属出牌阶段控制器（长星时机 ↔ 用牌 交替）。
+     *   规划器 SGS.GuiJinYangAI.longxingPlan 给出时机：
+     *     · now   —— 救回被翻面的友方 / 自己，或敌方目标收益已覆盖当前黑牌
+     *                成本：先发长星（新摸的 2 张马上能接着用），再走通用 useCards；
+     *     · defer —— 黑牌此刻还有用牌价值：先 useCards 兑现，再用剩余黑牌
+     *                （多为用不出去的死牌 / 超出杀次数的杀）重评，够赚就发长星
+     *                并接着把新摸的牌用掉；
+     *     · null  —— 本轮不发，照常 useCards。
+     *   「发不发 / 选谁」始终由 pickLongxingTarget 统一裁决（usable 与
+     *   runChangxing 内都调它），这里只管时机与顺序。
+     */
+    async playGuijinyang(player) {
+      const g = this.game;
+      const GJ = SGS.GuiJinYangAI;
+      if (!g || !player || player.dead || g.over || g.aborted) return;
+      const plan = (GJ && typeof GJ.longxingPlan === 'function')
+        ? GJ.longxingPlan(g, player) : null;
+      const cast = async () => {
+        if (!SGS.canUseSkillAction(player, '长星', 'play', g)) return false;
+        const ok = await g.useSkillAction(player, '长星', 'play');
+        if (g.over || g.aborted || player.dead) return false;
+        return ok !== false;
+      };
+      // ① 立即发动：救回翻面友方 / 自己；或收益已覆盖当前黑牌成本
+      if (plan && plan.when === 'now') {
+        await cast();
+        if (g.over || g.aborted || player.dead) return;
+        await this.useCards(player);
+        return;
+      }
+      // ② 先用牌兑现黑牌价值（defer：先保护 1 张「长星燃料」不被 useCards 用掉，
+      //    保证牌用完后还有黑牌可发长星 —— 选最不值得现在打出去的那张）
+      let fuelId = null;
+      if (plan && plan.when === 'defer' && typeof GJ.longxingFuel === 'function') {
+        const fuel = GJ.longxingFuel(g, player);
+        if (fuel && !player.dead) fuelId = String(fuel.id);
+      }
+      this._protectCardId = fuelId;
+      try {
+        await this.useCards(player);
+      } finally {
+        this._protectCardId = null;
+      }
+      if (g.over || g.aborted || player.dead) return;
+      // ③ 牌用到无可用后：剩余黑牌多是死牌 / 超额杀，重评长星；发了再把新摸的用掉
+      if (plan && plan.when === 'defer' &&
+          GJ && typeof GJ.pickLongxingTargetNow === 'function' &&
+          GJ.pickLongxingTargetNow(g, player)) {
+        const ok = await cast();
+        if (g.over || g.aborted || player.dead) return;
+        if (ok) await this.useCards(player);
       }
     }
 
@@ -1715,6 +1794,7 @@
         jiedaosharen: 8, tiesuolianhuan: 8.5
       };
       const list = this.trickCandidates(game, player)
+        .filter((c) => !this.isProtectedCard(c))
         // ★【渐营】：能接上「上一张牌」花色 / 点数的锦囊优先，先把摸牌链跑起来
         .sort((a, b) => {
           const ja = this.jianyingHit(player, a) ? 0 : 1;
@@ -1869,7 +1949,8 @@
       if (!player || !player.hand) return null;
       const equips = player.equips || {};
       const own = player.hand.filter((c) => SGS.Cards.isEquip(c.type))
-        .filter((c) => !this.heartBlocked(player, c));
+        .filter((c) => !this.heartBlocked(player, c))
+        .filter((c) => !this.isProtectedCard(c));
       if (!own.length) return null;
 
       const equipped = equips.weapon;
@@ -2118,7 +2199,8 @@
     pickJiu(player) {
       const list = (player && typeof player.findByType === 'function')
         ? player.findByType('jiu') : [];
-      const ok = (list || []).filter((c) => !this.heartBlocked(player, c));
+      const ok = (list || []).filter((c) => !this.heartBlocked(player, c) &&
+        !this.isProtectedCard(c));
       // ★【百出】新组合的【酒】优先喝
       return this.pickNewComboFirst(player, ok);
     }
@@ -2164,6 +2246,7 @@
         .filter((c) => player.canUseAsSha(c))
         // ★ 神赵云【龙魂】：♥ 牌少于三张时不当【杀】打出去
         .filter((c) => !this.heartBlocked(player, c))
+        .filter((c) => !this.isProtectedCard(c))
         .filter((c) => targets.some((t) => this.shaLandsOn(player, t, c)));
       const score = (c) => (SGS.Cards.isSha(c.type) ? 0 : 1);
       // ★【百出】新组合的【杀】优先；其次【渐营】接花色 / 点数；再其后真杀优先
@@ -2192,7 +2275,8 @@
       if (!SGS.Equipment || !SGS.Equipment.hasZhangba(player)) return null;
       // ★ 神赵云【龙魂】：♥ 牌锁在手里当【桃】，不拿来凑丈八的两张素材
       const hand = (player.hand || []).filter(Boolean)
-        .filter((c) => !this.heartBlocked(player, c));
+        .filter((c) => !this.heartBlocked(player, c))
+        .filter((c) => !this.isProtectedCard(c));
       if (hand.length < 2) return null;
       const targets = this.shaTargets(game, player);
       if (!targets.length) return null;

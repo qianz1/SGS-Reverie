@@ -395,25 +395,25 @@
    *     只换不比自己身上差的那件（同名 / 品质 ≥ / 连弩特例 / 低血换白银狮子）。
    *     由 ai.js 的 pickEquipCard 在常规选装之后调用。
    *   · xiantuCount(game, player, actor) → 0 | 1 | 2
-   *     献图发不发动、摸几张：只对队友；对 n = 1, 2 各算期望净收益（统一量纲，2027-01-01 晚三轮口径：
-   *     **1 点体力 = 1.0、1 张未知牌 = 0.5、对面受 1 点伤害 = 1.0**）：
-   *       收益 = 伤害 × 1.0（actor 本阶段「确定命中」的伤害：已扣【闪】的杀 + 酒，S.trickFactor=0 不吃锦囊期望）
-   *            + 0.5 × n（献图摸 n 张给 n 张，团队净增 n 张未知牌）
+   *     献图发不发动、摸几张：只对队友；对 n = 1, 2 各算期望净收益（统一量纲，2027-01-02 修订口径：
+   *     **1 点体力 = 2.0、1 张未知牌 = 1.0、对面受 1 点伤害 = 2.0**，与 data/sellblood-values.js 同源）：
+   *       收益 = 伤害 × 2.0（actor 本阶段「确定命中」的伤害：已扣【闪】的杀 + 酒，S.trickFactor=0 不吃锦囊期望）
+   *            + 1.0 × n（献图摸 n 张给 n 张，团队净增 n 张未知牌）
    *            + 进攻型武将加成（data/xiantu-targets.js：flat + perCard × n）
    *            + 高价值锦囊额外收益（2027-01-02：张松当前手牌里每有 1 张 顺手牵羊 / 过河拆桥 / 无中生有 / 决斗 / 火攻，
-   *              +0.5，封顶 +1.0；S.highTrickBonus / highTrickCap）
-   *       代价 = P(actor 本阶段伤害 < n) × 张松自己失去 1 点体力的代价（= 1.0；1 血且无【桃】× hp1NoTao；
+   *              +1.0，封顶 +2.0；S.highTrickBonus / highTrickCap）
+   *       代价 = P(actor 本阶段伤害 < n) × 张松自己失去 1 点体力的代价（= 2.0；1 血且无【桃】× hp1NoTao；
    *        带卖血技则扣卖血表 own）
-   *       例：actor 能打 1 点伤害、给 2 张牌 → 1 + 1 − 1 = 1（纯赚）；能打 2 点 → 2 + 1 = 3（不掉血）。
-   *     净收益最大的 n 且 > minNet (0.8) 才发动。
+   *       例：actor 能打 1 点伤害、给 2 张牌 → 2 + 2 − 2 = 2（纯赚）；能打 2 点 → 4 + 2 = 6（不掉血）。
+   *     净收益最大的 n 且 > minNet (1.6) 才发动。
    *     概率 = 杀命中（已扣闪，含酒）当确定部分 + 锦囊 / 过牌期望按泊松估；
    *     不再用「E ≥ 1.8 / 0.9 才发动、1 血绝不发动」的保守硬门槛。
    *   · xiantuGive(game, player, actor, n) → 牌数组（恰好 n 张）
    *     交牌 = 「对 actor 的用处 − 自己舍不得」：actor 能落地的杀 / 有杀时的酒 /
    *     受伤时的桃 / 空槽装备 / 能用的锦囊加分；自己这边**只有【闪】和【无懈可击】**
    *     按 pickDiscards 序位扣分（2027-01-02 口径），其余牌成本 0。
-   *     2027-01-02：actor 手里没【杀】时，能落地的【杀】升为最高价值（S.shaNoSha = 1.2）；
-   *     高价值锦囊（顺手牵羊 / 过河拆桥 / 无中生有 / 决斗 / 火攻，可用时）次之（S.highTrickGive = 0.9）。
+   *     2027-01-02：actor 手里没【杀】时，能落地的【杀】升为最高价值（S.shaNoSha = 2.4）；
+   *     高价值锦囊（顺手牵羊 / 过河拆桥 / 无中生有 / 决斗 / 火攻，可用时）次之（S.highTrickGive = 1.8）。
    * ====================================================================== */
   const ZS_AI = (function () {
     // 160 张牌堆的静态类别密度（85 基本 / 50 锦囊 / 25 装备）——
@@ -422,30 +422,31 @@
     const CATS = ['basic', 'trick', 'equip'];
     // 献图：期望净收益口径（2027-01-01 改：不再用「E ≥ 阈值 = 几乎不掉血」的保守门槛，
     //   而是「收益 − 期望掉血代价」）。
-    //   2027-01-01 晚三轮按用户统一量纲：1 点体力 = 1.0、1 张未知牌 = 0.5、对面受 1 点伤害 = 1.0
-    //   → 「1 血换 2 张未知牌」= 打平，2 张及以上才赚；见 xiantuCount。
+    //   2027-01-02 统一量纲（用户口径）：1 点体力 = 2.0、1 张未知牌 = 1.0、对面受 1 点伤害 = 2.0
+    //   → 「1 血换 2 张未知牌」= 打平，2 张以上才赚；本模块全部评分 = 2027-01-01 晚三轮口径 ×2。
+    //   （下面 jiu / wuzhong / juedou 等是「伤害点数」期望，不是价值分，不进 ×2；只有乘 S.DMG 后才成为价值。）
     const S = {
-      HP: 1.0,                         // 1 点体力（掉 1 滴血 = −1.0）
-      CARD: 0.5,                       // 1 张未知牌（献图交给队友 1 张 = +0.5）
-      DMG: 1.0,                        // 对面受 1 点伤害 = +1.0
+      HP: 2.0,                         // 1 点体力（掉 1 滴血 = −2.0）
+      CARD: 1.0,                       // 1 张未知牌（献图交给队友 1 张 = +1.0）
+      DMG: 2.0,                        // 对面受 1 点伤害 = +2.0
       trickFactor: 0,                  // 锦囊 / 过牌期望伤害计入「收益」的系数（0 = 只算确定的杀 / 酒命中；1 = 连期望一起算）
-      // 2027-01-02：张松自己手牌里的「高价值锦囊」每有 1 张，献图收益额外 +0.5（封顶 +1.0）——
+      // 2027-01-02：张松自己手牌里的「高价值锦囊」每有 1 张，献图收益额外 +1.0（封顶 +2.0）——
       //   这些牌能大幅提高造成伤害的概率：顺手牵羊 / 过河拆桥（拆闪拆桃）、无中生有（摸牌）、决斗 / 火攻（直伤）。
-      highTrickBonus: 0.5,
-      highTrickCap: 1.0,
+      highTrickBonus: 1.0,
+      highTrickCap: 2.0,
       // 交牌时：队友手里没【杀】→ 能落地的【杀】是最高价值牌（shaNoSha），其次高价值锦囊（highTrickGive）。
-      shaNoSha: 1.2,
-      highTrickGive: 0.9,
+      shaNoSha: 2.4,
+      highTrickGive: 1.8,
       hp1NoTao: 3.0,                   // 1 血且手里没【桃】时掉血 = 濒死，代价 = HP × 3.0（有桃按 HP）
       varScale: 1.0,                   // 锦囊部分泊松离散度（1 = 均值）
       riskScale: 1.0,                  // P(伤害不足) 的保守放大系数（封顶 1）
-      minNet: 0.8,                     // 净收益 > minNet 才发动（≈ 要「稳定净赚 ≥ 0.8」才出手，滤掉擦边赌）
+      minNet: 1.6,                     // 净收益 > minNet 才发动（≈ 要「稳定净赚 ≥ 1.6」才出手，滤掉擦边赌）
       useOffense: true,                // 是否吃 data/xiantu-targets.js 的进攻型武将加成
-      jiu: 1.0, wuzhong: 0.3,          // actorDamage 的伤害期望系数
+      jiu: 1.0, wuzhong: 0.3,          // actorDamageParts 的期望「伤害点数」（点，不是价值分）
       juedou: 0.45, nanman: 0.45, wanjian: 0.45, huogong: 0.45, jiedao: 0.25
     };
 
-    // 高价值锦囊（能大幅提高造成伤害概率）：每有 1 张献图收益 +0.5（上限 +1.0）；交牌时优先级仅次于「队友没杀时给的杀」
+    // 高价值锦囊（能大幅提高造成伤害概率）：每有 1 张献图收益 +1.0（上限 +2.0）；交牌时优先级仅次于「队友没杀时给的杀」
     const HIGH_TRICKS = ['shunshou', 'guohe', 'wuzhong', 'juedou', 'huogong'];
     // 交牌时张松「自己舍不得」的牌只保留【闪】和【无懈可击】（2027-01-02 口径），其余牌舍不得成本 = 0
     const KEEP_TYPES = ['shan', 'wuxiekeji'];
@@ -666,7 +667,7 @@
       return hand.filter((c) => c && HIGH_TRICKS.indexOf(c.type) >= 0).length;
     }
 
-    /** 献图的「高价值锦囊」额外收益：每张 +highTrickBonus(0.5)，封顶 highTrickCap(1.0) */
+    /** 献图的「高价值锦囊」额外收益：每张 +highTrickBonus(1.0)，封顶 highTrickCap(2.0) */
     function highTrickGain(player) {
       const cnt = highTrickCount(player);
       if (!cnt) return 0;
@@ -765,7 +766,7 @@
     /**
      * 这张牌交给 actor 后，在 actor 本出牌阶段有多有用（0 = 基本用不上）。
      * actorNoSha：actor 当前手里没有能用的【杀】（献图前的判断）——
-     *   此时能落地的【杀】升为最高价值（S.shaNoSha = 1.2），高价值锦囊次之（S.highTrickGive = 0.9）。
+     *   此时能落地的【杀】升为最高价值（S.shaNoSha = 2.4），高价值锦囊次之（S.highTrickGive = 1.8）。
      */
     function usableToActor(game, actor, card, ai, actorNoSha) {
       if (!card) return 0;
@@ -773,33 +774,33 @@
       const canSha = targets.length > 0 &&
         (typeof actor.canPlaySha !== 'function' || actor.canPlaySha());
       if (typeof actor.canUseAsSha === 'function' && actor.canUseAsSha(card)) {
-        if (!canSha) return 0.05;
-        if (!targets.some((t) => ai.shaLandsOn(actor, t, card))) return 0.1;
-        return (actorNoSha && S.shaNoSha > 0.8) ? S.shaNoSha : 0.8;
+        if (!canSha) return 0.1;
+        if (!targets.some((t) => ai.shaLandsOn(actor, t, card))) return 0.2;
+        return (actorNoSha && S.shaNoSha > 1.6) ? S.shaNoSha : 1.6;
       }
       const type = card.type;
       const locked = blocked(ai, actor, card);
-      if (type === 'jiu') return (canSha && !actor.jiuUsed && !locked) ? 0.4 : 0.05;
+      if (type === 'jiu') return (canSha && !actor.jiuUsed && !locked) ? 0.8 : 0.1;
       if (type === 'tao') {
-        if ((actor.hp || 0) >= (actor.maxHp || 0)) return 0.05;
-        return (actor.hp || 0) <= 1 ? 1.6 : 1.2;   // 1 血队友的桃 = 保命
+        if ((actor.hp || 0) >= (actor.maxHp || 0)) return 0.1;
+        return (actor.hp || 0) <= 1 ? 3.2 : 2.4;   // 1 血队友的桃 = 保命
       }
-      if (type === 'shan') return 0.25;
-      if (type === 'wuxiekeji') return 0.3;
+      if (type === 'shan') return 0.5;
+      if (type === 'wuxiekeji') return 0.6;
       if (isEquip(card)) {
         const slot = SGS.Equipment && SGS.Equipment.slotOf(card.type);
-        return (slot && !(actor.equips && actor.equips[slot])) ? 0.5 : 0.05;
+        return (slot && !(actor.equips && actor.equips[slot])) ? 1.0 : 0.1;
       }
       if (SGS.Cards.isTrick(type)) {
         const chk = (SGS.Tricks && typeof SGS.Tricks.canUse === 'function')
           ? SGS.Tricks.canUse(game, actor, card) : null;
         if (chk && chk.ok) {
           if (S.highTrickGive > 0 && HIGH_TRICKS.indexOf(type) >= 0) return S.highTrickGive;
-          return ['juedou', 'huogong', 'nanman', 'wanjian', 'wuzhong'].indexOf(type) >= 0 ? 0.6 : 0.45;
+          return ['juedou', 'huogong', 'nanman', 'wanjian', 'wuzhong'].indexOf(type) >= 0 ? 1.2 : 0.9;
         }
-        return 0.05;
+        return 0.1;
       }
-      return 0.1;
+      return 0.2;
     }
 
     /** 交给 actor 1 张牌的进攻型武将额外加成（data/xiantu-targets.js；无表 / 关闭 → 0） */
@@ -819,7 +820,7 @@
     /**
      * 交牌打分（按 s 从高到低）：s = 对 actor 的用处 − 自己舍不得。
      * 自己这边**只有【闪】和【无懈可击】**舍不得（2027-01-02 口径）：按 pickDiscards
-     * 弃牌序位折算 0 ~ 0.9 的成本；其余牌（含锦囊 / 杀 / 桃 / 装备区里的牌）成本一律为 0，
+     * 弃牌序位折算 0 ~ 1.8 的成本；其余牌（含锦囊 / 杀 / 桃 / 装备区里的牌）成本一律为 0，
      * 完全按「对 actor 的用处」排序。
      */
     function giveScored(game, player, actor) {
@@ -832,8 +833,8 @@
       const costOf = (card) => {
         if (!card || KEEP_TYPES.indexOf(card.type) < 0) return 0;   // 只舍不得 闪 / 无懈可击
         const idx = order.indexOf(String(card.id));
-        if (idx >= 0) return ((idx + 0.5) / L) * 0.9;   // 0 ~ 0.9
-        return 0.6;                                     // 兜底（闪 / 无懈通常在弃牌序位内）
+        if (idx >= 0) return ((idx + 0.5) / L) * 1.8;   // 0 ~ 1.8
+        return 1.2;                                     // 兜底（闪 / 无懈通常在弃牌序位内）
       };
       // 进攻型 perCard 对每张牌都是同一常数、不改交牌排序（只影响「献不献 / 摸几张」→ 计入 xiantuCount）
       const actorNoSha = !actorHasSha(actor);
@@ -854,8 +855,8 @@
     /* ── 献图：期望净收益（收益 vs 自己的掉血代价）────────────── */
 
     /**
-     * 张松自己失去 1 点体力的代价（统一量纲 1 点体力 = S.HP = 1.0；2027-01-01 晚三轮用户口径）：
-     *   hp ≥ 2 → 1.0；hp = 1 且手里有【桃】→ 1.0；hp = 1 且没有【桃】（濒死）→ 1.0 × hp1NoTao (3.0)。
+     * 张松自己失去 1 点体力的代价（统一量纲 1 点体力 = S.HP = 2.0；2027-01-02 用户口径）：
+     *   hp ≥ 2 → 2.0；hp = 1 且手里有【桃】→ 2.0；hp = 1 且没有【桃】（濒死）→ 2.0 × hp1NoTao (3.0) = 6.0。
      *   若他自己带卖血 / 受伤收益类技能（通用卖血表 own > 0）则从代价里扣掉 ——
      *   掉血对他反而是收益的那部分。
      */
@@ -897,14 +898,14 @@
     /**
      * 献图发不发动、摸几张：0 = 不发动，1 / 2 = 摸几张交几张。
      *   · 只对队友；张松自己 0 血 / 已阵亡 → 0；
-     *   · 对 n = 1, 2 各算一遍「净收益」（统一量纲：1 点体力 = 1.0、1 张未知牌 = 0.5、对面 1 点伤害 = 1.0）：
+     *   · 对 n = 1, 2 各算一遍「净收益」（统一量纲：1 点体力 = 2.0、1 张未知牌 = 1.0、对面 1 点伤害 = 2.0）：
      *       收益 = S.DMG × 确定命中伤害（parts.sha = 已扣【闪】的杀 + 酒；parts.trick × trickFactor(0)）
-     *            + S.CARD × n（献图摸 n 张、给出 n 张 → 团队净增 n 张未知牌 = 0.5 × n）
+     *            + S.CARD × n（献图摸 n 张、给出 n 张 → 团队净增 n 张未知牌 = 1.0 × n）
      *            + 进攻型武将加成（offenseFlat + offensePerCard × n，见 data/xiantu-targets.js）
-     *            + 高价值锦囊额外收益（张松当前手牌中 顺手牵羊/过河拆桥/无中生有/决斗/火攻 每张 +0.5，封顶 +1.0）
-     *       代价 = P(actor 本阶段伤害 < n) × selfHpCost（掉 1 滴血 = 1.0）
-     *     例：actor 能打 1 点伤害、给 2 张 → 1 + 1 − 1 = 1（纯赚）；能打 2 点 → 2 + 1 = 3（不掉血）。
-     *     净收益最大的 n 且 > minNet (0.8) 才发动。
+     *            + 高价值锦囊额外收益（张松当前手牌中 顺手牵羊/过河拆桥/无中生有/决斗/火攻 每张 +1.0，封顶 +2.0）
+     *       代价 = P(actor 本阶段伤害 < n) × selfHpCost（掉 1 滴血 = 2.0）
+     *     例：actor 能打 1 点伤害、给 2 张 → 2 + 2 − 2 = 2（纯赚）；能打 2 点 → 4 + 2 = 6（不掉血）。
+     *     净收益最大的 n 且 > minNet (1.6) 才发动。
      */
     function xiantuCount(game, player, actor) {
       if (!game || !player || !actor || actor === player) return 0;
@@ -926,7 +927,7 @@
         //   （S.trickFactor 默认 0：锦囊「能打出来」不确定，不当成已到手的伤害；调 1 = 连期望一起算）
         const expDmg = Math.max(0, Number(parts.sha) || 0) +
           S.trickFactor * Math.max(0, Number(parts.trick) || 0);
-        // 2027-01-02 额外收益：张松自己手牌里的高价值锦囊每张 +0.5（封顶 +1.0）
+        // 2027-01-02 额外收益：张松自己手牌里的高价值锦囊每张 +1.0（封顶 +2.0）
         const gain = S.DMG * expDmg + S.CARD * n + offFlat + offPer * n + trickBonus;
         const risk = probBelow(parts, n) * hpCost;
         const net = gain - risk;

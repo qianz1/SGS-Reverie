@@ -612,10 +612,11 @@
         // ★（AI 优化 · 魔吕布方案③）夺炁目标摊开：魔吕布选单目标时改用
         //   SGS.MoLvBuAI.targetScore（残血 + 夺炁没拿过 / 能收掉 / 狂搭档
         //   首伤 / 击杀狂搭档拿全部炁）；其它角色仍按 (hp, maxHp)。
+        //   targetScore 量纲：1 点体力 = 2.0（2027-01-02 统一量纲修订），档位权重 ×40 同步放大。
         const moAI = (SGS.MoLvBuAI && typeof SGS.MoLvBuAI.targetScore === 'function' &&
           user && typeof user.hasSkill === 'function' && user.hasSkill('夺炁'))
           ? SGS.MoLvBuAI : null;
-        const sortKey = (p) => (tierOf(p) * 20) +
+        const sortKey = (p) => (tierOf(p) * 40) +
           (moAI ? moAI.targetScore(this, user, p, this.ai) : (p.hp || 0));
         pool = pool.slice().sort((a, b) =>
           (sortKey(a) - sortKey(b)) || ((b.maxHp || 0) - (a.maxHp || 0)));
@@ -3978,6 +3979,9 @@
       const entries = await this.pickDisposables(user, target, 1, {
         name: opts.name || '获得牌', type: opts.type || 'gain',
         includeDelayed: !!opts.includeDelayed,
+        // ★ 透传 AI 选牌钩子（鬼金羊【影渡】：敌人拿最值钱的明面装备 / 断其最后手牌，
+        //   队友拿代价最小的一张）；缺省 = 旧行为，不影响其它调用方
+        pickEntry: opts.pickEntry,
         hint: opts.hint || ('【' + (opts.name || '获得牌') + '】：请选择要获得的 ' +
           target.name + ' 的一张牌。')
       });
