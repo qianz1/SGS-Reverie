@@ -828,6 +828,10 @@
       //   取消勾选 = 允许自己无懈自己的普通锦囊（如用无懈触发【涯角】等）。
       //   这是本地偏好，和顶栏「自动技能」勾选一样不进联机快照。
       this.skipSelfWuXie = true;
+      // ★「不自谜夜」（顶栏左上角勾选，默认勾选；鬼金羊【谜夜】专属）：
+      //   勾选 = 自己使用、以自己为唯一目标的锦囊牌不询问 / 不发动谜夜；
+      //   取消勾选 = 允许谜夜取消自己的锦囊牌。本地偏好，不进联机快照。
+      this.skipSelfMiYe = true;
       // ★【烈誓】（荀采）：判定区被废除（整局；不再能成为延时锦囊牌的目标）
       this.delayedBanned = false;
       // ★【蹈节】（荀采）：本局永久失去的技能名
@@ -861,13 +865,13 @@
       this.jingzhuanUsed = false;
       this.jingzhuanCount = 0;     // 已发动次数 Y（皆空「视为未发动」时归零）
       this.xiangshengUsed = false;
-      // ★【鬼金羊】：影渡（宿影阵枚数 / 本轮已获得次数）/ 长星（本阶段限次、
-      //   上一出牌阶段以此法指定的目标座位）/ 谜夜（本轮已发动）
+      // ★【鬼金羊】：影渡（宿影阵枚数 / 本轮已获得次数）/ 长星（上次发动轮数，
+      //   每两轮限一次；已以此法选择过的角色座位数组，整局不可重复选）/
+      //   谜夜（本轮已发动）
       this.suyingCount = 0;
       this.suyingGainedRound = 0;
-      this.longxingUsed = false;
-      this.longxingPhaseUsed = false;
-      this.longxingLastSeat = null;
+      this.longxingLastRound = null;
+      this.longxingUsedSeats = [];
       this.miyeUsed = false;
       this._skillView = null;
     }
@@ -1244,7 +1248,7 @@
       // ★【狂魔】（魔吕布）：「本轮造成过伤害」按轮清零
       this.kuangRoundDealt = false;
       // ★【鬼金羊】：影渡「每轮限 X 次（X = 存活角色数）」的本轮已获得次数；
-      //   【谜夜】每轮限一次（宿影阵 / 长星上一阶段目标是跨轮状态，不在这里清）
+      //   【谜夜】每轮限一次（宿影阵 / 长星上次发动轮数是跨轮状态，不在这里清）
       this.suyingGainedRound = 0;
       this.miyeUsed = false;
     }

@@ -394,9 +394,7 @@
     // ★【缔盟】（鲁肃）：出牌阶段限一次
     'dimengUsed',
     // ★【云外镜】：镜转（出牌阶段限一次）/ 相生（每回合限一次）
-    'jingzhuanUsed', 'xiangshengUsed',
-    // ★【鬼金羊】：长星（出牌阶段限一次）
-    'longxingUsed'
+    'jingzhuanUsed', 'xiangshengUsed'
   ];
 
   /** 打包上述状态（只发布尔，不发牌面信息） */
@@ -521,11 +519,13 @@
       jingzhuanCount: p.jingzhuanCount || 0,
       // ★【相生】（云外镜）：【净空】伤害属性 'normal' | 'fire' | 'thunder'
       jingkongDmgType: p.jingkongDmgType || 'normal',
-      // ★【鬼金羊】：宿影阵枚数 / 本轮已获得次数 / 长星上一阶段目标座位 /
-      //   谜夜本轮已用（客机按钮置灰与角色信息显示；longxingUsed 走 turnState）
+      // ★【鬼金羊】：宿影阵枚数 / 本轮已获得次数 / 长星上次发动轮数（跨轮，
+      //   每两轮限一次）/ 长星已选择过的角色座位（整局不可重复选）/
+      //   谜夜本轮已用（客机按钮置灰与角色信息显示）
       suyingCount: p.suyingCount || 0,
       suyingGainedRound: p.suyingGainedRound || 0,
-      longxingLastSeat: (p.longxingLastSeat != null) ? p.longxingLastSeat : null,
+      longxingLastRound: (p.longxingLastRound != null) ? p.longxingLastRound : null,
+      longxingUsedSeats: (p.longxingUsedSeats || []).slice(),
       miyeUsed: !!p.miyeUsed,
       equips: equipData(p),
       delayed: (p.delayed || []).map(plainCard),
@@ -701,7 +701,8 @@
       p.jingkongDmgType = d.jingkongDmgType || 'normal';
       p.suyingCount = d.suyingCount || 0;
       p.suyingGainedRound = d.suyingGainedRound || 0;
-      p.longxingLastSeat = (d.longxingLastSeat != null) ? d.longxingLastSeat : null;
+      p.longxingLastRound = (d.longxingLastRound != null) ? d.longxingLastRound : null;
+      p.longxingUsedSeats = (d.longxingUsedSeats || []).slice();
       p.miyeUsed = !!d.miyeUsed;
       p.playLog = new Array(d.playLogCount || 0).fill(null)
         .map((_, i) => viewGame._fakePlayLog ? viewGame._fakePlayLog[i] : { card: null });

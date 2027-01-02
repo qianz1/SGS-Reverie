@@ -18,19 +18,26 @@
  *       选中的 N 张牌一次性全部置入弃牌堆（装备区牌照常结算失去装备），再一次性
  *       摸 N 张；不再一张一张地重铸 / 逐张摸牌。
  *
- *   长星（主动技，出牌阶段限一次）
- *     · 弃置所有黑色手牌（至少要有 1 张才能发动）→ 令一名角色翻面（含自己）
- *       → 然后你与其各摸一张牌（指定自己时共摸 2 张，用户 2027-01-02 口径）。
- *     · 不能连续两个出牌阶段以此法指定同一目标：player.longxingLastSeat 记
- *       上一出牌阶段以此法指定目标的座位；若某个出牌阶段没有以此法指定任何人
- *       （含被乐不思蜀跳过），下一阶段起解除限制（onPlayPhaseEnd 清理）。
+ *   长星（主动技，出牌阶段，每两轮限一次）
+ *     · 弃置所有黑色手牌（至少要有 1 张才能发动）→ 令一名**未以此法选择过的
+ *       角色**翻面（含自己；每名角色整局只能被长星选择一次，记在
+ *       player.longxingUsedSeats 座位数组，跨轮保留）→ 然后你与其各摸两张牌
+ *       （指定自己时共摸 4 张：分两次各摸 2 张）。
+ *     · 每两轮限一次（用户 2027-01-02 改动）：player.longxingLastRound 记上次
+ *       发动时的 game.round；无记录或 game.round - longxingLastRound >= 2 时
+ *       才可发动（例：第 1 轮发动 → 第 2 轮不可 → 第 3 轮可）。跨轮保留，不随
+ *       回合 / 轮次重置。
  *
  *   谜夜（每轮限一次）
- *     · 当你成为一张牌的唯一目标时，可以取消之（任意以你为唯一目标的牌，含
- *       自己对自己使用的桃 / 无中生有 / 装备等，用户 2027-01-02 口径）。
+ *     · 当你成为一张【锦囊牌】的唯一目标时，可以取消之（用户 2027-01-02 改动：
+ *       只对锦囊牌生效，基本牌 / 装备牌不再能取消）。
+ *     · 顶栏左上角「不自谜夜」勾选（player.skipSelfMiYe，默认勾选）：勾选时
+ *       自己使用的、以自己为唯一目标的锦囊（如无中生有 / 单目标铁索）不问、
+ *       不发动谜夜；取消勾选后才可以取消自己的锦囊。
  *     · 引擎钩子 hook.cancelSoleTarget(player, game, user, card, info) 返回 true
- *       = 取消；由 Game.tryCancelSoleTarget 在杀 / 锦囊 / 桃 / 酒 / 装备的结算前
- *       调用。被取消的牌**仍算使用过**（进入弃牌堆并走 settleUsedCard，影渡等
+ *       = 取消；由 Game.tryCancelSoleTarget 统一在杀 / 锦囊 / 桃 / 酒 / 装备的
+ *       结算前调用，本技能内部再按牌型过滤，只接受锦囊牌。
+ *       被取消的牌**仍算使用过**（进入弃牌堆并走 settleUsedCard，影渡等
  *       「使用牌后」技能照常触发）。
  *     · 记账 player.miyeUsed（resetRound 清零）。
  *
@@ -61,12 +68,6 @@
 
   function isAlive(p) {
     return !!(p && !p.dead && !(typeof p.isDead === 'function' && p.isDead()));
-  }
-
-  /** 座位比较（兼容快照里座位号可能是字符串的情况） */
-  function sameSeat(a, b) {
-    return a !== null && a !== undefined && b !== null && b !== undefined &&
-      String(a) === String(b);
   }
 
   /** 牌的颜色：'red' / 'black' / ''（以 card.color 为准，缺省按花色推断） */
@@ -218,6 +219,29 @@
     return ordered.slice(0, 2);
   }
 
+  /* ── 长星：可选择的角色（排除已以此法选择过的角色） ──────────── */
+
+  function longxingUsedSeats(player) {
+    return (player && Array.isArray(player.longxingUsedSeats)) ? player.longxingUsedSeats : [];
+  }
+
+  function longxingSeatUsed(player, seat) {
+    if (seat === null || seat === undefined) return false;
+    return longxingUsedSeats(player).some((s) => String(s) === String(seat));
+  }
+
+  /** 长星候选目标池：存活且整局未被长星选择过的角色（含自己） */
+  function longxingTargets(game, player) {
+    return ((game && game.players) || []).filter((p) =>
+      isAlive(p) && !longxingSeatUsed(player, p.seat));
+  }
+
+  function recordLongxingSeat(player, seat) {
+    if (seat === null || seat === undefined) return;
+    if (!Array.isArray(player.longxingUsedSeats)) player.longxingUsedSeats = [];
+    if (!longxingSeatUsed(player, seat)) player.longxingUsedSeats.push(seat);
+  }
+
   /* ── 长星：AI 目标选择 ─────────────────────────────────────── */
 
   function aiPickLongxingTarget(game, player, pool) {
@@ -243,13 +267,12 @@
 
   async function runChangxing(game, player) {
     if (!game || !player || player.dead || game.over || game.aborted) return false;
-    if (player.longxingUsed) return false;
+    const rd = game.round || 1;
+    if (player.longxingLastRound != null && rd - player.longxingLastRound < 2) return false;
     const blacks0 = (player.hand || []).filter((c) => colorOf(c) === 'black');
     if (!blacks0.length) return false;
 
-    const lastSeat = player.longxingLastSeat;
-    const pool = (game.players || []).filter((p) => isAlive(p) &&
-      (lastSeat === null || lastSeat === undefined || !sameSeat(p.seat, lastSeat)));
+    const pool = longxingTargets(game, player);
     if (!pool.length) return false;
 
     let target = null;
@@ -260,24 +283,23 @@
     } else {
       const probe = { name: '长星', type: 'skill', id: SGS.uid('changxing') };
       target = await game.selectTarget(player, probe, pool, {
-        hint: '【长星】：弃置所有黑色手牌，令一名角色翻面，然后你与其各摸一张牌。' +
-          '不能连续两个出牌阶段以此法指定同一目标。',
+        hint: '【长星】：弃置所有黑色手牌，令一名未以此法选择过的角色翻面，然后你与其各摸两张牌。每两轮限一次。',
         cancelLabel: '取消'
       });
       if (!target) return false;
     }
     if (!isAlive(target) || game.over || game.aborted) return false;
+    if (longxingSeatUsed(player, target.seat)) return false;
 
-    // 已确定发动：记账（本阶段已用 + 上一阶段目标）
-    player.longxingUsed = true;
-    player.longxingPhaseUsed = true;
-    player.longxingLastSeat = target.seat;
+    // 已确定发动：记账（每两轮限一次：记下本次发动的轮数；记录被选择过的角色座位）
+    player.longxingLastRound = rd;
+    recordLongxingSeat(player, target.seat);
     if (typeof game.announceSkill === 'function') game.announceSkill(player, '长星');
 
     const blacks = (player.hand || []).filter((c) => colorOf(c) === 'black');
     log('【长星】：' + player.name + ' 弃置所有黑色手牌（' + blacks.length + ' 张），' +
-      '令 ' + target.name + ' 翻面，然后' + (target === player ? '自己摸两张牌' :
-        '自己与 ' + target.name + ' 各摸一张牌') + '。', 'sys');
+      '令 ' + target.name + ' 翻面，然后' + (target === player ? '自己摸四张牌' :
+        '自己与 ' + target.name + ' 各摸两张牌') + '。', 'sys');
 
     // ① 弃置所有黑色手牌（走「弃置」，法箓 / 伤逝等照常结算）
     if (blacks.length) {
@@ -311,10 +333,10 @@
     }
     render(game);
 
-    // ③ 你与其各摸一张牌（指定自己时 = 自己摸两张）
+    // ③ 你与其各摸两张牌（指定自己时 = 分两次各摸 2 张，共摸 4 张）
     if (!game.over && !game.aborted) {
-      if (!player.dead) await game.drawCards(player, 1);
-      if (!game.over && !game.aborted && isAlive(target)) await game.drawCards(target, 1);
+      if (!player.dead) await game.drawCards(player, 2);
+      if (!game.over && !game.aborted && isAlive(target)) await game.drawCards(target, 2);
     }
     render(game);
     return true;
@@ -397,9 +419,8 @@
     desc: '影渡（锁定技）：每轮限X次（X为存活角色数），当一名角色使用牌后，你获得1枚“宿影阵”；' +
           '游戏开始时，你获得2枚“宿影阵”。当“宿影阵”数不小于3时，你弃置所有“宿影阵”，' +
           '获得一名其他角色的一张牌，并重铸至多两张牌。｜' +
-          '长星：出牌阶段限一次，你可以弃置所有黑色手牌，令一名角色翻面，然后你与其各摸一张牌。' +
-          '你不能连续两个出牌阶段以此法指定同一目标。｜' +
-          '谜夜：每轮限一次，当你成为一张牌的唯一目标时，你可以取消之。',
+          '长星：每两轮限一次，出牌阶段，你可以弃置所有黑色手牌，令一名未以此法选择过的角色翻面，然后你与其各摸两张牌。｜' +
+          '谜夜：每轮限一次，当你成为一张锦囊牌的唯一目标时，你可以取消之。',
     active: true,
 
     /* ── 影渡：游戏开始获得 2 枚宿影阵 ───────────────────────── */
@@ -434,46 +455,31 @@
       }
     },
 
-    /* ── 长星：出牌阶段开始 / 结束的记账 ─────────────────────── */
-    onPlayPhaseStart(game, player) {
-      if (!player) return;
-      player.longxingUsed = false;
-      player.longxingPhaseUsed = false;
-    },
-    onPlayPhaseEnd(game, player) {
-      if (!player) return;
-      // 本出牌阶段没有以长星指定任何人（含被乐不思蜀跳过）→ 中断「连续两个阶段」
-      if (!player.longxingPhaseUsed) player.longxingLastSeat = null;
-      player.longxingPhaseUsed = false;
-    },
-
     actions: [
       {
         name: '长星',
         scenes: ['play'],
-        once: false,       // 出牌阶段限一次由 player.longxingUsed（onPlayPhaseStart 复位）记账
+        once: false,       // 每两轮限一次由 player.longxingLastRound（跨轮保留）记账
         announce: false,   // 选完目标后由 run 自己播一次（取消选择不播）
         usable(player, scene, game) {
           if (!player || player.dead) return false;
           if (scene !== 'play') return false;
           if (!game || game.over || game.aborted) return false;
           if (typeof player.hasSkill === 'function' && !player.hasSkill('长星')) return false;
-          if (player.longxingUsed) return false;
+          const rd = game.round || 1;
+          if (player.longxingLastRound != null && rd - player.longxingLastRound < 2) return false;
           if (!(player.hand || []).some((c) => colorOf(c) === 'black')) return false;
-          const lastSeat = player.longxingLastSeat;
-          const pool = (game.players || []).filter((p) => isAlive(p) &&
-            (lastSeat === null || lastSeat === undefined || !sameSeat(p.seat, lastSeat)));
+          const pool = longxingTargets(game, player);
           if (!pool.length) return false;
           if (!SGS.isDecider(player)) return !!aiPickLongxingTarget(game, player, pool);
           return true;
         },
         aiChoice(game, player, scene) {
           if (!player || player.dead || scene !== 'play') return null;
-          if (player.longxingUsed) return null;
+          const rd = (game && game.round) || 1;
+          if (player.longxingLastRound != null && rd - player.longxingLastRound < 2) return null;
           if (!(player.hand || []).some((c) => colorOf(c) === 'black')) return null;
-          const lastSeat = player.longxingLastSeat;
-          const pool = ((game && game.players) || []).filter((p) => isAlive(p) &&
-            (lastSeat === null || lastSeat === undefined || !sameSeat(p.seat, lastSeat)));
+          const pool = longxingTargets(game, player);
           return aiPickLongxingTarget(game, player, pool) ? '长星' : null;
         },
         async run(game, player) {
@@ -482,25 +488,30 @@
       }
     ],
 
-    /* ── 谜夜：成为一张牌的唯一目标时取消之 ───────────────────── */
+    /* ── 谜夜：成为一张锦囊牌的唯一目标时取消之 ─────────────── */
     async cancelSoleTarget(player, game, user, card, info) {
       if (!player || player.dead || !game || game.over || game.aborted) return false;
       if (typeof player.hasSkill === 'function' && !player.hasSkill('谜夜')) return false;
       if (player.miyeUsed) return false;
+      // ★ 仅限锦囊牌（2027-01-02 改动）：杀 / 桃 / 酒 / 装备等非锦囊牌直接不发动
+      const effType = (info && info.asType) || (card && (card.asType || card.type)) || '';
+      if (typeof SGS.Cards.isTrick === 'function' && !SGS.Cards.isTrick(effType)) return false;
+      // ★ 顶栏「不自谜夜」（默认勾选）：不对自己使用、以自己为唯一目标的锦囊发动
+      if (user === player && player.skipSelfMiYe !== false) return false;
       const nm = (info && info.cardName) || (card && card.name) || '牌';
 
       if (!SGS.isDecider(player)) {
-        // AI：不取消自己的牌 / 队友的牌；只取消敌人指向自己的有害牌
+        // AI：不取消自己 / 队友的锦囊；只取消敌人指向自己的有害锦囊
         if (!user || user === player) return false;
         if (isAlly(game, player, user)) return false;
-        const harmful = ['杀', '火杀', '雷杀', '决斗', '火攻', '顺手牵羊', '过河拆桥',
+        const harmful = ['决斗', '火攻', '出其不意', '借刀杀人', '顺手牵羊', '过河拆桥',
           '乐不思蜀', '兵粮寸断', '铁索连环'];
         if (harmful.indexOf(nm) < 0) return false;
       } else {
         const yes = await game.askOptional(player, {
           name: '谜夜', context: 'miye', target: user || undefined,
           desc: '【谜夜】：你成为' + (user && user !== player ? user.name + ' 使用的' : '') +
-            '【' + nm + '】的唯一目标，是否发动【谜夜】取消之？',
+            '【' + nm + '】这张锦囊牌的唯一目标，是否发动【谜夜】取消之？',
           yes: '发动【谜夜】', no: '不发动'
         });
         if (!yes) return false;

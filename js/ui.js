@@ -1079,6 +1079,9 @@
       //   新的一局把它套到自己的角色上即可（其余角色保持默认勾选）。
       const wx = $('opt-selfwx');
       if (wx && game && game.human) game.human.skipSelfWuXie = !!wx.checked;
+      // ★ 「不自谜夜」同属本地偏好（默认勾选），只在有【谜夜】的角色界面显示
+      const miye = $('opt-selfmiye');
+      if (miye && game && game.human) game.human.skipSelfMiYe = !!miye.checked;
       this._optSig = '';
       this.syncOptions(game);
     }
@@ -1324,6 +1327,21 @@
         });
       }
 
+      // ★ 顶栏左上角「不自谜夜」：鬼金羊【谜夜】专属本地偏好，默认勾选。
+      //   勾选 = 不对自己使用的锦囊发动谜夜；取消勾选后自己的锦囊也会询问。
+      const miye = $('opt-selfmiye');
+      if (miye && miye.addEventListener) {
+        miye.addEventListener('change', () => {
+          const p = this.game && this.game.human;
+          if (p) p.skipSelfMiYe = !!miye.checked;
+          if (SGS.log) {
+            SGS.log((p ? p.name : '你') + (miye.checked
+              ? ' 已勾选「不自谜夜」：不对自己使用的锦囊发动谜夜。'
+              : ' 已取消「不自谜夜」：自己使用的锦囊也可以发动谜夜取消。'), 'sys');
+          }
+        });
+      }
+
       // ★ 顶栏「天妒自动发动 / 筹策自动发动」：只在玩家角色是戏志才时显示
       //   （syncOptions 控制显隐），默认不勾 = 每次先问「是否发动」。
       //   写进 SGS.Options.skillAuto，bindGame 每局重置回默认不勾。
@@ -1412,7 +1430,10 @@
       const netPlay = !!(this._netHost || this._netView);
       // ★ 戏志才专属开关：玩家角色是戏志才时才显示「天妒 / 筹策自动发动」
       const isXizhicai = !!(human && human.char && human.char.id === 'xizhicai');
-      const sig = [netPlay, names.join('+'), isXizhicai,
+      const humanTitles = String((human && human.skill && human.skill.titles) || '');
+      const hasMiye = !!(human && ((typeof human.hasSkill === 'function' && human.hasSkill('谜夜')) ||
+        humanTitles.indexOf('谜夜') >= 0));
+      const sig = [netPlay, names.join('+'), isXizhicai, hasMiye,
         !!(SGS.Options && SGS.Options.autoTakeover),
         names.length ? names.every((n) => SGS.skillAutoEnabled(n)) : '',
         isXizhicai ? [SGS.skillAutoEnabled('天妒'), SGS.skillAutoEnabled('筹策')].join('+') : ''
@@ -1437,6 +1458,16 @@
       const takeoverWrap = $('opt-takeover-wrap');
       if (takeoverWrap && takeoverWrap.classList) {
         takeoverWrap.classList.toggle('hidden', netPlay);
+      }
+      // ★ 鬼金羊专属「不自谜夜」：选到带【谜夜】的角色才显示（默认勾选）
+      const miyeWrap = $('opt-selfmiye-wrap');
+      if (miyeWrap && miyeWrap.classList) {
+        miyeWrap.classList.toggle('hidden', !hasMiye);
+      }
+      const miyeBox = $('opt-selfmiye');
+      if (miyeBox && hasMiye && human) {
+        const want = human.skipSelfMiYe !== false;
+        if (miyeBox.checked !== want) miyeBox.checked = want;
       }
       const skillWrap = $('opt-skill-wrap');
       const skillLabel = $('opt-skill-label');
