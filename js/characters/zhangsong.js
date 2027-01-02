@@ -410,8 +410,8 @@
    *     不再用「E ≥ 1.8 / 0.9 才发动、1 血绝不发动」的保守硬门槛。
    *   · xiantuGive(game, player, actor, n) → 牌数组（恰好 n 张）
    *     交牌 = 「对 actor 的用处 − 自己舍不得」：actor 能落地的杀 / 有杀时的酒 /
-   *     受伤时的桃 / 空槽装备 / 能用的锦囊加分；自己这边按 pickDiscards 的弃牌
-   *     序位扣分；装备区里正在生效的默认不交（手牌凑不齐时才轮到）。
+   *     受伤时的桃 / 空槽装备 / 能用的锦囊加分；自己这边**只有【闪】和【无懈可击】**
+   *     按 pickDiscards 序位扣分（2027-01-02 口径），其余牌成本 0。
    *     2027-01-02：actor 手里没【杀】时，能落地的【杀】升为最高价值（S.shaNoSha = 1.2）；
    *     高价值锦囊（顺手牵羊 / 过河拆桥 / 无中生有 / 决斗 / 火攻，可用时）次之（S.highTrickGive = 0.9）。
    * ====================================================================== */
@@ -447,6 +447,8 @@
 
     // 高价值锦囊（能大幅提高造成伤害概率）：每有 1 张献图收益 +0.5（上限 +1.0）；交牌时优先级仅次于「队友没杀时给的杀」
     const HIGH_TRICKS = ['shunshou', 'guohe', 'wuzhong', 'juedou', 'huogong'];
+    // 交牌时张松「自己舍不得」的牌只保留【闪】和【无懈可击】（2027-01-02 口径），其余牌舍不得成本 = 0
+    const KEEP_TYPES = ['shan', 'wuxiekeji'];
 
     const isEquip = (c) => !!(c && SGS.Cards && SGS.Cards.isEquip(c.type));
     const blocked = (ai, who, card) => !!(ai && typeof ai.heartBlocked === 'function' &&
@@ -815,9 +817,10 @@
     }
 
     /**
-     * 交牌打分（按 s 从高到低）：s = 对 actor 的用处 − 自己舍不得（+ 进攻型武将按张加成）。
-     * 自己这边按 pickDiscards 的弃牌序位（越靠前越不值钱 → 越该交出去）；
-     * 装备区里正在生效的牌不给序位（成本 1.1），手牌凑不齐 n 张时才轮到。
+     * 交牌打分（按 s 从高到低）：s = 对 actor 的用处 − 自己舍不得。
+     * 自己这边**只有【闪】和【无懈可击】**舍不得（2027-01-02 口径）：按 pickDiscards
+     * 弃牌序位折算 0 ~ 0.9 的成本；其余牌（含锦囊 / 杀 / 桃 / 装备区里的牌）成本一律为 0，
+     * 完全按「对 actor 的用处」排序。
      */
     function giveScored(game, player, actor) {
       const ai = game.ai || null;
@@ -827,9 +830,10 @@
         ? (ai.pickDiscards(player, (player.hand || []).length) || []).map(String) : [];
       const L = Math.max(1, order.length);
       const costOf = (card) => {
+        if (!card || KEEP_TYPES.indexOf(card.type) < 0) return 0;   // 只舍不得 闪 / 无懈可击
         const idx = order.indexOf(String(card.id));
         if (idx >= 0) return ((idx + 0.5) / L) * 0.9;   // 0 ~ 0.9
-        return 1.1;                                      // 装备区里正在生效的
+        return 0.6;                                     // 兜底（闪 / 无懈通常在弃牌序位内）
       };
       // 进攻型 perCard 对每张牌都是同一常数、不改交牌排序（只影响「献不献 / 摸几张」→ 计入 xiantuCount）
       const actorNoSha = !actorHasSha(actor);
